@@ -578,8 +578,6 @@ img, svg { -webkit-user-drag: none; }
 .searchbox { flex: 1 1 auto; min-width: 120px; max-width: 340px; }
 .admin { flex: 0 1 auto; min-width: 0; max-width: 240px; }
 .admin span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The pill is the state, not a sentence: a dot, and the word in the tooltip. */
-.admin span:empty { display: none; }
 
 /* The full sentence lives here: inside the window, full width of the content column,
    below the title bar, and it wraps instead of clipping in either language. */

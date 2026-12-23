@@ -28,7 +28,6 @@ window.POOF_AR = {
   'Search installed programs': 'ابحث في البرامج المثبتة',
   'Administrator': 'مسؤول',
   'Running without admin — click to restart': 'بدون صلاحيات المسؤول — اضغط لإعادة التشغيل',
-  'Without administrator rights POOF cannot remove everything: some items will be left behind.': 'بدون صلاحيات المسؤول لا يستطيع POOF إزالة كل شيء: بعض العناصر ستبقى.',
   'Live': 'مباشر',
 
   /* ---- library / detail ---- */
