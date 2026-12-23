@@ -1,0 +1,31 @@
+appId: com.vyron.poof
+productName: POOF
+copyright: VYRON
+directories:
+  output: build
+  buildResources: assets
+files:
+  - electron/**/*
+  - core/**/*
+  - ui/**/*
+  - package.json
+extraResources:
+  - from: ps
+    to: ps
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: assets/icon.ico
+  signAndEditExecutable: false
+  artifactName: POOF-Setup-${version}.exe
+nsis:
+  oneClick: false
+  perMachine: true
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: POOF
+  uninstallDisplayName: POOF by VYRON
+  deleteAppDataOnUninstall: false

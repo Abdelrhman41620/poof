@@ -1,0 +1,52 @@
+'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('poof', {
+  info: () => ipcRenderer.invoke('app:info'),
+  admin: {
+    check: (force) => ipcRenderer.invoke('admin:check', force),
+    relaunch: () => ipcRenderer.invoke('admin:relaunch')
+  },
+  apps: {
+    scan: (opts) => ipcRenderer.invoke('apps:scan', opts),
+    icon: (p) => ipcRenderer.invoke('apps:icon', p)
+  },
+  plan: {
+    build: (app, opts) => ipcRenderer.invoke('plan:build', { app, opts }),
+    execute: (plan, options) => ipcRenderer.invoke('plan:execute', { plan, options }),
+    abort: () => ipcRenderer.invoke('plan:abort'),
+    cancelJobs: () => ipcRenderer.invoke('jobs:cancel')
+  },
+  guard: { check: (force) => ipcRenderer.invoke('guard:check', force) },
+  restore: { status: () => ipcRenderer.invoke('restore:status'), enable: () => ipcRenderer.invoke('restore:enable'), finish: () => ipcRenderer.invoke('restore:finish') },
+  settings: {
+    get: () => ipcRenderer.invoke('settings:get'),
+    set: (patch) => ipcRenderer.invoke('settings:set', patch)
+  },
+  firmware: {
+    info: () => ipcRenderer.invoke('firmware:info'),
+    reboot: () => ipcRenderer.invoke('firmware:reboot')
+  },
+  quarantine: {
+    list: () => ipcRenderer.invoke('quarantine:list'),
+    restore: (id) => ipcRenderer.invoke('quarantine:restore', id),
+    purge: (id) => ipcRenderer.invoke('quarantine:purge', id)
+  },
+  tools: {
+    startup: () => ipcRenderer.invoke('tools:startup'),
+    services: () => ipcRenderer.invoke('tools:services'),
+    tasks: () => ipcRenderer.invoke('tools:tasks'),
+    leftovers: (app) => ipcRenderer.invoke('tools:leftovers', app),
+    forceDelete: (p) => ipcRenderer.invoke('tools:force-delete', p),
+    setStartup: (item, on) => ipcRenderer.invoke('tools:set-startup', { item, on }),
+    openPath: (p) => ipcRenderer.invoke('tools:open-path', p),
+    report: (r) => ipcRenderer.invoke('tools:report', r)
+  },
+  on: (channel, cb) => {
+    const allowed = ['plan:event', 'admin:changed'];
+    if (!allowed.includes(channel)) return () => {};
+    const fn = (_e, payload) => cb(payload);
+    ipcRenderer.on(channel, fn);
+    return () => ipcRenderer.removeListener(channel, fn);
+  }
+});

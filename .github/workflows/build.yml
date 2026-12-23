@@ -1,0 +1,96 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Unit tests (pure core, no app, no admin)
+        run: npm test
+
+      - name: Build the unpacked app
+        run: npm run dist:dir
+
+      - name: Stamp the icon and the requireAdministrator manifest
+        run: >
+          npx resedit-cli
+          --in build/win-unpacked/POOF.exe
+          --out build/win-unpacked/POOF.stamped.exe
+          --icon 1,assets/icon.ico
+          --raw manifest,1,@app.manifest
+          --product-name POOF
+          --product-version 4.1.0.0
+          --file-version 4.1.0.0
+          --company-name VYRON
+          --file-description "POOF by VYRON"
+          --allow-shrink
+
+      - name: Swap in the stamped exe
+        shell: pwsh
+        run: Move-Item -Force build/win-unpacked/POOF.stamped.exe build/win-unpacked/POOF.exe
+
+      - name: Build the installer from the stamped build
+        run: npx electron-builder --win nsis --prepackaged build/win-unpacked --config electron-builder.yml
+
+      - name: Smoke test the installer that will ship
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build\POOF-Setup-*.exe | Select-Object -First 1
+          if (-not $exe) { throw "no installer produced" }
+          Write-Host "installer: $($exe.Name) $($exe.Length) bytes"
+          Start-Process -FilePath $exe.FullName -ArgumentList "/S" -Wait
+          Start-Sleep -Seconds 5
+          $app = "C:\Program Files\POOF\POOF.exe"
+          if (-not (Test-Path $app)) { throw "installer did not place POOF.exe" }
+          & $app --selftest
+          $result = "$env:LOCALAPPDATA\POOF\selftest.json"
+          if (-not (Test-Path $result)) { throw "selftest wrote no result" }
+          Get-Content $result
+          $json = Get-Content $result -Raw | ConvertFrom-Json
+          $failed = $json.checks | Where-Object { -not $_.ok }
+          if ($failed) { throw "selftest failed: $($failed | ConvertTo-Json -Compress)" }
+
+      - name: Hash the tested artifact
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build\POOF-Setup-*.exe | Select-Object -First 1
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          "$hash  $($exe.Name)" | Out-File build\SHA256SUMS.txt -Encoding utf8
+          Get-Content build\SHA256SUMS.txt
+
+      - name: Keep the artifact for every run
+        uses: actions/upload-artifact@v4
+        with:
+          name: poof-windows
+          path: |
+            build/POOF-Setup-*.exe
+            build/SHA256SUMS.txt
+
+      - name: Publish the tested installer as a release asset
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build/POOF-Setup-*.exe
+            build/SHA256SUMS.txt
+          generate_release_notes: true
+          fail_on_unmatched_files: true

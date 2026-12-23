@@ -1,0 +1,193 @@
+'use strict';
+/* Demo data for rendering the interface outside Electron. Never shipped enabled. */
+
+const APPS = [
+  { name: 'GlassWire 3.9', publisher: 'GlassWire', version: '3.9.763', sizeBytes: 82300000, installDate: '20260312', category: 'apps', scope: 'machine', arch: 'x64', installLocation: 'C:\\Program Files\\GlassWire', folderCount: 4, keyCount: 4 },
+  { name: 'Microsoft Office LTSC Professional Plus 2021', publisher: 'Microsoft Corporation', version: '16.0.14332', sizeBytes: 2585000000, installDate: '20260204', category: 'system', scope: 'machine', arch: 'x64', installLocation: 'C:\\Program Files\\Microsoft Office', folderCount: 9, keyCount: 22 },
+  { name: 'Vanguard', publisher: 'Riot Games, Inc.', version: '1.15.2', sizeBytes: 77800000, installDate: '20260128', category: 'apps', scope: 'machine', arch: 'x64', installLocation: 'C:\\Program Files\\Riot Vanguard', folderCount: 2, keyCount: 3 },
+  { name: 'BlueStacks 5', publisher: 'now.gg, Inc.', version: '5.21.150', sizeBytes: 5170000000, installDate: '20260117', category: 'apps', scope: 'machine', arch: 'x64', installLocation: 'C:\\Program Files\\BlueStacks_nxt', folderCount: 7, keyCount: 12 },
+  { name: 'Battlefield 1', publisher: 'Electronic Arts', version: '1.0.0.0', sizeBytes: 66900000000, installDate: '20260111', category: 'apps', scope: 'machine', arch: 'x64', installLocation: 'D:\\Games\\Battlefield 1', folderCount: 3, keyCount: 6 },
+  { name: 'Minecraft Launcher', publisher: 'Mojang Studios', version: '2.1.1', sizeBytes: 432000000, installDate: '20260109', category: 'apps', scope: 'user', arch: 'x64', installLocation: 'C:\\Users\\Abdelrhman\\AppData\\Roaming\\.minecraft', folderCount: 5, keyCount: 2 },
+  { name: 'Node.js 22.12.0', publisher: 'OpenJS Foundation', version: '22.12.0', sizeBytes: 97100000, installDate: '20260102', category: 'apps', scope: 'machine', arch: 'x64', installLocation: 'C:\\Program Files\\nodejs', folderCount: 2, keyCount: 3 },
+  { name: 'GameSir Connect', publisher: 'GameSir', version: '2.4.0', sizeBytes: 134000000, installDate: '20251222', category: 'apps', scope: 'machine', arch: 'x64', installLocation: 'C:\\Program Files\\GameSir', folderCount: 2, keyCount: 4 },
+  { name: 'Metro 2033 Redux', publisher: '4A Games', version: '1.0', sizeBytes: 8740000000, installDate: '20251219', category: 'apps', scope: 'machine', arch: 'x64', installLocation: 'D:\\Games\\Metro 2033', folderCount: 2, keyCount: 2 },
+  { name: 'Discord', publisher: 'Discord Inc.', version: '1.0.9180', sizeBytes: 1520000000, installDate: '20251214', category: 'apps', scope: 'user', arch: 'x64', installLocation: 'C:\\Users\\Abdelrhman\\AppData\\Local\\Discord', folderCount: 3, keyCount: 5 },
+  { name: 'VLC media player', publisher: 'VideoLAN', version: '3.0.21', sizeBytes: 149000000, installDate: '20251208', category: 'apps', scope: 'machine', arch: 'x64', installLocation: 'C:\\Program Files\\VideoLAN\\VLC', folderCount: 2, keyCount: 3 },
+  { name: 'WhatsApp', publisher: 'WhatsApp LLC', version: '2.2440', sizeBytes: 289000000, installDate: '20251202', category: 'store', scope: 'store', arch: 'store', installLocation: '', folderCount: 1, keyCount: 0 }
+].map((a, i) => Object.assign({ id: 'app-' + i, iconUrl: null, locationExists: true, isStore: a.category === 'store' }, a));
+
+const PLAN_STEPS = [
+  { id: 'uninstaller', kind: 'run-uninstaller', label: "Run the program's own uninstaller", detail: '"C:\\Program Files\\GlassWire\\uninstall.exe" /S', selected: true },
+  { id: 'paths', kind: 'delete-path', label: 'Remove files and folders', selected: true, items: [
+    { path: 'C:\\Program Files\\GlassWire', bytes: 78400000, files: 1204, risk: 'ok', selected: true },
+    { path: 'C:\\ProgramData\\GlassWire', bytes: 12600000, files: 96, risk: 'ok', selected: true },
+    { path: 'C:\\Users\\Abdelrhman\\AppData\\Local\\GlassWire', bytes: 34100000, files: 412, risk: 'ok', selected: true },
+    { path: 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\GlassWire\\GlassWire.lnk', bytes: 2048, files: 1, risk: 'ok', selected: true }
+  ] },
+  { id: 'registry', kind: 'delete-registry', label: 'Clean registry keys', selected: true, items: [
+    { key: 'HKLM\\SOFTWARE\\GlassWire', risk: 'ok', selected: true },
+    { key: 'HKLM\\SOFTWARE\\WOW6432Node\\GlassWire', risk: 'ok', selected: true },
+    { key: 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GlassWire 3.9', risk: 'ok', selected: true },
+    { key: 'HKCU\\SOFTWARE\\GlassWire', risk: 'ok', selected: true }
+  ] },
+  { id: 'services', kind: 'delete-service', label: 'Remove background services', selected: true, items: [
+    { name: 'GlassWire Control Service', state: 'Running', risk: 'ok', selected: true }
+  ] },
+  { id: 'startup', kind: 'delete-startup', label: 'Remove startup entries', selected: true, items: [
+    { name: 'GlassWire', command: 'C:\\Program Files\\GlassWire\\GlassWire.exe -hide', risk: 'ok', selected: true }
+  ] }
+];
+
+const STARTUP = [
+  { kind: 'run-key', name: 'GlassWire', command: 'C:\\Program Files\\GlassWire\\GlassWire.exe -hide', scope: 'machine', key: 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run', state: 'on' },
+  { kind: 'run-key', name: 'Discord', command: 'C:\\Users\\Abdelrhman\\AppData\\Local\\Discord\\Update.exe --processStart Discord.exe', scope: 'user', key: 'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run', state: 'on' },
+  { kind: 'run-key', name: 'Steam', command: '"C:\\Program Files (x86)\\Steam\\steam.exe" -silent', scope: 'machine', key: 'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run', state: 'on' },
+  { kind: 'startup-folder', name: 'GameSir Connect.lnk', command: 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp\\GameSir Connect.lnk', scope: 'machine', state: 'on' },
+  { kind: 'run-key', name: 'BlueStacks', command: 'C:\\Program Files\\BlueStacks_nxt\\HD-Player.exe --minimized', scope: 'machine', key: 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run', state: 'on' }
+];
+
+const SERVICES = [
+  { name: 'GlassWire Control Service', display: 'GlassWire Control Service', state: 'Running', startMode: 'Auto', path: 'C:\\Program Files\\GlassWire\\GWCtlSrv.exe' },
+  { name: 'vgc', display: 'Riot Vanguard', state: 'Running', startMode: 'Auto', path: 'C:\\Program Files\\Riot Vanguard\\vgc.exe' },
+  { name: 'BstHdAndroidSvc', display: 'BlueStacks Android Service', state: 'Stopped', startMode: 'Manual', path: 'C:\\Program Files\\BlueStacks_nxt\\HD-Service.exe' },
+  { name: 'DiscordUpdate', display: 'Discord Update Service', state: 'Running', startMode: 'Auto', path: 'C:\\Users\\Abdelrhman\\AppData\\Local\\Discord\\Update.exe' }
+];
+
+const TASKS = [
+  { name: 'GlassWire Update', path: '\\GlassWire\\', state: 'Ready', actions: 'C:\\Program Files\\GlassWire\\GWCtlSrv.exe /update' },
+  { name: 'BlueStacks Check', path: '\\BlueStacks\\', state: 'Ready', actions: 'C:\\Program Files\\BlueStacks_nxt\\HD-Check.exe' }
+];
+
+const QUAR = [
+  { id: '20261223-020411', label: 'GlassWire 3.9', items: new Array(6).fill(0) },
+  { id: '20261222-231507', label: 'Metro 2033 Redux', items: new Array(3).fill(0) }
+];
+
+const listeners = {};
+
+function emit(e) { (listeners['plan:event'] || []).forEach((cb) => cb(e)); }
+
+const MOCK = {
+  info: async () => ({ version: '4.1.0', platform: 'win32', isWin: true, dataDir: 'C:\\Users\\Abdelrhman\\AppData\\Local\\POOF' }),
+  admin: { check: async () => ({ isAdmin: true, info: { user: 'DESKTOP\\Abdelrhman' } }), relaunch: async () => ({ launched: true }) },
+  apps: { scan: async () => ({ apps: APPS }), icon: async () => null },
+  settings: {
+    get: async () => ({ language: 'en', animations: true, deleteMode: 'quarantine7', restorePoint: true, registryBackup: true, confirmRisky: true, startWithWindows: false, tray: true, quarantineDir: 'C:\\Users\\Abdelrhman\\AppData\\Local\\POOF\\Quarantine' }),
+    set: async () => ({ ok: true })
+  },
+  plan: {
+    build: async (app) => ({
+      app: { id: app.id, name: app.name, version: app.version, publisher: app.publisher, installLocation: app.installLocation, sizeKB: app.sizeBytes / 1024, scope: app.scope },
+      steps: PLAN_STEPS,
+      totals: { bytes: 125102848, files: 1713, paths: 4, keys: 4, services: 1, tasks: 0, startup: 1, shortcuts: 1, risky: 0 },
+      warnings: [],
+      options: { restorePoint: true, registryBackup: true, quarantine: true }
+    }),
+    execute: async (plan, opts) => {
+      if (opts && opts.dryRun) {
+        return { app: plan.app, counts: { deleted: 0, quarantined: 0, pending: 0, refused: 0, failed: 0, keys: 0, processes: 0, services: 0, tasks: 0, startup: 0, shortcuts: 0 }, bytesFreed: 0, steps: [], verification: PLAN_STEPS.filter((s) => s.items).flatMap((s) => s.items.map((i) => ({ target: i.path || i.key, state: 'kept' }))), report: null };
+      }
+      const script = [
+        ['g', 'restore point created'],
+        ['g', 'registry backup: 4 keys exported to .reg'],
+        ['g', 'GlassWire Control Service - stopped'],
+        ['y', 'C:\\Program Files\\GlassWire - access denied, took ownership'],
+        ['g', 'C:\\Program Files\\GlassWire - 1,204 files unlinked'],
+        ['g', 'C:\\ProgramData\\GlassWire - moved to quarantine'],
+        ['y', 'GlassWire.exe held 2 files - closed it, retried'],
+        ['g', 'HKLM\\SOFTWARE\\GlassWire - deleted in both views'],
+        ['g', 'HKLM\\...\\Uninstall\\GlassWire 3.9 - deleted'],
+        ['g', 'startup entry and 1 shortcut removed']
+      ];
+      for (let i = 0; i < script.length; i++) {
+        await new Promise((r) => setTimeout(r, 480));
+        emit({ kind: 'step', entry: { kind: 'path', status: script[i][1].split(' - ')[0], path: script[i][1] } });
+      }
+      await new Promise((r) => setTimeout(r, 400));
+      return {
+        app: plan.app,
+        counts: { deleted: 3, quarantined: 1, pending: 0, refused: 0, failed: 0, keys: 4, processes: 1, services: 1, tasks: 0, startup: 1, shortcuts: 1 },
+        bytesFreed: 125102848,
+        steps: [],
+        verification: [
+          { target: 'C:\\Program Files\\GlassWire', state: 'removed' },
+          { target: 'C:\\ProgramData\\GlassWire', state: 'removed' },
+          { target: 'C:\\Users\\Abdelrhman\\AppData\\Local\\GlassWire', state: 'removed' },
+          { target: 'HKLM\\SOFTWARE\\GlassWire', state: 'removed' },
+          { target: 'HKLM\\SOFTWARE\\WOW6432Node\\GlassWire', state: 'removed' },
+          { target: 'HKLM\\...\\Uninstall\\GlassWire 3.9', state: 'removed' },
+          { target: 'GlassWire Control Service', state: 'removed' },
+          { target: 'Startup entry - GlassWire', state: 'removed' }
+        ],
+        report: { html: '' }
+      };
+    },
+    abort: async () => ({ ok: true })
+  },
+  tools: {
+    startup: async () => STARTUP,
+    services: async () => SERVICES,
+    tasks: async () => TASKS,
+    setStartup: async () => ({ ok: true }),
+    openPath: async () => ({ ok: true }),
+    report: async () => ({ ok: true })
+  },
+  quarantine: { list: async () => QUAR, restore: async () => ({ ok: true }), purge: async () => ({ ok: true }) },
+  on: (channel, cb) => { (listeners[channel] = listeners[channel] || []).push(cb); return () => { listeners[channel] = listeners[channel].filter((f) => f !== cb); }; }
+};
+
+if (location.search.indexOf('demo=') !== -1) { window.__mock = MOCK; }
+
+/* Demo routing for screenshots: ?demo=review | running | settings | startup */
+/* Perf harness: 300 programs, then report what actually got rendered. */
+window.addEventListener('load', () => {
+  const demo0 = new URLSearchParams(location.search).get('demo');
+  if (demo0 === 'perf') {
+    document.body.classList.add('no-anim');
+    const t0 = performance.now();
+    const many = [];
+    for (let i = 0; i < 300; i++) {
+      const base = APPS[i % APPS.length];
+      many.push(Object.assign({}, base, { id: 'perf-' + i, name: base.name + ' ' + (i + 1) }));
+    }
+    setTimeout(async () => {
+      const shellAt = performance.now();
+      S.apps = many;
+      S.selected = many[0];
+      renderRail(); renderMain(); renderDetail();
+      await new Promise((r) => setTimeout(r, 60));
+      const rowsAt = performance.now();
+      const panel = document.createElement('div');
+      panel.style.cssText = 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1b1830;border:1px solid rgba(255,255,255,.14);border-radius:14px;padding:16px 22px;font:600 12px Manrope;color:#efeaf6;z-index:99;line-height:1.9';
+      const heap = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : 0;
+      panel.innerHTML =
+        'programs: ' + many.length + '<br>' +
+        'rows in the DOM: ' + S.rendered + ' of ' + many.length + '<br>' +
+        'total DOM nodes: ' + document.getElementsByTagName('*').length + '<br>' +
+        'shell drawn: ' + Math.round(shellAt) + ' ms<br>' +
+        'list filled: ' + Math.round(rowsAt) + ' ms<br>' +
+        'JS heap: ' + heap + ' MB';
+      document.body.appendChild(panel);
+      window.__perf = { shellMs: Math.round(shellAt), rowsMs: Math.round(rowsAt), rendered: S.rendered, nodes: document.getElementsByTagName('*').length, heapMB: heap };
+    }, 120);
+    return;
+  }
+  const demo = new URLSearchParams(location.search).get('demo');
+  if (!demo) return;
+  document.body.classList.add('no-anim');
+  setTimeout(() => {
+    if (demo === 'settings') {
+      document.querySelectorAll('.rail .nav')[document.querySelectorAll('.rail .nav').length - 1].click();
+    } else if (demo === 'startup') {
+      const navs = Array.from(document.querySelectorAll('.rail .nav'));
+      const n = navs.find((x) => x.textContent.trim().startsWith('Startup'));
+      if (n) n.click();
+    } else if (demo === 'review' || demo === 'running') {
+      const row = document.querySelector('.row');
+      if (row) row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      if (demo === 'running') {
+        setTimeout(() => { const go = document.querySelector('#mGo'); if (go) go.click(); }, 700);
+      }
+    }
+  }, 500);
+});

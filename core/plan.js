@@ -1,0 +1,129 @@
+'use strict';
+const { measure, exists } = require('./files');
+const safety = require('./safety');
+
+function parseUninstall(cmd) {
+  const raw = String(cmd || '').trim();
+  if (!raw) return null;
+  const quoted = raw.match(/^\s*"([^"]+)"\s*(.*)$/);
+  if (quoted) return { exe: quoted[1], args: quoted[2].trim() };
+  const idx = raw.toLowerCase().indexOf('.exe');
+  if (idx > 0) return { exe: raw.slice(0, idx + 4).trim(), args: raw.slice(idx + 4).trim() };
+  const sp = raw.split(/\s+/);
+  return { exe: sp[0], args: sp.slice(1).join(' ') };
+}
+
+function buildPlan(app, scan, opts = {}) {
+  const steps = [];
+  const warnings = [];
+
+  const uninstall = parseUninstall(opts.useQuiet && app.quietUninstallString ? app.quietUninstallString : app.uninstallString);
+  if (uninstall) {
+    steps.push({
+      id: 'uninstaller',
+      kind: 'run-uninstaller',
+      label: 'Run the program\'s own uninstaller',
+      detail: uninstall.exe + (uninstall.args ? ' ' + uninstall.args : ''),
+      exe: uninstall.exe,
+      args: uninstall.args,
+      selected: opts.runUninstaller !== false
+    });
+  }
+
+  const pathItems = [];
+  const seen = new Set();
+  const addPath = (p, reason) => {
+    if (!p) return;
+    const clean = String(p).trim().replace(/^"|"$/g, '');
+    if (!clean) return;
+    const n = safety.norm(clean);
+    if (seen.has(n)) return;
+    seen.add(n);
+    const guard = safety.assessPath(clean, { selfDir: opts.selfDir, quarantineDir: opts.quarantineDir });
+    if (guard.level === 'invalid') { warnings.push({ target: clean, reason: guard.reason }); return; }
+    if (!exists(clean)) return;
+    const m = measure(clean);
+    pathItems.push({
+      path: clean, reason, bytes: m.bytes, files: m.files, exists: true,
+      risk: guard.level, riskReason: guard.reason,
+      selected: guard.level === 'ok'
+    });
+  };
+
+  if (app.installLocation) addPath(app.installLocation, 'install folder');
+  for (const p of (scan && scan.paths) || []) addPath(p.path, p.reason);
+
+  if (pathItems.length) {
+    steps.push({ id: 'paths', kind: 'delete-path', label: 'Remove files and folders', items: pathItems, selected: true });
+  }
+
+  const keyItems = [];
+  const seenKeys = new Set();
+  const addKey = (k, reason) => {
+    if (!k) return;
+    const n = k.toLowerCase();
+    if (seenKeys.has(n)) return;
+    seenKeys.add(n);
+    const guard = safety.assessRegKey(k);
+    if (guard.level === 'invalid') { warnings.push({ target: k, reason: guard.reason }); return; }
+    keyItems.push({
+      key: k, reason, view: k.toLowerCase().includes('wow6432node') ? '32' : 'auto',
+      risk: guard.level, riskReason: guard.reason,
+      selected: guard.level === 'ok'
+    });
+  };
+  addKey(app.keyPath, 'uninstall entry');
+  for (const k of (scan && scan.keys) || []) addKey(k.key, k.reason);
+
+  if (keyItems.length) {
+    steps.push({ id: 'registry', kind: 'delete-registry', label: 'Clean registry keys', items: keyItems, selected: true });
+  }
+
+  if (scan && scan.services && scan.services.length) {
+    steps.push({ id: 'services', kind: 'delete-service', label: 'Remove background services', items: scan.services.map((s) => ({ ...s, selected: true })), selected: true });
+  }
+  if (scan && scan.tasks && scan.tasks.length) {
+    steps.push({ id: 'tasks', kind: 'delete-task', label: 'Remove scheduled tasks', items: scan.tasks.map((t) => ({ ...t, selected: true })), selected: true });
+  }
+  if (scan && scan.startup && scan.startup.length) {
+    steps.push({ id: 'startup', kind: 'delete-startup', label: 'Remove startup entries', items: scan.startup.map((s) => ({ ...s, selected: true })), selected: true });
+  }
+  if (scan && scan.shortcuts && scan.shortcuts.length) {
+    steps.push({ id: 'shortcuts', kind: 'delete-shortcut', label: 'Remove shortcuts', items: scan.shortcuts.map((s) => ({ ...s, selected: true })), selected: true });
+  }
+
+  const risky = pathItems.filter((i) => i.risk === 'danger').length + keyItems.filter((i) => i.risk === 'danger').length;
+  const totals = {
+    risky,
+    bytes: pathItems.reduce((a, b) => a + (b.bytes || 0), 0),
+    files: pathItems.reduce((a, b) => a + (b.files || 0), 0),
+    paths: pathItems.length,
+    keys: keyItems.length,
+    services: (scan && scan.services ? scan.services.length : 0),
+    tasks: (scan && scan.tasks ? scan.tasks.length : 0),
+    startup: (scan && scan.startup ? scan.startup.length : 0),
+    shortcuts: (scan && scan.shortcuts ? scan.shortcuts.length : 0)
+  };
+
+  return {
+    app: {
+      id: app.id, name: app.name, version: app.version, publisher: app.publisher,
+      installLocation: app.installLocation, keyPath: app.keyPath, icon: app.icon,
+      sizeKB: app.sizeKB, scope: app.scope, isStore: app.isStore
+    },
+    createdAt: new Date().toISOString(),
+    steps,
+    totals,
+    warnings,
+    options: {
+      restorePoint: opts.restorePoint !== false,
+      registryBackup: opts.registryBackup !== false,
+      quarantine: opts.quarantine !== false,
+      stopProcesses: opts.stopProcesses !== false,
+      deferToReboot: opts.deferToReboot !== false,
+      runUninstaller: opts.runUninstaller !== false
+    }
+  };
+}
+
+module.exports = { buildPlan, parseUninstall };

@@ -1,0 +1,65 @@
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const paths = require('./paths');
+
+function fmtBytes(n) {
+  const v = Number(n) || 0;
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0; let x = v;
+  while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }
+  return (i === 0 ? x : x.toFixed(x < 10 ? 2 : 1)) + ' ' + u[i];
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function writeReport(result, plan) {
+  paths.ensure();
+  const id = path.basename(String(Date.now()));
+  const base = path.join(paths.reports, id);
+  const json = { app: result.app, plan, result };
+  fs.writeFileSync(base + '.json', JSON.stringify(json, null, 2), 'utf8');
+
+  const rows = result.steps.map((s) => {
+    const label = s.kind + (s.path ? ': ' + s.path : s.key ? ': ' + s.key : s.name ? ': ' + s.name : '');
+    const state = s.status || (s.ok === true ? 'ok' : s.ok === false ? 'failed' : s.stopped === true ? 'stopped' : s.stopped === false ? 'kept' : 'info');
+    return `<tr><td>${esc(label)}</td><td class="s ${esc(state)}">${esc(state)}</td><td>${esc(s.reason || s.message || s.error || '')}</td></tr>`;
+  }).join('');
+
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>POOF report - ${esc(result.app.name)}</title>
+<style>
+body{font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:40px;background:#f7f7f5;color:#222}
+h1{font-size:22px;margin:0 0 4px}
+.meta{color:#666;margin-bottom:24px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:28px}
+.card{background:#fff;border:1px solid #e6e6e2;border-radius:12px;padding:14px}
+.card b{display:block;font-size:20px}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e6e6e2;border-radius:12px;overflow:hidden}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid #f0f0ec;vertical-align:top}
+th{background:#fafaf8;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#777}
+td.s{font-weight:600;white-space:nowrap}
+td.s.deleted,td.s.ok,td.s.quarantined{color:#1a7f4b}
+td.s.failed,td.s.denied,td.s.locked{color:#b3261e}
+td.s.refused{color:#8a6d00}
+</style></head><body>
+<h1>${esc(result.app.name)} ${esc(result.app.version || '')}</h1>
+<div class="meta">${esc(result.startedAt)} · POOF ${esc(require('../package.json').version)}</div>
+<div class="grid">
+<div class="card"><b>${fmtBytes(result.bytesFreed)}</b>reclaimed</div>
+<div class="card"><b>${result.counts.quarantined}</b>quarantined</div>
+<div class="card"><b>${result.counts.deleted}</b>deleted</div>
+<div class="card"><b>${result.counts.pending}</b>after restart</div>
+<div class="card"><b>${result.counts.keys}</b>registry keys</div>
+<div class="card"><b>${result.counts.services}</b>services</div>
+<div class="card"><b>${result.counts.tasks}</b>tasks</div>
+<div class="card"><b>${result.counts.failed + result.counts.refused}</b>left behind</div>
+</div>
+<table><thead><tr><th>Item</th><th>Result</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table>
+</body></html>`;
+  fs.writeFileSync(base + '.html', html, 'utf8');
+  return { json: base + '.json', html: base + '.html', id };
+}
+
+module.exports = { writeReport, fmtBytes };
