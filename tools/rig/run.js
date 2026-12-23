@@ -788,22 +788,35 @@ async function main() {
       } else {
         const readRun = () => page.evaluate(() => {
           const txt = (sel) => { const el = document.querySelector(sel); return el ? (el.textContent || '').trim() : ''; };
+          const m = document.querySelector('#modal');
+          const cnt = document.querySelector('.clean-count');
           return {
+            state: m ? (m.dataset.run || '') : '',
             dialog: !!document.querySelector('#scrim.on'),
             title: txt('#mTitle'),
             count: txt('.clean-count'),
+            done: cnt && cnt.dataset.done !== undefined ? Number(cnt.dataset.done) : null,
+            total: cnt && cnt.dataset.total !== undefined ? Number(cnt.dataset.total) : null,
             bytes: txt('.clean-bytes'),
             now: txt('.clean-now'),
             foot: Array.from(document.querySelectorAll('#mFoot .btn')).map((b) => (b.textContent || '').trim())
           };
         });
+        // Progress has to be real: the counter must move on its own while the dialog is up. A
+        // run that sits at 1 of 6 for fifteen seconds is the freeze he would feel.
         let mid = null;
-        for (let i = 0; i < 200 && !mid; i++) {
+        let advanced = false;
+        const startedAt = Date.now();
+        for (let i = 0; i < 300; i++) {
           const st = await readRun();
-          const m = /^(\d+)\s*\/\s*(\d+)$/.exec(String(st.count).replace(/\s+/g, ' '));
-          if (m && Number(m[1]) >= 1 && Number(m[1]) < Number(m[2])) mid = st;
-          else await page.waitForTimeout(100);
+          if (st.state === 'done') break;
+          if (st.done !== null && st.done >= 1 && !mid) mid = st;
+          if (st.done !== null && st.done >= 2) { advanced = true; break; }
+          if (Date.now() - startedAt > 15000) break;
+          await page.waitForTimeout(100);
         }
+        say('real clean: progress advanced ' + advanced + ' after ' + (Date.now() - startedAt) + 'ms');
+        if (!advanced) report.failures.push({ step: '19-real-clean', error: 'the counter never moved past the first item in fifteen seconds: the run is stuck, and a stop could not land either' });
         say('real clean mid-run: ' + JSON.stringify(mid));
         if (!mid) report.failures.push({ step: '19-real-clean', error: 'the removal finished before it could be photographed mid-run, so the frame is not evidence of the work' });
         else {
@@ -820,11 +833,12 @@ async function main() {
           await shot('19-real-clean', 'a real removal on this machine, caught while it is removing something: the counter, the bytes so far, the item and Stop',
             () => !!document.querySelector('#scrim.on') && !!document.querySelector('.clean-count'));
         }
-        // Let it finish and check the result against the disk, not against the plan.
+        // Let it finish and check the result against the disk, not against the plan. The state
+        // comes from the dialog's own attribute, never from a translated title.
         let done = null;
-        for (let i = 0; i < 300 && !done; i++) {
+        for (let i = 0; i < 600 && !done; i++) {
           const st = await readRun();
-          if (st.title && !/removing|جارٍ الإزالة/i.test(st.title)) done = st;
+          if (st.state === 'done') done = st;
           else await page.waitForTimeout(200);
         }
         const left = items.filter((it) => fs.existsSync(it.path));
@@ -834,6 +848,8 @@ async function main() {
         await shot('19b-real-clean-done', 'the same removal finished: what it says it removed', () => !!document.querySelector('#scrim.on'));
 
         // ---- the stopped run: stop it after the first item and check what it claims ----
+        const reportsDir = path.join(process.env.LOCALAPPDATA || path.join(require('os').tmpdir(), 'POOF'), 'POOF', 'Reports');
+        const reportsBefore = new Set((() => { try { return fs.readdirSync(reportsDir); } catch (_) { return []; } })());
         const tmp2 = fs.mkdtempSync(path.join(require('os').tmpdir(), 'poof-stop-'));
         const items2 = [];
         for (let i = 0; i < 6; i++) {
@@ -844,10 +860,9 @@ async function main() {
         }
         await page.evaluate((its) => window.__rigClean(its), items2);
         let stopped = false;
-        for (let i = 0; i < 200 && !stopped; i++) {
+        for (let i = 0; i < 300 && !stopped; i++) {
           const st = await readRun();
-          const m = /^(\d+)\s*\/\s*(\d+)$/.exec(String(st.count).replace(/\s+/g, ' '));
-          if (m && Number(m[1]) >= 1 && Number(m[1]) < Number(m[2])) {
+          if (st.done !== null && st.done >= 1 && st.done < (st.total || 99)) {
             const clicked = await page.evaluate(() => {
               const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /stop|إيقاف/i.test(x.textContent || ''));
               if (!b) return false;
@@ -862,9 +877,9 @@ async function main() {
         if (!stopped) report.failures.push({ step: '20-stopped-clean', error: 'the removal could not be stopped mid-run, so the stopped state was not tested' });
         else {
           let end = null;
-          for (let i = 0; i < 300 && !end; i++) {
+          for (let i = 0; i < 600 && !end; i++) {
             const st = await readRun();
-            if (st.title && !/removing|جارٍ الإزالة|stopping|جارٍ الإيقاف/i.test(st.title)) end = st;
+            if (st.state === 'done') end = st;
             else await page.waitForTimeout(200);
           }
           const survivors = items2.filter((it) => fs.existsSync(it.path));
@@ -873,10 +888,12 @@ async function main() {
           else if (!/stopped|أُوقف/i.test(end.title)) report.failures.push({ step: '20-stopped-clean', error: 'the screen does not say it was stopped: ' + JSON.stringify(end.title) });
           if (!survivors.length) report.failures.push({ step: '20-stopped-clean', error: 'every folder was removed even though the run was stopped, so the stop did nothing' });
           // The report has to say the same thing: aborted, and only the steps that were reached.
-          const reportsDir = path.join(process.env.LOCALAPPDATA || path.join(require('os').tmpdir(), 'POOF'), 'POOF', 'Reports');
           let newest = null;
           try {
-            const files = fs.readdirSync(reportsDir).filter((f) => f.endsWith('.json')).map((f) => ({ f, t: fs.statSync(path.join(reportsDir, f)).mtimeMs })).sort((a, b) => b.t - a.t);
+            // The report this run wrote, not an older one: the folder is shared with every other
+            // run on the machine.
+            const fresh = fs.readdirSync(reportsDir).filter((f) => f.endsWith('.json') && !reportsBefore.has(f));
+            const files = fresh.map((f) => ({ f, t: fs.statSync(path.join(reportsDir, f)).mtimeMs })).sort((a, b) => b.t - a.t);
             if (files.length) newest = JSON.parse(fs.readFileSync(path.join(reportsDir, files[0].f), 'utf8'));
           } catch (_) {}
           if (!newest) report.failures.push({ step: '20-stopped-clean', error: 'no report was written for the stopped run' });
@@ -1065,30 +1082,62 @@ async function main() {
         } else if (picked !== 'ok') {
           report.failures.push({ step: 'panel-retry', error: 'the retry could not be tested: ' + picked });
         } else {
-          // The panel has to answer on the click, from what the list already knows, whatever the
-          // plan is doing. This reads it a moment after the click, with two builds failing on
-          // purpose in between, and requires numbers rather than a word or a dash.
-          await p3.waitForTimeout(1800);
-          const first = await p3.evaluate(() => ({
+          // The panel has to answer on the click with numbers, never a dash, and the marking has
+          // to match where those numbers came from. On a fast machine the plan can land before
+          // the first look, which is the best outcome, not a failure.
+          const readPanel = () => p3.evaluate(() => ({
             source: (document.querySelector('.detail .stats') || { dataset: {} }).dataset.source || '',
+            note: !!document.querySelector('.detail .stats-note'),
             vals: Array.from(document.querySelectorAll('.detail .stat b')).map((x) => (x.textContent || '').trim())
           }));
-          const numbers = first.vals.length >= 3 && first.vals.every((v) => /\d/.test(v) && v.indexOf('—') === -1 && v.indexOf('…') === -1);
+          const judgePanel = (st) => {
+            const bad = [];
+            if (!st.vals || st.vals.length < 3) bad.push('the panel has fewer than three numbers: ' + JSON.stringify(st.vals));
+            else if (!st.vals.every((v) => /\d/.test(v) && v.indexOf('—') === -1 && v.indexOf('…') === -1)) bad.push('the panel shows a dash or a word instead of a number: ' + JSON.stringify(st.vals));
+            if (st.source !== 'estimate' && st.source !== 'plan') bad.push('the panel does not mark where its numbers came from: source ' + JSON.stringify(st.source));
+            else if (st.source === 'estimate' && !st.note) bad.push('the numbers are the recorded figures but the panel does not say so');
+            else if (st.source === 'plan' && st.note) bad.push('the numbers are the plan\'s but the panel still carries the estimate line');
+            return bad;
+          };
+          await p3.waitForTimeout(1800);
+          const first = await readPanel();
+          for (const pb of judgePanel(first)) report.failures.push({ step: 'panel-retry', error: pb });
+          // Break it on purpose, twice: a dash has to be caught, and a marking that contradicts
+          // the numbers has to be caught.
+          const dashTest = await p3.evaluate(() => {
+            const b = document.querySelector('.detail .stat b');
+            if (!b) return null;
+            b.dataset.rigText = b.textContent;
+            b.textContent = '—';
+            return true;
+          });
+          if (!dashTest) report.failures.push({ step: 'panel-retry', error: 'there was no stat to put a dash in, so the dash rule was not proven' });
+          else {
+            const broken = judgePanel(await readPanel());
+            if (!broken.some((x) => /dash or a word/.test(x))) report.failures.push({ step: 'panel-retry', error: 'the panel check does not notice a dash where a number belongs, so its pass means nothing' });
+            await p3.evaluate(() => { const b = document.querySelector('.detail .stat b'); if (b && b.dataset.rigText) { b.textContent = b.dataset.rigText; delete b.dataset.rigText; } });
+          }
+          const markTest = await p3.evaluate(() => {
+            const st = document.querySelector('.detail .stats');
+            if (!st) return null;
+            st.dataset.rigSource = st.dataset.source || '';
+            st.dataset.source = st.dataset.source === 'estimate' ? 'plan' : 'estimate';
+            return true;
+          });
+          if (!markTest) report.failures.push({ step: 'panel-retry', error: 'the stats block was not there to mislabel, so the marking rule was not proven' });
+          else {
+            const broken = judgePanel(await readPanel());
+            if (!broken.length) report.failures.push({ step: 'panel-retry', error: 'the panel check does not notice a marking that contradicts the numbers, so its pass means nothing' });
+            await p3.evaluate(() => { const st = document.querySelector('.detail .stats'); if (st && st.dataset.rigSource) { st.dataset.source = st.dataset.rigSource; delete st.dataset.rigSource; } });
+          }
+          // And the plan has to replace the recorded figures in the end, whichever came first.
           let refined = null;
-          for (let i = 0; i < 40 && !refined; i++) {
+          for (let i = 0; i < 60 && !refined; i++) {
             await p3.waitForTimeout(500);
-            const now = await p3.evaluate(() => ({
-              source: (document.querySelector('.detail .stats') || { dataset: {} }).dataset.source || '',
-              vals: Array.from(document.querySelectorAll('.detail .stat b')).map((x) => (x.textContent || '').replace(/\s+/g, ''))
-            }));
-            if (now.source === 'plan' && now.vals.length >= 3) refined = now.vals;
+            const now = await readPanel();
+            if (now.source === 'plan') refined = now.vals;
           }
           say('panel retry: on the click ' + JSON.stringify(first) + ', after the build ' + JSON.stringify(refined));
-          if (!numbers) {
-            report.failures.push({ step: 'panel-retry', error: 'the panel showed no numbers on the click: it read ' + JSON.stringify(first.vals) + ' (source ' + (first.source || 'none') + ')' });
-          } else if (first.source !== 'estimate') {
-            report.failures.push({ step: 'panel-retry', error: 'the panel showed numbers on the click but did not mark them as the recorded figures: source ' + (first.source || 'none') });
-          }
           if (!refined) report.failures.push({ step: 'panel-retry', error: 'the plan never replaced the recorded figures, so the panel never showed what the removal will act on' });
         }
       } finally {

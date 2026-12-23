@@ -1548,6 +1548,9 @@ async function stopSweep() {
 
 async function cleanSweep() {
   const st = S.sweep;
+  // One clean at a time. A second one started over the first would post a second job to the
+  // worker, and the stop would then be sent to the wrong one.
+  if (S.cleaning) return;
   const ticked = sweepSelected();
   if (!ticked.length) return toast('Nothing is ticked');
   // Unused apps are a full uninstall, not a folder delete: they are not cleaned from here.
@@ -1564,7 +1567,12 @@ async function cleanSweep() {
     if (!ok) return;
     confirmedDanger = true;
   }
+  S.cleaning = true;
+  const endClean = () => { S.cleaning = false; const m = $('#modal'); if (m) m.dataset.run = 'done'; };
   openModal(t('Cleaning…'), items.length + ' ' + t('items') + ' · ' + fmtBytes(sumBytes(items)));
+  // The dialog says which state it is in on the element itself, so a check never has to read a
+  // translated title to know whether the work is still going.
+  $('#modal').dataset.run = 'cleaning';
 
   // Every row starts queued, and each one moves as the executor reports it. The bar and
   // the counter follow the same events, so what he watches is the real work, not a timer.
@@ -1682,6 +1690,7 @@ async function cleanSweep() {
 
     // A blocked run is not a cleaned run. Say the real cause and keep every item.
     if (r && r.blocked) {
+      endClean();
       closeModal();
       if (r.blocked === 'restore-point') {
         const rp = r.restorePoint || {};
@@ -1740,6 +1749,7 @@ async function cleanSweep() {
     const counts = (r && r.counts) || {};
     const removed = (counts.deleted || 0) + (counts.quarantined || 0) + (counts.pending || 0);
     const stopped = !!(r && r.aborted);
+    endClean();
     openModal(stopped ? t('Stopped') : (removed ? t('Cleaned') : t('Nothing was removed')),
       removed + ' ' + t('items') + ' · ' + (counts.failed ? counts.failed + ' ' + t('Left behind') : t('Nothing deleted'))
         + (stopped ? ' · ' + t('you stopped it') : ''));
@@ -1765,6 +1775,7 @@ async function cleanSweep() {
     f.appendChild(ok);
   } catch (e) {
     off();
+    endClean();
     closeModal();
     toast('Cleaning failed: {why}', { why: (e && e.message) || e });
   }
@@ -2245,6 +2256,8 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
   opts.confirmRisky = S.confirmRisky === true;
   if (skipRestorePoint) opts.skipRestorePoint = true;
   S.running = true;
+  const modalEl = $('#modal');
+  if (modalEl) modalEl.dataset.run = 'cleaning';
   $('#mTitle').textContent = t('Removing…');
   $('#mSub').textContent = opts.dryRun ? t('Dry run — nothing is being changed.') : t('Closing the app, then releasing its files.');
   const body = $('#mBody');
@@ -2390,6 +2403,8 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
   bar.style.width = '100%';
   off();
   S.running = false;
+  const modalEl2 = $('#modal');
+  if (modalEl2) modalEl2.dataset.run = 'done';
   renderResult(results, opts);
 }
 
