@@ -138,7 +138,8 @@ if ($IncludeStore) {
                 sizeKB = 0
                 installDate = ''
                 scope = 'store'
-                arch = 'store'
+                # The manifest carries the architecture: x64, x86, arm64, arm or neutral.
+                arch = ([string]$p.Architecture).ToLower()
                 view = 0
                 keyPath = [string]$p.PackageFullName
                 locationExists = $true

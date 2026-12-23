@@ -472,11 +472,25 @@ function renderDetail() {
 
   const kv = (k, v) => { const r = el('div', 'kv'); r.appendChild(el('span', '', k)); r.appendChild(el('span', '', v)); card.appendChild(r); };
   kv(t('Scope'), app.scope === 'machine' ? t('All users') : app.scope === 'user' ? t('This user') : t('Store package'));
-  kv(t('Architecture'), app.arch === 'store' ? t('Store package') : app.arch);
-  // A program that never recorded where it lives says that in words, in the language on
-  // screen; the old English literal was the one untranslated line in the Arabic panel.
-  kv(t('Location'), app.installLocation
-    || (app.locationGuess ? app.locationGuess + ' · ' + t('found by its name') : t('This program did not record where it lives.')));
+  // Architecture is x64, arm64 or nothing: a package's architecture is a fact its manifest
+  // carries, and answering the question with the word "package" answered nothing.
+  kv(t('Architecture'), app.arch && app.arch !== 'store' ? app.arch : t('not recorded'));
+  // Where a program lives is either evidence or a guess, and the panel says which. A folder the
+  // program itself points at (its icon, its uninstaller, its install source) is evidence and a
+  // removal may act on it; a folder found by matching the name is a guess and nothing is ever
+  // removed from it. A program that recorded nothing says that in words, in the language on
+  // screen: the old English literal was the one untranslated line in the Arabic panel.
+  const locFrom = {
+    icon: t('found from its icon'),
+    uninstaller: t('found from its uninstaller'),
+    source: t('found from its install source')
+  }[app.locationFrom] || '';
+  const locValue = app.installLocation
+    ? app.installLocation + (locFrom ? ' · ' + locFrom : '')
+    : app.locationGuess
+      ? app.locationGuess + ' · ' + t('found by its name') + ' · ' + t('nothing is removed from it')
+      : t('This program did not record where it lives.');
+  kv(t('Location'), locValue);
   d.appendChild(card);
 
   const notes = el('div', 'card notes');
