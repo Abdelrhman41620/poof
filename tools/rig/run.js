@@ -622,51 +622,93 @@ async function main() {
     } catch (e) { report.failures.push({ step: 'arabic', error: String((e && e.message) || e) }); }
 
     // Every tile has to open the view it promises, with the items behind its own number, and
-    // the way back has to work. A tile that only decorates a number is a defect.
+    // the way back has to work. The count comes from the tile's own data attribute, never from
+    // a translated sentence: reading "5 موجود" with an English regex is how the last check
+    // skipped every comparison and still passed.
     try {
       await view('sweep');
       await page.waitForTimeout(1200);
       const tiles = await page.evaluate(async () => {
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const out = [];
         const tilesNow = () => Array.from(document.querySelectorAll('.tile'));
-        const rowsNow = () => document.querySelectorAll('.sw-row').length;
-        const total = rowsNow();
-        const count = tilesNow().length;
-        for (let i = 0; i < count; i++) {
+        const shown = () => {
+          const el = document.querySelector('.sw-sect [data-count]');
+          return el && el.dataset.count !== undefined ? Number(el.dataset.count) : null;
+        };
+        const total = shown();
+        const out = [];
+        const n = tilesNow().length;
+        for (let i = 0; i < n; i++) {
           const el = tilesNow()[i];
           if (!el) break;
-          const label = (el.textContent || '').replace(/\s+/g, ' ').trim();
-          const m = /([\d,]+)\s*found/.exec(label);
+          const kind = el.dataset.kind || '';
+          const found = el.dataset.found === undefined ? null : Number(el.dataset.found);
           el.click();
           await wait(320);
-          const filtered = rowsNow();
           const chip = document.querySelector('.sw-sect .chip');
-          const chipText = chip ? (chip.textContent || '').trim() : '';
+          const filtered = shown();
           if (chip) chip.click();
           await wait(260);
-          out.push({ label, expected: m ? parseInt(m[1].replace(/,/g, ''), 10) : null, filtered, chipText, back: rowsNow() });
+          out.push({ kind, found, filtered, chip: !!chip, back: shown() });
         }
-        return { total, count, out };
+        return { total, count: n, out };
       });
       say('sweep tiles: ' + JSON.stringify(tiles));
       if (!tiles.count) report.failures.push({ step: 'sweep-tiles', error: 'the sweep screen has no tiles to click' });
       for (const t of tiles.out) {
-        if (!t.chipText) { report.failures.push({ step: 'sweep-tiles', error: 'clicking "' + t.label + '" did not open a filtered view (no filter chip appeared)' }); continue; }
-        if (!t.filtered) report.failures.push({ step: 'sweep-tiles', error: 'clicking "' + t.label + '" showed an empty list' });
-        else if (t.expected !== null && t.expected <= 8 && t.filtered !== t.expected) report.failures.push({ step: 'sweep-tiles', error: 'the tile says ' + t.expected + ' found but the filtered list shows ' + t.filtered });
-        if (!t.back || t.back < t.filtered) report.failures.push({ step: 'sweep-tiles', error: 'clearing the filter after "' + t.label + '" did not bring the full list back (' + t.back + ' rows)' });
+        if (!t.kind || t.found === null || Number.isNaN(t.found)) {
+          report.failures.push({ step: 'sweep-tiles', error: 'the tile "' + t.kind + '" carries no count to check, so nothing about it was proven' });
+          continue;
+        }
+        if (!t.chip) { report.failures.push({ step: 'sweep-tiles', error: 'clicking "' + t.kind + '" did not open a filtered view (no filter chip appeared)' }); continue; }
+        if (t.filtered === null) { report.failures.push({ step: 'sweep-tiles', error: 'the filtered view for "' + t.kind + '" does not say how many items it holds' }); continue; }
+        // An empty tile is correct when it says nothing was found; a tile that names a count has
+        // to show exactly that many, whether or not they all fit on the screen.
+        if (t.filtered !== t.found) report.failures.push({ step: 'sweep-tiles', error: 'the "' + t.kind + '" tile says ' + t.found + ' found but its filtered list holds ' + t.filtered });
+        if (t.back !== tiles.total) report.failures.push({ step: 'sweep-tiles', error: 'clearing the filter after "' + t.kind + '" did not bring the full list back: ' + t.back + ' of ' + tiles.total });
       }
-      // One frame of a filtered view, so the filtered list can be seen and not only counted.
-      const oneTile = tiles.out.find((t) => t.filtered > 0);
-      if (oneTile) {
-        await page.evaluate(() => { const b = Array.from(document.querySelectorAll('.tile')).find((x) => /found/.test(x.textContent || '')); if (b) b.click(); });
-        await page.waitForTimeout(600);
-        await shot('18-sweep-tile-filter', 'a sweep tile opened: only the items behind that number, with the way back beside them',
-          () => !!document.querySelector('.sw-sect .chip') && document.querySelectorAll('.sw-row').length > 0);
-        await page.evaluate(() => { const c = document.querySelector('.sw-sect .chip'); if (c) c.click(); });
-        await page.waitForTimeout(400);
-      }
+      // Make the comparison fail on purpose once: a tile that lies about its own count has to be
+      // caught, or a pass from this check means nothing.
+      const tileSelf = await page.evaluate(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const tiles = Array.from(document.querySelectorAll('.tile'));
+        const el = tiles.find((x) => Number(x.dataset.found) > 0) || tiles[0];
+        if (!el) return { caught: false, why: 'no tile to break' };
+        const was = el.dataset.found;
+        const shown = () => { const e = document.querySelector('.sw-sect [data-count]'); return e && e.dataset.count !== undefined ? Number(e.dataset.count) : null; };
+        el.dataset.found = String(Number(was) + 1);
+        el.click();
+        await wait(320);
+        const filtered = shown();
+        const caught = filtered !== Number(el.dataset.found);
+        el.dataset.found = was;
+        const chip = document.querySelector('.sw-sect .chip');
+        if (chip) chip.click();
+        await wait(200);
+        return { caught, claimed: Number(el.dataset.found), filtered };
+      });
+      say('sweep tiles self-test: ' + JSON.stringify(tileSelf));
+      if (!tileSelf.caught) report.failures.push({ step: 'sweep-tiles', error: 'the tile check does not catch a tile that claims one item more than its list holds, so its pass means nothing' });
+
+      // One frame of a filtered view with real items behind the number, chosen by its data count.
+      const picked = await page.evaluate(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const el = Array.from(document.querySelectorAll('.tile')).find((x) => Number(x.dataset.found) > 0);
+        if (!el) return null;
+        const kind = el.dataset.kind || '';
+        const found = Number(el.dataset.found);
+        el.click();
+        await wait(500);
+        const countEl = document.querySelector('.sw-sect [data-count]');
+        return { kind, found, shown: countEl ? Number(countEl.dataset.count) : null, chip: !!document.querySelector('.sw-sect .chip'), rows: document.querySelectorAll('.sw-row').length };
+      });
+      say('sweep tile frame: ' + JSON.stringify(picked));
+      if (!picked) report.failures.push({ step: '18-sweep-tile-filter', error: 'no tile had anything behind it, so no filtered view could be photographed' });
+      else if (picked.shown !== picked.found || !picked.chip || !picked.rows) report.failures.push({ step: '18-sweep-tile-filter', error: 'the screen is not a filtered view of that tile: ' + JSON.stringify(picked) });
+      await shot('18-sweep-tile-filter', 'a sweep tile opened: only the items behind that number, with the way back beside them',
+        () => !!document.querySelector('.sw-sect .chip') && document.querySelectorAll('.sw-row').length > 0);
+      await page.evaluate(() => { const c = document.querySelector('.sw-sect .chip'); if (c) c.click(); });
+      await page.waitForTimeout(400);
     } catch (e) { report.failures.push({ step: 'sweep-tiles', error: String((e && e.message) || e) }); }
 
     // The three names he flagged are not programs Windows records as installed. The rule that
@@ -715,22 +757,52 @@ async function main() {
           await p2.goto(require('url').pathToFileURL(path.join(ROOT, 'ui', 'index.html')).href + '?demo=' + demo);
           await p2.waitForTimeout(2200);
           const file = path.join(OUT, slug(name) + '.png');
+          if (demo === 'running') {
+            // The frame has to be the cleaning run itself: the dialog, the counter, the bytes,
+            // the item it is on and a way to stop. Wait for it, judge it, break it once to prove
+            // the judge works, and only then photograph it.
+            const read = () => p2.evaluate(() => {
+              const txt = (sel) => { const el = document.querySelector(sel); return el ? (el.textContent || '').trim() : ''; };
+              return {
+                dialog: !!document.querySelector('#scrim.on'),
+                title: txt('#mTitle'),
+                count: txt('.clean-count'),
+                bytes: txt('.clean-bytes'),
+                now: txt('.clean-now'),
+                foot: Array.from(document.querySelectorAll('#mFoot .btn')).map((b) => (b.textContent || '').trim())
+              };
+            });
+            const judge = (st) => {
+              const bad = [];
+              if (!st.dialog) bad.push('no dialog is open, so this is not a removal in progress');
+              if (!/^\d+\s*\/\s*\d+$/.test(String(st.count).replace(/\s+/g, ' '))) bad.push('the counter does not read n / m: ' + JSON.stringify(st.count));
+              if (!/\d/.test(String(st.bytes))) bad.push('no bytes so far: ' + JSON.stringify(st.bytes));
+              if (!st.now) bad.push('it does not say which item it is on');
+              if (!st.foot.some((b) => /stop|إيقاف/i.test(b))) bad.push('there is no way to stop it');
+              return bad;
+            };
+            let st = await read();
+            for (let i = 0; i < 30 && judge(st).length; i++) { await p2.waitForTimeout(500); st = await read(); }
+            say('cleaning frame: ' + JSON.stringify(st));
+            for (const pb of judge(st)) report.failures.push({ step: '92-demo-running', error: pb });
+            const broke = await p2.evaluate(() => {
+              const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /stop|إيقاف/i.test(x.textContent || ''));
+              if (!b) return false;
+              b.dataset.rigText = b.textContent || '';
+              b.style.display = 'none';
+              b.textContent = '';
+              return true;
+            });
+            if (!broke) report.failures.push({ step: '92-demo-running', error: 'there was no Stop to remove, so the cleaning check could not be made to fail on purpose' });
+            else {
+              const broken = judge(await read());
+              if (!broken.some((x) => /no way to stop/.test(x))) report.failures.push({ step: '92-demo-running', error: 'the cleaning check does not notice a missing Stop, so its pass means nothing' });
+              await p2.evaluate(() => { const b = document.querySelector('[data-rig-text]'); if (b) { b.style.display = ''; b.textContent = b.dataset.rigText || ''; delete b.dataset.rigText; } });
+              await p2.waitForTimeout(200);
+            }
+          }
           await p2.screenshot({ path: file });
           report.shots.push({ name, file, note: 'demo data (not this machine): a state a runner cannot produce, for layout and wording only' });
-          // A cleaning run has to show the work: which item, how many of how many, the bytes so
-          // far, and a way to stop. This is the frame a person watches while it happens.
-          if (demo === 'running') {
-            const run = await p2.evaluate(() => {
-              const txt = (sel) => { const el = document.querySelector(sel); return el ? (el.textContent || '').trim() : ''; };
-              const foot = Array.from(document.querySelectorAll('#mFoot .btn')).map((b) => (b.textContent || '').trim());
-              return { count: txt('.clean-count'), bytes: txt('.clean-bytes'), now: txt('.clean-now'), foot, bar: !!document.querySelector('.clean-top .bar i, .progress i') };
-            });
-            say('cleaning frame: ' + JSON.stringify(run));
-            if (!/^\d+\s*\/\s*\d+$/.test(run.count.replace(/\s+/g, ' '))) report.failures.push({ step: '92-demo-running', error: 'the cleaning screen does not say how many of how many: ' + JSON.stringify(run.count) });
-            if (!/\d/.test(run.bytes)) report.failures.push({ step: '92-demo-running', error: 'the cleaning screen does not say how many bytes are done: ' + JSON.stringify(run.bytes) });
-            if (!run.now) report.failures.push({ step: '92-demo-running', error: 'the cleaning screen does not say which item it is on' });
-            if (!run.foot.some((b) => /stop|إيقاف/i.test(b))) report.failures.push({ step: '92-demo-running', error: 'the cleaning screen has no way to stop it: ' + JSON.stringify(run.foot) });
-          }
           ok = true;
         } catch (e) {
           if (attempt === 1) report.failures.push({ step: name, error: String((e && e.message) || e) });

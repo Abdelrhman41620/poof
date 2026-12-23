@@ -99,7 +99,9 @@ const MOCK = {
         const it = items[i];
         const target = it.path || it.key || it.name || '';
         emit({ kind: 'file-start', path: target });
-        await new Promise((r) => setTimeout(r, 320));
+        // Slow enough that the cleaning screen is still on the screen when it is photographed:
+        // a demo that finishes in a blink shows a finished dialog, not the work.
+        await new Promise((r) => setTimeout(r, 700));
         emit({ kind: 'step', entry: { kind: it.path ? 'path' : 'key', status: it.path ? 'deleted' : 'deleted', path: it.path || '', key: it.key || '', message: target } });
       }
       await new Promise((r) => setTimeout(r, 400));

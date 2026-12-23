@@ -1,6 +1,10 @@
 'use strict';
 
-const api = window.poof || window.__mock || null;
+/* A page opened with ?demo= is a demo page: it uses the demo data even when the real app is
+ * underneath it, because a demo frame has to be the state it claims. Nothing else changes. */
+const api = (location.search.indexOf('demo=') !== -1 && window.__mock)
+  ? window.__mock
+  : (window.poof || window.__mock || null);
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 
@@ -1126,6 +1130,10 @@ function renderSweep(main) {
     top.appendChild(icon(k.icon));
     top.appendChild(el('b', '', t(k.label)));
     const found = byKind[k.kind] || { items: 0, bytes: 0, files: 0 };
+    // The count lives on the element as a number: a check must not have to read a translated
+    // sentence to know what this tile promises.
+    tileEl.dataset.kind = k.kind;
+    tileEl.dataset.found = String(found.items || 0);
     const em = el('em', '', found.bytes ? fmtBytes(found.bytes) : '');
     top.appendChild(em);
     tileEl.appendChild(top);
@@ -1149,7 +1157,10 @@ function renderSweep(main) {
     only.onclick = () => { st.filter = ''; renderMain(); };
     headRow.appendChild(only);
   }
-  headRow.appendChild(el('span', '', visible.length ? visible.length.toLocaleString() + ' ' + t('items') : ''));
+  const listCount = el('span', '', visible.length ? visible.length.toLocaleString() + ' ' + t('items') : '');
+  // What the list says it holds, as a number, for the same reason.
+  listCount.dataset.count = String(visible.length);
+  headRow.appendChild(listCount);
   wrap.appendChild(headRow);
 
   const list = el('div', 'sweep-list');
