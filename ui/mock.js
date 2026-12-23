@@ -282,9 +282,21 @@ MOCK.sweep = {
   clean: async () => ({ counts: { deleted: 6, quarantined: 0, failed: 0 }, bytesFreed: 5900000000 })
 };
 
+const DL = {
+  version: '4.3.2',
+  name: 'POOF-App-4.3.2.zip',
+  size: 186602,
+  sha256: '4f'.repeat(32),
+  at: new Date(Date.now() - 7200e3).toISOString(),
+  path: 'C:\\Users\\Abdelrhman\\AppData\\Local\\POOF\\Updates\\POOF-App-4.3.2.zip'
+};
+MOCK.downloads = {
+  list: async () => [DL],
+  clear: async () => ({ ok: true, removed: 1 })
+};
 MOCK.update = {
-  state: async () => ({ version: '4.2.0', dot: 'green', state: { latestVersion: '4.3.0', firstSeenAt: new Date(Date.now() - 3600e3).toISOString(), lastCheckedAt: new Date(Date.now() - 600e3).toISOString(), assetSize: 1400000, assetName: 'POOF-App-4.3.0.zip' } }),
-  check: async () => ({ ok: true, current: '4.2.0', latest: '4.3.0', newer: true, dot: 'green', kind: 'app', size: 1400000, app: { name: 'POOF-App-4.3.0.zip', size: 1400000 }, asset: { name: 'POOF-Setup-4.3.0.exe', size: 83207564 }, firstSeenAt: new Date(Date.now() - 3600e3).toISOString() }),
+  state: async () => ({ version: '4.3.1', dot: 'green', state: { latestVersion: '4.3.2', firstSeenAt: new Date(Date.now() - 3600e3).toISOString(), lastCheckedAt: new Date(Date.now() - 600e3).toISOString(), assetSize: 83273600, assetName: 'POOF-Setup-4.3.2.exe', appAssetSize: 186602, appAssetName: 'POOF-App-4.3.2.zip', size: 186602, downloaded: DL } }),
+  check: async () => ({ ok: true, current: '4.3.1', latest: '4.3.2', newer: true, dot: 'green', kind: 'app', size: 186602, downloaded: DL, app: { name: 'POOF-App-4.3.2.zip', size: 186602 }, asset: { name: 'POOF-Setup-4.3.2.exe', size: 83273600 }, firstSeenAt: new Date(Date.now() - 3600e3).toISOString() }),
   download: async () => {
     for (let i = 1; i <= 20; i++) { emit({ type: 'progress', received: Math.round(11600000 * i / 20), total: 11600000 }); await sleep(15); }
     return { ok: true, file: 'C:\\x', bytes: 11600000 };

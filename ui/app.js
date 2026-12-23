@@ -36,7 +36,8 @@ const S = {
     filter: '', clean: {}, cleanDone: 0, cleanTotal: 0, cleanCurrent: '',
     progress: { pct: 0, phase: '', items: 0, bytes: 0, files: 0, current: '', elapsed: 0, drive: '' }
   },
-  update: { dot: 'none', state: null, checking: false, downloading: false, progress: { received: 0, total: 0 } }
+  update: { dot: 'none', state: null, checking: false, downloading: false, progress: { received: 0, total: 0 } },
+  downloads: null
 };
 
 /* Every visible string goes through here. The English text is the key; the Arabic lives
@@ -769,8 +770,22 @@ function closeDownload() {
   S.update.refs = null;
 }
 
+/* Install a version that is already on disk. No download and no progress window. */
+async function installStored() {
+  if (!api || !api.update) return;
+  try {
+    const r = await api.update.install();
+    if (!r || !r.ok) { toast((r && r.error) || 'the installer did not start'); return; }
+    toast('Installing. POOF closes and comes back on its own.');
+  } catch (e) {
+    toast('The update failed: {why}', { why: (e && e.message) || e });
+  }
+}
+
 async function updateInstall() {
   if (!api || !api.update) return;
+  const known = S.update.state || {};
+  if (known.downloaded && String(known.downloaded.version) === String(known.latestVersion)) return installStored();
   S.update.progress = { received: 0, total: 0 };
   downloadWindow();
   try {
@@ -778,6 +793,17 @@ async function updateInstall() {
     if (!r || !r.ok) {
       closeDownload();
       toast((r && r.error) || 'the download failed');
+      return;
+    }
+    // It was already on disk, so nothing came down: say so instead of pretending to progress.
+    if (r.reused) {
+      closeDownload();
+      toast('You already have this one — it is ready to install.');
+      try {
+        const st = await api.update.state();
+        if (st && st.state) { S.update.state = st.state; S.update.dot = st.dot || S.update.dot; }
+      } catch (_) {}
+      if (S.view === 'settings') renderMain();
       return;
     }
     if (S.update.refs) S.update.refs.go.disabled = false;
@@ -1543,6 +1569,17 @@ function renderSettings(main) {
     return s;
   };
 
+  // Downloads: what POOF has already fetched and is keeping, loaded once per visit.
+  if (S.downloads === null) {
+    S.downloads = [];
+    if (api && api.downloads) {
+      api.downloads.list().then((l) => {
+        S.downloads = Array.isArray(l) ? l : [];
+        if (S.view === 'settings') renderMain();
+      }).catch(() => {});
+    }
+  }
+
   // Updates: the dot, the row, the small window.
   const upd = S.update.state || {};
   const dot = S.update.dot || 'none';
@@ -1557,15 +1594,18 @@ function renderSettings(main) {
   checkBtn.disabled = !!S.update.checking;
   checkBtn.onclick = checkUpdates;
   if (hasUpdate) {
+    // Already on disk and still matching its published hash: the button installs, it does not
+    // download again.
+    const stored = upd.downloaded && String(upd.downloaded.version) === String(upd.latestVersion) ? upd.downloaded : null;
     const install = el('button', 'btn primary');
-    install.appendChild(icon('i-download'));
-    install.appendChild(el('span', '', t('Install and restart')));
+    install.appendChild(icon(stored ? 'i-check' : 'i-download'));
+    install.appendChild(el('span', '', t(stored ? 'Install now' : 'Install and restart')));
     install.onclick = updateInstall;
     // The size of what the button will actually download, so the small update can be seen rather
     // than taken on trust. appAssetSize covers a release that carries only the app zip.
-    const size = upd.size || upd.appAssetSize || upd.assetSize || 0;
+    const size = stored ? stored.size : (upd.size || upd.appAssetSize || upd.assetSize || 0);
     updCard.appendChild(row(t('POOF ') + (upd.latestVersion || '') + ' ' + t('is available'),
-      t('you have ') + (S.version || '') + (size ? ' · ' + t('downloads ') + fmtBytes(size) : ''), install));
+      t('you have ') + (S.version || '') + (size ? ' · ' + (stored ? t('already downloaded') + ' · ' : t('downloads ')) + fmtBytes(size) : ''), install));
   } else {
     updCard.appendChild(row(t('You are on the latest version'), upd.lastCheckedAt ? t('last checked ') + new Date(upd.lastCheckedAt).toLocaleTimeString() : t('not checked yet'), checkBtn));
   }
@@ -1576,6 +1616,29 @@ function renderSettings(main) {
     : 'POOF is offline. It reaches the network to check, and to download, and nothing else.'));
   updCard.appendChild(updLine);
   wrap.appendChild(updCard);
+
+  // What is on disk, how big it is, and one way to clear it.
+  const kept = S.downloads || [];
+  const clearBtn = el('button', 'btn');
+  clearBtn.appendChild(icon('i-trash'));
+  clearBtn.appendChild(el('span', '', t('Clear')));
+  clearBtn.disabled = !kept.length;
+  clearBtn.onclick = async () => {
+    if (!api || !api.downloads) return;
+    try {
+      await api.downloads.clear();
+      S.downloads = [];
+      toast('Cleared');
+      if (S.view === 'settings') renderMain();
+    } catch (e) {
+      toast('Could not clear the downloads: {why}', { why: (e && e.message) || e });
+    }
+  };
+  const dlRows = kept.length
+    ? kept.map((d) => row(t('POOF ') + d.version, fmtBytes(d.size) + (d.at ? ' · ' + new Date(d.at).toLocaleString() : ''), null))
+    : [row(t('Nothing downloaded'), t('A downloaded update is kept here, so the same version is never fetched twice.'), null)];
+  dlRows.push(row(t('Clear the downloads'), t('Deletes the update files POOF has already downloaded.'), clearBtn));
+  section(t('Downloads'), dlRows);
 
   section(t('Behaviour'), [
     row(t('Language'), t('Interface language'), seg('language', [['en', 'English'], ['ar', 'العربية']])),

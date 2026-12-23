@@ -64,6 +64,10 @@ contextBridge.exposeInMainWorld('poof', {
     cancel: () => ipcRenderer.invoke('update:cancel'),
     install: () => ipcRenderer.invoke('update:install')
   },
+  downloads: {
+    list: () => ipcRenderer.invoke('downloads:list'),
+    clear: () => ipcRenderer.invoke('downloads:clear')
+  },
   on: (channel, cb) => {
     const allowed = ['plan:event', 'admin:changed', 'update:event'];
     if (!allowed.includes(channel)) return () => {};

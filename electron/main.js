@@ -22,6 +22,7 @@ const firmware = require('../core/firmware');
 const settings = require('../core/settings');
 const guard = require('../core/guard');
 const update = require('../core/update');
+const downloads = require('../core/downloads');
 const registry = require('../core/registry');
 
 const isWin = process.platform === 'win32';
@@ -324,6 +325,10 @@ ipcMain.handle('update:download', async () => {
 });
 
 ipcMain.handle('update:cancel', async () => { updateAbort = true; return { ok: true }; });
+
+// The downloads POOF is keeping: what is on disk, how big it is, and a way to clear it.
+ipcMain.handle('downloads:list', async () => downloads.list());
+ipcMain.handle('downloads:clear', async () => ({ ok: true, removed: downloads.clear() }));
 
 ipcMain.handle('update:install', async () => {
   const st = update.readState();
@@ -854,6 +859,9 @@ if (cli.maybeRun(process.argv)) {
     // Only start the new build when it actually replaced the old one. Restarting after a
     // failed install put the old version back on screen with nothing said.
     if (r && r.ok) {
+      // The version that was just installed is the only download worth keeping; the older
+      // ones are deleted, and nothing else in that folder is touched.
+      downloads.pruneExcept(file);
       try { spawn(process.execPath, [], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (_) {}
     }
     app.exit(r && r.ok ? 0 : 1);
@@ -867,6 +875,7 @@ if (cli.maybeRun(process.argv)) {
     // Either way POOF comes back: on success it is the new build, on failure it is the old
     // one, with a note waiting for him that says the update did not land.
     if (!r || !r.ok) update.noteFailure((r && r.error) || 'the update did not complete');
+    else downloads.pruneExcept(file);
     try { spawn(process.execPath, [], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (_) {}
     app.exit(r && r.ok ? 0 : 1);
   });

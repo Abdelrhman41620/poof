@@ -13,6 +13,7 @@ const https = require('https');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const paths = require('./paths');
+const downloads = require('./downloads');
 
 const REPO = 'Abdelrhman41620/poof';
 const API = 'https://api.github.com/repos/' + REPO + '/releases/latest';
@@ -114,6 +115,35 @@ function parseSums(text) {
 }
 
 /**
+ * The stored copy of a version, if there is one and it can still be trusted.
+ *
+ * The recorded hash says what was downloaded; the published sums say what the release is
+ * supposed to be; the file on disk is hashed again. All three have to agree, otherwise the
+ * file is deleted and the caller is told there is nothing stored.
+ */
+async function storedUpdate(version, assetName, sumsUrl, fetchSums) {
+  const entry = downloads.find(version);
+  if (!entry) return null;
+  if (!fs.existsSync(entry.path)) { downloads.remove(version); return null; }
+  const read = fetchSums || ((u) => get(u, { headers: { Accept: 'text/plain' } }));
+  let expected = '';
+  if (sumsUrl) {
+    try {
+      const sums = await read(sumsUrl);
+      expected = parseSums(sums.body.toString('utf8')).get(String(assetName || entry.name).toLowerCase()) || '';
+    } catch (_) {
+      // No sums, no trust: the file stays on disk but is not offered as ready.
+      return null;
+    }
+  }
+  if (!expected || expected !== entry.sha256) { downloads.remove(version); return null; }
+  let actual = '';
+  try { actual = await hashFile(entry.path); } catch (_) { downloads.remove(version); return null; }
+  if (actual !== expected) { downloads.remove(version); return null; }
+  return { version: entry.version, name: entry.name, size: entry.size, sha256: entry.sha256, at: entry.at, path: entry.path };
+}
+
+/**
  * Ask GitHub for the latest release. Nothing is downloaded here.
  * @returns {Promise<{ok:boolean, current:string, latest:string, newer:boolean, asset?:object, sums?:object, error?:string}>}
  */
@@ -164,6 +194,11 @@ async function check(currentVersion) {
   if (!newer) patch.firstSeenAt = '';
   const st = writeState(patch);
 
+  // Is this exact version already on disk? Only an answer when the file is there and its
+  // hash still matches the sums published beside it: a file that changed, or a release that
+  // was rebuilt under the same tag, is deleted and fetched again rather than trusted.
+  const downloaded = await storedUpdate(patch.latestVersion, appZip ? appZip.name : (setup ? setup.name : ''), patch.sumsUrl);
+
   return {
     ok: true,
     current,
@@ -178,6 +213,7 @@ async function check(currentVersion) {
     sums: sums ? { name: sums.name, url: sums.browser_download_url } : null,
     notes: patch.releaseNotes,
     releaseUrl: patch.releaseUrl,
+    downloaded,
     error: newer && !setup && !appZip ? 'the release has no files attached' : ''
   };
 }
@@ -203,6 +239,14 @@ async function download(currentVersion, onProgress = () => {}, shouldAbort = () 
     ? { name: st.appAssetName, url: st.appAssetUrl, size: Number(st.appAssetSize || 0) }
     : { name: st.assetName, url: st.assetUrl, size: Number(st.assetSize || 0) };
   if (!chosen.url || !chosen.name) return { ok: false, error: 'no file to download' };
+
+  // This version is already on disk and still matches its published hash: say so instead of
+  // spending the bandwidth again. The caller shows it as ready to install.
+  const stored = await storedUpdate(st.latestVersion, chosen.name, st.sumsUrl);
+  if (stored) {
+    return { ok: true, reused: true, file: stored.path, bytes: stored.size, sha256: stored.sha256, version: stored.version, kind: useApp ? 'app' : 'installer' };
+  }
+
   const dir = path.join(paths.base, 'Updates');
   paths.ensure();
   try { fs.mkdirSync(dir, { recursive: true }); } catch (_) {}
@@ -277,7 +321,16 @@ async function download(currentVersion, onProgress = () => {}, shouldAbort = () 
   }
   try { fs.renameSync(tmp, dest); } catch (e) { return { ok: false, error: 'could not keep the download: ' + e.message }; }
   writeState({ downloadedAt: new Date().toISOString(), downloadedFile: dest, downloadedSha256: actual, downloadedKind: useApp ? 'app' : 'installer' });
-  return { ok: true, file: dest, bytes: received, sha256: actual, kind: useApp ? 'app' : 'installer' };
+  // Kept, and remembered: the version, the file, its size, its hash and when it came down.
+  downloads.record({
+    version: st.latestVersion,
+    name: chosen.name,
+    size: received,
+    sha256: actual,
+    at: new Date().toISOString(),
+    path: dest
+  });
+  return { ok: true, file: dest, bytes: received, sha256: actual, version: st.latestVersion, kind: useApp ? 'app' : 'installer' };
 }
 
 /**
@@ -451,4 +504,4 @@ function cancel() {
   cancel.flag = true;
 }
 
-module.exports = { check, dot, download, install, installApp, cleanupPrevious, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, stateFile, REPO, cancel, assertSafe, HOSTS };
+module.exports = { check, dot, download, install, installApp, cleanupPrevious, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS };
