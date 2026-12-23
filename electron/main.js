@@ -2,7 +2,7 @@
 const { app, BrowserWindow, ipcMain, shell, Tray, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 
 const scanner = require('../core/scanner');
 const { sortByName } = require('../core/namesort');

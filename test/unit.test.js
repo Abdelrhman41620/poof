@@ -657,3 +657,21 @@ test('order: names sort naturally, and a tie keeps a fixed order', () => {
   assert.deepStrictEqual(sortByName(tie).map((x) => x.id), ['a', 'b']);
   assert.deepStrictEqual(sortByName(tie).map((x) => x.id), sortByName(tie).map((x) => x.id));
 });
+
+test('every child_process call in the shipped code is actually imported', () => {
+  // 4.2.0 shipped a `spawn(...)` that was never destructured, so pressing Check for
+  // updates downloaded the whole installer and then threw "spawn is not defined".
+  const fns = ['spawn', 'execFile', 'exec', 'fork', 'execSync', 'spawnSync'];
+  const files = ['electron/main.js', ...fs.readdirSync(path.join(__dirname, '..', 'core')).filter((f) => f.endsWith('.js')).map((f) => path.join('core', f))];
+  for (const rel of files) {
+    const src = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+    const m = src.match(/const \{([^}]*)\} = require\('child_process'\)/);
+    const imported = m ? m[1].split(',').map((x) => x.trim().split(':').pop().trim()) : [];
+    for (const fn of fns) {
+      const used = new RegExp('(^|[^\\w.])' + fn + '\\(').test(src);
+      if (!used) continue;
+      const declared = imported.includes(fn) || new RegExp('function\\s+' + fn + '\\s*\\(').test(src) || new RegExp('const\\s+' + fn + '\\s*=').test(src);
+      assert.ok(declared, rel + ' calls ' + fn + '() but never imports or defines it');
+    }
+  }
+});
