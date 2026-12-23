@@ -4,7 +4,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !define APPNAME "POOF"
-!define APPVERSION "4.1.0"
+!define APPVERSION "4.2.0"
 !define PUBLISHER "VYRON"
 !define APPEXE "POOF.exe"
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\POOF"
@@ -18,7 +18,7 @@ SetCompressor zlib
 SetCompressorDictSize 32
 BrandingText "POOF by VYRON"
 
-VIProductVersion "4.1.0.0"
+VIProductVersion "4.2.0.0"
 VIAddVersionKey "ProductName" "POOF"
 VIAddVersionKey "ProductVersion" "${APPVERSION}"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"

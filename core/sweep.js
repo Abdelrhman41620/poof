@@ -91,6 +91,29 @@ function sizeOf(p, opts = {}) {
   return out;
 }
 
+/** Newest mtime anywhere under p, with a time budget, so freshness cannot be fooled by depth. */
+function newestDeep(p, opts = {}) {
+  const deadline = Date.now() + (opts.ms || 400);
+  let newest = 0;
+  const stack = [p];
+  while (stack.length) {
+    if (Date.now() > deadline) break;
+    const cur = stack.pop();
+    let entries = [];
+    try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch (_) { continue; }
+    for (const e of entries) {
+      const full = path.join(cur, e.name);
+      if (e.isSymbolicLink()) continue;
+      try {
+        const st = fs.lstatSync(full);
+        if (st.mtimeMs > newest) newest = st.mtimeMs;
+        if (e.isDirectory()) stack.push(full);
+      } catch (_) {}
+    }
+  }
+  return newest;
+}
+
 function newestInside(p, depth = 2) {
   // Cheap "when was this last touched" without walking everything.
   let newest = 0;
@@ -185,8 +208,12 @@ const CACHE_DIRS = () => {
 
 const INSTALLER_EXT = /\.(exe|msi|msix|appx|appxbundle|msixbundle)$/i;
 
+/** An installer, not merely a program: a bare ShareX.exe is a portable app, not junk. */
 function looksLikeInstaller(name) {
-  return INSTALLER_EXT.test(name);
+  if (!INSTALLER_EXT.test(name)) return false;
+  const base = String(name).replace(INSTALLER_EXT, '');
+  if (/(setup|installer|install|unins|redist|vcredist|dotnet|runtime|update|patch|bundle|offline|web-?install)/i.test(base)) return true;
+  return /(^|[-_. ])v?\d+(\.\d+){1,3}($|[-_. ])/i.test(base);
 }
 
 /* ------------------------------------------------------------------ the sweep */
@@ -198,6 +225,8 @@ function looksLikeInstaller(name) {
  */
 async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false) {
   const started = Date.now();
+  const deadline = opts.deadlineMs ? started + opts.deadlineMs : 0;
+  const overBudget = () => deadline > 0 && Date.now() > deadline;
   const items = [];
   const seen = new Set();
   const skipped = [];
@@ -245,7 +274,11 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
 
   const push = (item) => {
     if (!item) return;
-    const key = item.path ? 'p:' + safety.norm(item.path) : item.key ? 'k:' + item.key.toLowerCase() : 'a:' + item.appId;
+    const key = item.path
+      ? 'p:' + safety.norm(item.path)
+      : item.key
+        ? 'k:' + item.key.toLowerCase() + (item.valueName ? '|v:' + String(item.valueName).toLowerCase() : '')
+        : 'a:' + item.appId;
     if (seen.has(key)) return;
     const guard = item.path
       ? safety.assessPath(item.path, { selfDir: opts.selfDir, quarantineDir: opts.quarantineDir })
@@ -272,7 +305,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
   /* ---- 1. caches ---- */
   emit('caches', '');
   for (const c of CACHE_DIRS()) {
-    if (shouldAbort()) return finish('stopped');
+    if (shouldAbort() || overBudget()) return finish('stopped');
     if (!c.path || !exists(c.path)) continue;
     if (isLink(c.path)) continue;
     const m = sizeOf(c.path, { shouldAbort });
@@ -293,13 +326,14 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
 
   /* ---- 2. old installers ---- */
   emit('installers', '');
-  const installerDirs = [path.join(PROFILE, 'Downloads'), path.join(PROFILE, 'Desktop'), path.join(PROFILE, 'Documents')].filter(Boolean);
+  // Downloads and Desktop only. Documents is where he keeps things on purpose.
+  const installerDirs = [path.join(PROFILE, 'Downloads'), path.join(PROFILE, 'Desktop')].filter(Boolean);
   for (const dir of installerDirs) {
-    if (shouldAbort()) return finish('stopped');
+    if (shouldAbort() || overBudget()) return finish('stopped');
     let entries = [];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { continue; }
     for (const e of entries) {
-      if (shouldAbort()) return finish('stopped');
+      if (shouldAbort() || overBudget()) return finish('stopped');
       if (!e.isFile() || !looksLikeInstaller(e.name)) continue;
       const full = path.join(dir, e.name);
       let st;
@@ -315,9 +349,11 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
         detail: 'an installer file that is not the program itself',
         bytes: st.size,
         files: 1,
-        risk: matched ? 'caution' : 'ok',
-        riskReason: matched ? 'its name matches a program that is installed; you may want to keep it' : '',
-        selected: !matched,
+        risk: 'caution',
+        riskReason: matched
+          ? 'its name matches a program that is installed; you may want to keep it'
+          : 'an installer he may want to keep; nothing is removed unless he ticks it',
+        selected: false,
         reason: 'installer · last changed ' + humanDays(st.mtimeMs) + (matched ? ' · a program with this name is installed' : ' · no installed program matches its name'),
         evidence: { mtime: new Date(st.mtimeMs).toISOString(), matchedInstalled: matched }
       });
@@ -329,10 +365,10 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
   emit('empty', '');
   const emptyRoots = [PROFILE, PROGRAMDATA, PF, PF86].filter(Boolean);
   for (const root of emptyRoots) {
-    if (shouldAbort()) return finish('stopped');
+    if (shouldAbort() || overBudget()) return finish('stopped');
     const stack = [{ dir: root, depth: 0 }];
     while (stack.length) {
-      if (shouldAbort()) return finish('stopped');
+      if (shouldAbort() || overBudget()) return finish('stopped');
       const { dir, depth } = stack.pop();
       let entries = [];
       try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { continue; }
@@ -341,6 +377,11 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
         let st;
         try { st = fs.lstatSync(dir); } catch (_) { continue; }
         if (daysAgo(st.mtimeMs) < 7) continue;
+        // A folder inside a program that is installed belongs to that program: a game's
+        // Saves, an app's plugins, a logs folder it recreates. Never offered.
+        const dirNorm = safety.norm(dir);
+        const insideApp = [...appPaths].some((ap) => ap && (dirNorm === ap || dirNorm.startsWith(ap + '\\')));
+        if (insideApp) continue;
         push({
           kind: 'empty-folder',
           action: 'delete-path',
@@ -349,6 +390,9 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
           detail: 'a folder with nothing in it',
           bytes: 0,
           files: 0,
+          risk: 'caution',
+          riskReason: 'an empty folder can be a placeholder an app makes again; tick it only if you know it is junk',
+          selected: false,
           reason: 'empty folder · nothing written since ' + humanDays(st.mtimeMs),
           evidence: { mtime: new Date(st.mtimeMs).toISOString() }
         });
@@ -368,21 +412,53 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
   /* ---- 4. orphans: folders no installed program claims ---- */
   emit('orphans', '');
   const orphanRoots = [PROGRAMDATA, LOCAL, ROAMING, PF, PF86].filter(Boolean);
-  const keepNames = new Set(['microsoft', 'windows', 'packages', 'temp', 'common files', 'windowsapps', 'programs', 'desktop', 'documents', 'downloads', 'start menu', 'poof', 'nvidia corporation', 'intel', 'amd', 'google', 'mozilla', 'adobe', 'apple', 'docker', 'package cache', 'nuget', 'node', 'npm']);
+  const keepNames = new Set(['microsoft', 'windows', 'packages', 'temp', 'common files', 'windowsapps', 'programs', 'desktop', 'documents', 'downloads', 'start menu', 'poof',
+    // Windows' own components live here and are not leftovers.
+    'windows defender', 'windows defender advanced threat protection', 'windows mail', 'windows media player',
+    'windows nt', 'windows portable devices', 'windows security', 'windows sidebar', 'windows kits',
+    'internet explorer', 'modifiablewindowsapps', 'reference assemblies', 'dotnet', 'msbuild', 'nuget',
+    'uninstall information', 'application data',
+    'nvidia corporation', 'intel', 'amd', 'google', 'mozilla', 'adobe', 'apple', 'docker', 'node', 'npm']);
+  // Anything an installed program points at, by folder or by uninstaller, is its property.
+  const claimedPaths = new Set();
+  for (const a of apps) {
+    const loc = String(a.installLocation || '').replace(/["']/g, '').trim();
+    if (loc.length > 2) claimedPaths.add(safety.norm(loc));
+    const un = String(a.uninstallString || '') + ' ' + String(a.quietUninstallString || '');
+    const m = un.match(/[A-Za-z]:\\[^"]+?\.exe/i);
+    if (m) claimedPaths.add(safety.norm(path.dirname(m[0])));
+  }
+  const publisherTokens = new Set();
+  for (const a of apps) {
+    const pub = norm(a.publisher);
+    if (pub.length >= 4 && pub.indexOf('microsoft') !== 0) publisherTokens.add(pub);
+  }
+  const claimed = (dir) => {
+    const n = safety.norm(dir);
+    for (const c of claimedPaths) {
+      if (!c) continue;
+      if (n === c || n.startsWith(c + '\\') || c.startsWith(n + '\\')) return true;
+    }
+    return false;
+  };
   for (const root of orphanRoots) {
-    if (shouldAbort()) return finish('stopped');
+    if (shouldAbort() || overBudget()) return finish('stopped');
     let entries = [];
     try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch (_) { continue; }
     for (const e of entries) {
-      if (shouldAbort()) return finish('stopped');
+      if (shouldAbort() || overBudget()) return finish('stopped');
       if (!e.isDirectory() || e.isSymbolicLink()) continue;
       const full = path.join(root, e.name);
       const n = safety.norm(full);
       if (appPaths.has(n)) continue;
       if (keepNames.has(e.name.toLowerCase())) continue;
       if (matchesInstalled(e.name)) continue;
+      if (publisherTokens.has(norm(e.name))) continue;
+      if (claimed(full)) continue;
       if (safety.assessPath(full, { selfDir: opts.selfDir }).level !== 'ok') continue;
-      const newest = newestInside(full, 1);
+      // Freshness has to look deep: a folder's own timestamp does not move when files
+      // several levels down change, and a program writing into it keeps it alive.
+      const newest = Math.max(newestInside(full, 1), newestDeep(full, { ms: 400 }));
       if (!newest || daysAgo(newest) < limits.minOrphanDays) continue;
       const m = sizeOf(full, { shouldAbort, ms: 1500 });
       push({
@@ -405,13 +481,19 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
   /* ---- 5. dead registry entries ---- */
   emit('registry', '');
   for (const a of apps) {
-    if (shouldAbort()) return finish('stopped');
+    if (shouldAbort() || overBudget()) return finish('stopped');
     const loc = String(a.installLocation || '').replace(/["']/g, '').trim();
     const un = String(a.uninstallString || '').replace(/^"|"$/g, '').trim();
-    const exe = (un.match(/^"?([^"]+?\.exe)"?/i) || [])[1] || '';
+    let exe = (un.match(/^"?([^"]+?\.exe)"?/i) || [])[1] || '';
+    // MsiExec and rundll32 live in System32 and are never on the working directory. Resolving
+    // them the naive way made every MSI look like it pointed at a missing program, and cleaning
+    // that entry removes a program from Add/Remove while leaving it on disk.
+    const exeBase = path.basename(exe).toLowerCase();
+    if (exeBase === 'msiexec.exe' || exeBase === 'rundll32.exe') exe = path.join(SYS, 'System32', path.basename(exe));
     const locMissing = loc.length > 2 && !exists(loc);
     const exeMissing = exe.length > 2 && !exists(exe);
-    if (locMissing && (exeMissing || !exe)) {
+    // Both have to be gone. A stale InstallLocation with a live uninstaller is not proof.
+    if (locMissing && exeMissing) {
       push({
         kind: 'registry',
         action: 'delete-key',
@@ -430,7 +512,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     const startup = await runJson('startup.ps1', [], { timeout: 45000 });
     if (Array.isArray(startup)) {
       for (const s of startup) {
-        if (shouldAbort()) return finish('stopped');
+        if (shouldAbort() || overBudget()) return finish('stopped');
         const cmd = String(s.command || '');
         const file = (cmd.match(/^"?([^"]+?\.(exe|dll|bat|cmd|vbs|ps1))"?/i) || [])[1] || '';
         if (file.length > 2 && !exists(file)) {
@@ -455,11 +537,18 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
   /* ---- 6. apps that have sat unused ---- */
   emit('unused', '');
   for (const a of apps) {
-    if (shouldAbort()) return finish('stopped');
+    if (shouldAbort() || overBudget()) return finish('stopped');
     const loc = String(a.installLocation || '').replace(/["']/g, '').trim();
     if (loc.length < 4 || !isDir(loc)) continue;
     if (safety.assessPath(loc, { selfDir: opts.selfDir }).level !== 'ok') continue;
-    const newest = newestInside(loc, 2);
+    // A running program does not write into its own folder, so folder timestamps alone
+    // would call a daily-used app unused. The executable's own access time is the second
+    // signal, and the later of the two wins.
+    let newest = Math.max(newestInside(loc, 2), newestDeep(loc, { ms: 300 }));
+    const exeHit = String(a.uninstallString || '').match(/[A-Za-z]:\\[^"]+?\.exe/i);
+    if (exeHit) {
+      try { const st = fs.statSync(exeHit[0]); newest = Math.max(newest, st.atimeMs || 0, st.mtimeMs || 0); } catch (_) {}
+    }
     if (!newest || daysAgo(newest) < limits.minUnusedDays) continue;
     const m = sizeOf(loc, { shouldAbort, ms: 1500 });
     push({

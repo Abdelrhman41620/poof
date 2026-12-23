@@ -50,11 +50,30 @@ function isNewer(latest, current) {
   return false;
 }
 
+// The only hosts the updater may ever talk to. A redirect anywhere else is refused, so a
+// release page cannot hand us a plain-http sums file and an installer to match it.
+const HOSTS = new Set([
+  'api.github.com',
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com'
+]);
+
+function assertSafe(url) {
+  let u;
+  try { u = new URL(url); } catch (_) { throw new Error('not a URL: ' + url); }
+  if (u.protocol !== 'https:') throw new Error('refusing a non-https request to ' + u.host);
+  if (!HOSTS.has(u.hostname.toLowerCase())) throw new Error('refusing to talk to ' + u.hostname);
+  return u;
+}
+
 /** One request, following redirects, with a hard timeout. */
 function get(url, opts = {}) {
   const depth = opts.depth || 0;
   return new Promise((resolve, reject) => {
     if (depth > 5) return reject(new Error('too many redirects'));
+    try { assertSafe(url); } catch (e) { return reject(e); }
     const req = https.get(url, {
       headers: Object.assign({ 'User-Agent': UA, Accept: 'application/vnd.github+json' }, opts.headers || {}),
       timeout: opts.timeout || 20000
@@ -77,9 +96,17 @@ function get(url, opts = {}) {
   });
 }
 
+async function fetchText(url) {
+  const r = await get(url, { headers: { Accept: 'text/plain' } });
+  return r.body.toString('utf8');
+}
+
 function parseSums(text) {
   const map = new Map();
-  for (const line of String(text || '').split(/\r?\n/)) {
+  // A UTF-8 BOM at the start used to stop the hash being found at all, which turned the
+  // updater off silently: it read as "no entry for the installer".
+  const clean = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  for (const line of clean.split('\n')) {
     const m = line.trim().match(/^([0-9a-f]{64})\s+\*?(.+)$/i);
     if (m) map.set(m[2].trim().toLowerCase(), m[1].toLowerCase());
   }
@@ -166,11 +193,14 @@ async function download(currentVersion, onProgress = () => {}, shouldAbort = () 
   let received = 0;
 
   try {
+    assertSafe(st.assetUrl);
     await new Promise((resolve, reject) => {
       const req = https.get(st.assetUrl, { headers: { 'User-Agent': UA }, timeout: 30000 }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
-          // One redirect: GitHub always sends the asset to its CDN.
+          // One redirect: GitHub sends the asset to its CDN. The scheme and host are checked
+          // there too, so this cannot be walked onto plain http or a stranger's server.
+          try { assertSafe(res.headers.location); } catch (e) { return reject(e); }
           return https.get(res.headers.location, { headers: { 'User-Agent': UA }, timeout: 30000 }, handle).on('error', reject);
         }
         handle(res);
@@ -199,6 +229,11 @@ async function download(currentVersion, onProgress = () => {}, shouldAbort = () 
   }
 
   const actual = hash.digest('hex');
+  const expectedSize = Number(st.assetSize || 0);
+  if (expectedSize && received < expectedSize) {
+    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+    return { ok: false, error: 'the download stopped early: ' + received + ' of ' + expectedSize + ' bytes' };
+  }
 
   // The published sums file is the only thing that decides whether this file is the one
   // that was built. No sums file, no install.
@@ -231,11 +266,26 @@ async function download(currentVersion, onProgress = () => {}, shouldAbort = () 
  * The hash is checked again here, from the file on disk, so a swapped file cannot slip in
  * between the download and the run.
  */
-function install(file) {
+function hashFile(file) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    const stream = fs.createReadStream(file);
+    stream.on('data', (c) => h.update(c));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(h.digest('hex')));
+  });
+}
+
+/**
+ * Run the installer and WAIT for it. The caller is a small helper process, not the app:
+ * the running POOF holds its own exe open, and the installer has to replace it.
+ */
+async function install(file) {
   const st = readState();
   if (!file || !fs.existsSync(file)) return { ok: false, error: 'the installer is not on disk' };
   if (!st.downloadedSha256) return { ok: false, error: 'this file was never verified' };
-  const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  let hash;
+  try { hash = await hashFile(file); } catch (e) { return { ok: false, error: 'the installer could not be read: ' + ((e && e.message) || e) }; }
   if (hash !== st.downloadedSha256) return { ok: false, error: 'the installer changed on disk after it was verified' };
   return new Promise((resolve) => {
     let child;
@@ -244,9 +294,10 @@ function install(file) {
     } catch (e) {
       return resolve({ ok: false, error: String((e && e.message) || e) });
     }
-    const timer = setTimeout(() => resolve({ ok: true, stillRunning: true }), 120000);
-    child.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, error: String((e && e.message) || e) }); });
-    child.on('close', (code) => { clearTimeout(timer); resolve({ ok: code === 0, code, error: code === 0 ? '' : 'the installer exited with ' + code }); });
+    // No timer that calls a slow install a success: the exit code is the answer, however long
+    // it takes, and the helper only starts POOF again after that.
+    child.on('error', (e) => resolve({ ok: false, error: String((e && e.message) || e) }));
+    child.on('close', (code) => resolve({ ok: code === 0, code, error: code === 0 ? '' : 'the installer exited with ' + code }));
   });
 }
 
@@ -255,4 +306,4 @@ function cancel() {
   cancel.flag = true;
 }
 
-module.exports = { check, dot, download, install, readState, writeState, isNewer, parseSums, stateFile, REPO, cancel };
+module.exports = { check, dot, download, install, hashFile, fetchText, readState, writeState, isNewer, parseSums, stateFile, REPO, cancel, assertSafe, HOSTS };

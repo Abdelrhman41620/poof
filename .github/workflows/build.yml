@@ -30,6 +30,16 @@ jobs:
       - name: Build the unpacked app
         run: npm run dist:dir
 
+      - name: Read the version from package.json
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if (-not $v) { throw "package.json has no version" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "four=$v.0" >> $env:GITHUB_OUTPUT
+          Write-Host "version: $v"
+
       - name: Stamp the icon and the requireAdministrator manifest
         shell: bash
         run: >
@@ -39,8 +49,8 @@ jobs:
           --icon 1,assets/icon.ico
           --raw manifest,1,@app.manifest
           --product-name POOF
-          --product-version 4.1.0.0
-          --file-version 4.1.0.0
+          --product-version ${{ steps.ver.outputs.four }}
+          --file-version ${{ steps.ver.outputs.four }}
           --company-name VYRON
           --file-description "POOF by VYRON"
           --allow-shrink

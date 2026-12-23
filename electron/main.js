@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Tray, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
@@ -194,9 +194,13 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
   const items = Array.isArray(payload.items) ? payload.items : [];
   const g = await guard.check(true);
   if (g.running) return { blocked: true, reason: guard.blockedMessage(g), guard: g };
-  const pathItems = items.filter((i) => i.action === 'delete-path' && i.path);
-  const keyItems = items.filter((i) => i.action === 'delete-key' && i.key);
-  const startItems = items.filter((i) => i.action === 'delete-startup-value');
+  const confirmedDanger = !!(payload.options && payload.options.confirmedDanger === true);
+  const usable = items.filter((i) => !(i.risk === 'danger' && !confirmedDanger));
+  const refusedDanger = items.length - usable.length;
+  const uninstallItems = usable.filter((i) => i.action === 'uninstall');
+  const pathItems = usable.filter((i) => i.action === 'delete-path' && i.path);
+  const keyItems = usable.filter((i) => i.action === 'delete-key' && i.key);
+  const startItems = usable.filter((i) => i.action === 'delete-startup-value');
   const plan = {
     app: { id: 'sweep', name: 'Sweep', version: '', installLocation: '', keyPath: '' },
     createdAt: new Date().toISOString(),
@@ -206,18 +210,24 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
     options: {
       restorePoint: payload.options && payload.options.restorePoint === false ? false : true,
       registryBackup: true,
-      // Sweep deletes: he asked for permanent. The confirmation screen is the safety net.
-      quarantine: false,
+      // Follows his own setting, and the page says which one is in force under the button.
+      quarantine: payload.options && payload.options.quarantine === false ? false : true,
       stopProcesses: true,
       deferToReboot: true,
       runUninstaller: false,
-      confirmRisky: true
+      // The executor is the gate, not the renderer: a dangerous item only runs when the
+      // person confirmed it in the dialog, and everything else keeps the scanner's risk.
+      confirmRisky: confirmedDanger
     }
   };
   if (pathItems.length) {
     plan.steps.push({
       id: 'paths', kind: 'delete-path', label: 'Sweep', selected: true,
-      items: pathItems.map((i) => ({ path: i.path, bytes: i.bytes || 0, files: i.files || 0, exists: true, risk: 'ok', selected: true }))
+      items: pathItems.map((i) => ({
+        path: i.path, bytes: i.bytes || 0, files: i.files || 0, exists: true,
+        risk: i.risk === 'danger' ? 'danger' : i.risk === 'caution' ? 'caution' : 'ok',
+        selected: true
+      }))
     });
   }
   if (keyItems.length) {
@@ -226,11 +236,15 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
   if (startItems.length) {
     plan.steps.push({ id: 'startup', kind: 'delete-startup', label: 'Sweep', selected: true, items: startItems.map((i) => ({ kind: 'run', key: i.key, name: i.valueName || i.name, selected: true })) });
   }
-  if (!plan.steps.length) return { blocked: false, counts: { deleted: 0, quarantined: 0, failed: 0 }, bytesFreed: 0 };
+  if (!plan.steps.length) {
+    return { blocked: false, counts: { deleted: 0, quarantined: 0, failed: 0 }, bytesFreed: 0, skippedUninstall: uninstallItems.length, refusedDanger };
+  }
   const elev = await elevate.detect();
   const result = await runJob('execute-plan', { plan, selfDir: app.getAppPath(), isAdmin: !!(elev && elev.isAdmin) }, 3600000);
   const rep = writeReport(result, plan);
   result.report = rep;
+  result.skippedUninstall = uninstallItems.length;
+  result.refusedDanger = refusedDanger;
   return result;
 });
 
@@ -264,12 +278,20 @@ ipcMain.handle('update:cancel', async () => { updateAbort = true; return { ok: t
 
 ipcMain.handle('update:install', async () => {
   const st = update.readState();
-  const r = await update.install(st.downloadedFile);
-  if (r && r.ok) {
-    pushUpdate({ type: 'installing' });
-    setTimeout(() => { try { app.relaunch(); } catch (_) {} app.exit(0); }, 1500);
+  if (!st.downloadedFile) return { ok: false, error: 'there is no downloaded installer' };
+  let hash = '';
+  try { hash = await update.hashFile(st.downloadedFile); } catch (e) { return { ok: false, error: 'the installer could not be read' }; }
+  if (!st.downloadedSha256 || hash !== st.downloadedSha256) return { ok: false, error: 'the installer changed on disk after it was verified' };
+  // POOF holds its own exe open. It quits first, a helper runs the installer to completion,
+  // and only then does the helper start POOF again.
+  try {
+    spawn(process.execPath, ['--apply-update', st.downloadedFile], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
   }
-  return r;
+  pushUpdate({ type: 'installing' });
+  setTimeout(() => app.exit(0), 300);
+  return { ok: true };
 });
 
 ipcMain.handle('apps:icon', async (_e, p) => iconFor(p));
@@ -319,7 +341,34 @@ ipcMain.handle('restore:finish', async () => (isWin ? restore.restoreFrequency()
 ipcMain.handle('guard:check', async (_e, force) => (isWin ? guard.check(!!force) : { running: false, reason: '' }));
 
 ipcMain.handle('settings:get', async () => settings.get());
-ipcMain.handle('settings:set', async (_e, patch) => settings.set(patch));
+ipcMain.handle('settings:set', async (_e, patch) => {
+  const next = settings.set(patch);
+  applyShellSettings(next);
+  return next;
+});
+
+/* The two switches that used to do nothing: a login item Windows actually runs, and a tray
+ * icon that exists while it is switched on. */
+let tray = null;
+function applyShellSettings(s0) {
+  const s = s0 || {};
+  try { app.setLoginItemSettings({ openAtLogin: !!s.startWithWindows, args: ['--tray'] }); } catch (_) {}
+  if (s.tray && !tray) {
+    try {
+      tray = new Tray(path.join(__dirname, '..', 'assets', 'icon.ico'));
+      tray.setToolTip('POOF');
+      tray.setContextMenu(Menu.buildFromTemplate([
+        { label: 'Open POOF', click: () => { if (win) { win.show(); win.focus(); } } },
+        { type: 'separator' },
+        { label: 'Quit', click: () => app.quit() }
+      ]));
+      tray.on('click', () => { if (win) { win.show(); win.focus(); } });
+    } catch (_) { tray = null; }
+  } else if (!s.tray && tray) {
+    try { tray.destroy(); } catch (_) {}
+    tray = null;
+  }
+}
 
 ipcMain.handle('firmware:info', async () => (isWin ? firmware.info() : { error: 'not windows' }));
 ipcMain.handle('firmware:reboot', async () => (isWin ? firmware.rebootToFirmware() : { rebooted: false, message: 'not windows' }));
@@ -467,6 +516,26 @@ async function selftestChecks(out, push) {
       'items=' + (sw.items || []).length + ' unexplained=' + bad.length + ' bytes=' + sw.totals.bytes + ' ms=' + sw.durationMs);
   } catch (e) { push('sweep-scan', false, e && e.message); }
 
+  // The updater can find the release and read its published sums. Nothing is downloaded,
+  // so this proves the lookup and the parsing without touching the running install.
+  try {
+    const u = await update.check(app.getVersion());
+    let sumsOk = false;
+    let sumsDetail = 'no sums file';
+    if (u && u.ok && u.sums && u.sums.url) {
+      const txt = await update.fetchText(u.sums.url);
+      const map = update.parseSums(txt);
+      const want = String((u.asset && u.asset.name) || '').toLowerCase();
+      const entry = map.get(want);
+      sumsOk = !!entry && /^[0-9a-f]{64}$/.test(entry);
+      sumsDetail = 'sums-entries=' + map.size + ' entry=' + (entry ? entry.slice(0, 12) + '...' : 'none');
+    }
+    push('update-lookup', !!(u && u.ok && u.latest && u.asset && sumsOk),
+      'latest=' + ((u && u.latest) || 'none') + ' current=' + app.getVersion()
+      + ' asset=' + ((u && u.asset && u.asset.name) || 'none') + ' ' + sumsDetail
+      + (u && u.error ? ' error=' + u.error : ''));
+  } catch (e) { push('update-lookup', false, (e && e.message) || e); }
+
   // 6: registry key with spaces in its name, backed up and then deleted.
   const keyRoot = 'HKCU\\Software\\POOF Selftest ' + Date.now();
   const keySub = keyRoot + '\\Nested Key With Spaces';
@@ -568,7 +637,15 @@ async function selftestChecks(out, push) {
   } catch (e) { push('firmware-read', false, (e && e.message) || e); }
 }
 
-if (process.argv.includes('--selftest')) {
+if (process.argv.includes('--apply-update')) {
+  const idx = process.argv.indexOf('--apply-update');
+  const file = process.argv[idx + 1];
+  app.whenReady().then(async () => {
+    const r = await update.install(file);
+    try { spawn(process.execPath, [], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (_) {}
+    app.exit(r && r.ok ? 0 : 1);
+  });
+} else if (process.argv.includes('--selftest')) {
   app.whenReady().then(async () => {
     let code = 1;
     try {
@@ -600,6 +677,8 @@ if (process.argv.includes('--selftest')) {
         try { quarantine.expireOld(settings.get().purgeAfterDays); } catch (_) {}
       }
       createWindow();
+      applyShellSettings(settings.get());
+      if (process.argv.includes('--tray') && win) { try { win.hide(); } catch (_) {} }
       // One check when he opens POOF. No timer, no polling, nothing while the window is shut.
       setTimeout(() => {
         update.check(app.getVersion())

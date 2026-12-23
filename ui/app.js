@@ -133,7 +133,7 @@ function renderRail() {
   if (S.view === 'settings') st.classList.add('on');
   st.onclick = () => setView('settings');
   rail.appendChild(st);
-  rail.appendChild(el('div', 'version', 'POOF 4.1 · by VYRON'));
+  rail.appendChild(el('div', 'version', 'POOF ' + (S.version ? String(S.version).split('.').slice(0, 2).join('.') : '4.2') + ' · by VYRON'));
 }
 
 function countFor(id) {
@@ -730,26 +730,59 @@ function renderSweep(main) {
   wrap.appendChild(headRow);
 
   const list = el('div', 'sweep-list');
-  if (!st.items.length) {
-    list.appendChild(el('div', 'empty', st.state === 'scanning'
-      ? 'Reading the machine. The first results appear here.'
-      : 'Nothing yet. Press Start the sweep.'));
-  } else {
-    for (const k of SWEEP_KINDS) {
-      const group = st.items.filter((i) => i.kind === k.kind);
-      if (!group.length) continue;
-      const sec = el('div', 'sw-sect');
-      sec.appendChild(el('span', '', k.label + ' · ' + group.length));
-      sec.appendChild(el('span', '', fmtBytes(sumBytes(group))));
-      list.appendChild(sec);
-      for (const it of group) list.appendChild(sweepRow(it));
-    }
-  }
   wrap.appendChild(list);
   main.appendChild(wrap);
 
-  S.sweep.refs = { ring, pathEl, pulseBar, tileRefs, title, sub };
+  list.onscroll = () => paintSweepList();
+  S.sweep.refs = { ring, pathEl, pulseBar, tileRefs, title, sub, list };
+  paintSweepList();
   paintSweep();
+}
+
+/* One DOM row per visible item, never per item found: a sweep that turns up thousands of
+ * items must not build thousands of nodes, and it must not rebuild the page on every tick. */
+const SWEEP_ROW_H = 54;
+function paintSweepList() {
+  const st = S.sweep;
+  const list = st.refs && st.refs.list;
+  if (!list) return;
+  if (!st.items.length) {
+    list.innerHTML = '';
+    list.appendChild(el('div', 'empty', st.state === 'scanning'
+      ? 'Reading the machine. The first results appear here.'
+      : 'Nothing yet. Press Start the sweep.'));
+    return;
+  }
+  const rows = st.items;
+  const total = rows.length * SWEEP_ROW_H;
+  let spacer = list.querySelector('.sw-spacer');
+  if (!spacer) {
+    list.innerHTML = '';
+    spacer = el('div', 'sw-spacer');
+    spacer.style.position = 'relative';
+    list.appendChild(spacer);
+  }
+  spacer.style.height = total + 'px';
+  const top = list.scrollTop;
+  const height = list.clientHeight || 520;
+  const start = Math.max(0, Math.floor(top / SWEEP_ROW_H) - 3);
+  const end = Math.min(rows.length, Math.ceil((top + height) / SWEEP_ROW_H) + 3);
+  spacer.innerHTML = '';
+  for (let i = start; i < end; i++) {
+    const it = rows[i];
+    const row = sweepRow(it);
+    row.style.position = 'absolute';
+    row.style.left = '0';
+    row.style.right = '0';
+    row.style.top = (i * SWEEP_ROW_H) + 'px';
+    row.style.height = (SWEEP_ROW_H - 2) + 'px';
+    if (i === 0 || rows[i - 1].kind !== it.kind) {
+      const label = (SWEEP_KINDS.find((k) => k.kind === it.kind) || {}).label || it.kind;
+      const tag = el('span', 'sw-kind', label);
+      row.insertBefore(tag, row.firstChild);
+    }
+    spacer.appendChild(row);
+  }
 }
 
 function sweepRow(it) {
@@ -763,9 +796,21 @@ function sweepRow(it) {
   };
   row.appendChild(box);
   const t = el('div', 't', it.name || it.path || it.key || '');
-  t.appendChild(el('small', '', it.reason || ''));
+  // The reason he needs to weigh is on the row itself, on the same line as the evidence,
+  // so a row never grows and the list stays one height.
+  t.appendChild(el('small', '', (it.reason || '') + (it.risk !== 'ok' && it.riskReason ? ' · ' + it.riskReason : '')));
   row.appendChild(t);
-  if (it.risk !== 'ok' && it.riskReason) row.appendChild(el('span', 'why', it.riskReason));
+  if (it.action === 'uninstall') {
+    const open = el('button', 'btn');
+    open.style.padding = '4px 9px';
+    open.appendChild(el('span', '', 'Open'));
+    open.onclick = () => {
+      const app = S.apps.find((a) => a.name === it.name) || null;
+      if (app) { S.selected = app; S.view = 'library:all'; setView('library:all'); }
+      else toast('Open it from the library list');
+    };
+    row.appendChild(open);
+  }
   row.appendChild(el('div', 'v', it.bytes ? fmtBytes(it.bytes) : '—'));
   return row;
 }
@@ -807,7 +852,9 @@ function renderSweepSide(d) {
     stop.onclick = stopSweep;
     d.appendChild(stop);
   }
-  d.appendChild(el('div', 'safe', 'Nothing is deleted until you press the button'));
+  d.appendChild(el('div', 'safe', S.settings.deleteMode === 'delete'
+    ? 'Permanent: these files are deleted, not quarantined'
+    : 'Moves to Quarantine for ' + (S.settings.deleteMode === 'quarantine30' ? '30' : '7') + ' days'));
 
   const counters = el('div');
   counters.style.cssText = 'margin-top:auto;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);border-radius:13px;padding:12px 13px';
@@ -865,12 +912,24 @@ async function startSweep() {
   renderMain();
   renderDetail();
   if (!api || !api.sweep) { toast('The scanner is not available'); st.state = 'idle'; renderMain(); return; }
+  let queued = [];
+  let frame = 0;
+  const flush = () => {
+    frame = 0;
+    if (!queued.length) return;
+    for (const it of queued) {
+      st.items.push(it);
+      if (it.selected) st.sel.add(it.id);
+    }
+    queued = [];
+    if (S.view === 'sweep') { paintSweepList(); paintSweep(); }
+  };
   const off = api.on ? api.on('plan:event', (e) => {
     if (e.kind !== 'sweep-progress') return;
     if (e.item) {
-      st.items.push(e.item);
-      if (e.item.selected) st.sel.add(e.item.id);
-      if (S.view === 'sweep') { renderMain(); renderDetail(); }
+      // Items arrive one at a time; they are added and drawn once per frame, not per item.
+      queued.push(e.item);
+      if (!frame) frame = requestAnimationFrame(flush);
       return;
     }
     st.progress.pct = Math.max(st.progress.pct, SWEEP_PHASE_PCT[e.phase] || st.progress.pct);
@@ -896,6 +955,8 @@ async function startSweep() {
     toast('The sweep failed: ' + ((e && e.message) || e));
   }
   off();
+  if (frame) cancelAnimationFrame(frame);
+  queued = [];
   if (S.view === 'sweep') { renderMain(); renderDetail(); }
 }
 
@@ -905,12 +966,21 @@ async function stopSweep() {
 
 async function cleanSweep() {
   const st = S.sweep;
-  const items = sweepSelected();
-  if (!items.length) return toast('Nothing is ticked');
+  const ticked = sweepSelected();
+  if (!ticked.length) return toast('Nothing is ticked');
+  // Unused apps are a full uninstall, not a folder delete: they are not cleaned from here.
+  const appItems = ticked.filter((i) => i.action === 'uninstall');
+  const items = ticked.filter((i) => i.action !== 'uninstall');
+  if (appItems.length) {
+    toast(appItems.length + ' unused app(s) are removed from the library, not here');
+  }
+  if (!items.length) return;
   const danger = items.filter((i) => i.risk === 'danger');
+  let confirmedDanger = false;
   if (danger.length) {
     const ok = await askDanger(danger);
     if (!ok) return;
+    confirmedDanger = true;
   }
   openModal('Cleaning…', items.length + ' items, ' + fmtBytes(sumBytes(items)));
   const body = $('#mBody');
@@ -927,15 +997,76 @@ async function cleanSweep() {
     log.scrollTop = log.scrollHeight;
   }) : () => {};
   try {
-    const r = await api.sweep.clean(items, { restorePoint: S.settings.restorePoint });
+    const r = await api.sweep.clean(items, {
+      restorePoint: S.settings.restorePoint,
+      quarantine: S.settings.deleteMode !== 'delete',
+      confirmedDanger
+    });
     off();
-    const done = new Set(items.map((i) => i.id));
-    st.items = st.items.filter((i) => !done.has(i.id));
-    st.sel = new Set();
+
+    // A blocked run is not a cleaned run. Say the real cause and keep every item.
+    if (r && r.blocked) {
+      closeModal();
+      if (r.blocked === 'restore-point') {
+        const rp = r.restorePoint || {};
+        openModal('Nothing was removed', 'POOF stops before deleting when it cannot make the restore point.');
+        const b = $('#mBody');
+        b.appendChild(el('div', 'plog r', rp.error || r.reason || 'Windows did not create a restore point.'));
+        const f = $('#mFoot');
+        f.innerHTML = '';
+        const stop = el('button', 'btn', 'Close');
+        stop.onclick = closeModal;
+        f.appendChild(el('div', 'safe', 'The list is untouched'));
+        f.appendChild(stop);
+        if (rp.needsEnable) {
+          const on = el('button', 'btn', 'Turn on System Protection');
+          on.onclick = async () => {
+            on.disabled = true;
+            const res = await api.restore.enable();
+            if (res && res.ok) { closeModal(); toast('System Protection is on — press Clean again'); }
+            else { on.disabled = false; toast((res && res.error) || 'Windows refused'); }
+          };
+          f.appendChild(on);
+        }
+        return;
+      }
+      openModal('Nothing was removed', r.reason || 'POOF stopped before touching anything.');
+      const b = $('#mBody');
+      const f = $('#mFoot');
+      f.innerHTML = '';
+      const ok = el('button', 'btn primary', 'I understand');
+      ok.onclick = closeModal;
+      f.appendChild(el('div', 'safe', 'The list is untouched'));
+      f.appendChild(ok);
+      return;
+    }
+
+    // Only what the executor says it removed leaves the list.
+    const gone = new Set();
+    for (const step of ((r && r.steps) || [])) {
+      if (!step) continue;
+      if (['deleted', 'quarantined', 'pending-reboot'].indexOf(step.status) === -1) continue;
+      if (step.path) gone.add('p:' + String(step.path).toLowerCase());
+      if (step.key) gone.add('k:' + String(step.key).toLowerCase());
+    }
+    st.items = st.items.filter((i) => {
+      if (gone.size) {
+        const key = i.path ? 'p:' + String(i.path).toLowerCase() : i.key ? 'k:' + String(i.key).toLowerCase() : '';
+        if (key && !gone.has(key)) return true;
+        if (key && gone.has(key)) { st.sel.delete(i.id); return false; }
+      }
+      // No step list at all: keep the item, because nothing proves it went.
+      return true;
+    });
+    st.sel = new Set([...st.sel].filter((id) => st.items.some((i) => i.id === id)));
     if (st.result) st.result.totals.bytes = sumBytes(st.items);
-    openModal('Cleaned', (r && r.counts ? (r.counts.deleted + r.counts.quarantined) : items.length) + ' items removed');
+
+    const counts = (r && r.counts) || {};
+    const removed = (counts.deleted || 0) + (counts.quarantined || 0) + (counts.pending || 0);
+    openModal(removed ? 'Cleaned' : 'Nothing was removed', removed + ' items removed' + (counts.failed ? ' · ' + counts.failed + ' left behind' : ''));
     const b = $('#mBody');
-    b.appendChild(el('div', 'plog', (r && r.bytesFreed ? fmtBytes(r.bytesFreed) + ' freed' : 'Nothing could be measured') + (r && r.counts && r.counts.failed ? ' · ' + r.counts.failed + ' left behind' : '')));
+    b.appendChild(el('div', 'plog', (r && r.bytesFreed ? fmtBytes(r.bytesFreed) + ' freed' : 'Nothing could be measured')));
+    if (r && r.skippedUninstall) b.appendChild(el('div', 'plog', r.skippedUninstall + ' unused app(s) were left for the library'));
     const f = $('#mFoot');
     f.innerHTML = '';
     const ok = el('button', 'btn primary', 'Done');
@@ -951,20 +1082,33 @@ async function cleanSweep() {
 
 function askDanger(items) {
   return new Promise((resolve) => {
-    openModal('This one is dangerous', items.length + ' of the ticked items are marked dangerous. Read them before you agree.');
+    let settled = false;
+    const finish = (answer) => {
+      if (settled) return;
+      settled = true;
+      closeModal();
+      resolve(answer);
+    };
+    openModal('This one is dangerous', items.length + ' items are marked dangerous. Every one of them is listed here.');
     const b = $('#mBody');
     const list = el('div', 'plog r');
-    items.slice(0, 12).forEach((i) => list.appendChild(line('r', (i.path || i.key || i.name) + ' — ' + (i.riskReason || ''))));
+    // All of them, not the first twelve: agreeing to a list you cannot see is not agreeing.
+    items.forEach((i) => list.appendChild(line('r', (i.path || i.key || i.name) + ' — ' + (i.riskReason || ''))));
     b.appendChild(list);
     const f = $('#mFoot');
     f.innerHTML = '';
     const cancel = el('button', 'btn', 'Cancel');
-    cancel.onclick = () => { closeModal(); resolve(false); };
+    cancel.onclick = () => finish(false);
     const go = el('button', 'btn danger', 'I know what this does');
-    go.onclick = () => { closeModal(); resolve(true); };
+    go.onclick = () => finish(true);
     f.appendChild(el('div', 'safe', ''));
     f.appendChild(cancel);
     f.appendChild(go);
+    // Closing with the X or the scrim must answer too, or the clean waits forever.
+    const x = $('#mClose');
+    if (x) x.onclick = () => finish(false);
+    const scrim = $('#scrim');
+    if (scrim) scrim.onclick = (ev) => { if (ev.target === scrim) finish(false); };
   });
 }
 
@@ -1159,7 +1303,7 @@ function renderReview(plans) {
         };
         row.appendChild(box);
         const txt = el('div', 'txt', it.path || it.key || it.name || step.detail);
-        if (it.selected === false && it.riskReason) txt.appendChild(el('span', 'why', it.riskReason));
+        if (it.riskReason && it.risk !== 'ok') txt.appendChild(el('span', 'why', it.riskReason));
         row.appendChild(txt);
         row.appendChild(el('div', 'tag', it.bytes ? fmtBytes(it.bytes) : (it.risk === 'danger' ? 'danger' : '')));
         sec.appendChild(row);

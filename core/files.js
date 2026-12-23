@@ -144,6 +144,25 @@ async function removePath(target, opts = {}) {
 
     if (step.id === 'schedule-reboot') {
       if (opts.deferToReboot === false) continue;
+      // Before saying "after restart", find out whether a process is holding it. That is
+      // the step the ladder only has when the caller already knew, and it usually does not.
+      if (opts.stopHolders !== false) {
+        const held = await locks.findHolders(target);
+        const stoppableNow = held.filter((h) => locks.isStoppable(h).ok);
+        if (stoppableNow.length) {
+          events({ kind: 'file-locked', path: target, holders: held, stoppable: stoppableNow.length });
+          for (const h of stoppableNow) {
+            const r = await locks.stopHolder(h, { force: opts.forceKill !== false });
+            events({ kind: 'process-stop', pid: h.pid, name: h.name, stopped: r.stopped, reason: r.reason });
+          }
+          await new Promise((r) => setTimeout(r, 500));
+          last = await deleteOnce(target, true);
+          if (verify.checkPath(target).state === 'removed') {
+            events({ kind: 'file-done', path: target, status: 'deleted', bytes: size.bytes, method: 'stopped-holders' });
+            return done('deleted', { escalations: ['stopped-holders'], method: 'stopped-holders' });
+          }
+        }
+      }
       const remaining = [];
       const stack = [target];
       while (stack.length) {

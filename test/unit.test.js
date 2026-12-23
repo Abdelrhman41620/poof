@@ -248,7 +248,7 @@ test('sweep: only the folders it is allowed to touch are proposed', () => {
 test('sweep: a sweep finishes and reports its shape', async () => {
   const { sweep } = require('../core/sweep');
   const seen = [];
-  const res = await sweep({ apps: [] }, (p) => seen.push(p.phase), () => false);
+  const res = await sweep({ apps: [], deadlineMs: 1500 }, (p) => seen.push(p.phase), () => false);
   assert.strictEqual(res.state, 'finished');
   assert.ok(Array.isArray(res.items));
   assert.ok(Array.isArray(res.skipped));
@@ -259,7 +259,7 @@ test('sweep: a sweep finishes and reports its shape', async () => {
 
 test('sweep: stopping returns what it had, and says it was stopped', async () => {
   const { sweep } = require('../core/sweep');
-  const res = await sweep({ apps: [] }, () => {}, () => true);
+  const res = await sweep({ apps: [], deadlineMs: 1500 }, () => {}, () => true);
   assert.strictEqual(res.state, 'stopped');
   assert.ok(Array.isArray(res.items));
 });
