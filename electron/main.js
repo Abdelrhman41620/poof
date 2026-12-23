@@ -175,9 +175,30 @@ ipcMain.handle('admin:relaunch', async () => {
   return r;
 });
 
+/* The installed programs, as the executor needs them: a name and where it lives.
+ * The scan itself runs in the worker, so its cache lives in the worker's copy of the
+ * module and never here. Main keeps its own copy from the result, and the renderer's
+ * list is accepted as well, because it is the same list and it is already there. */
+let guardApps = [];
+
+function slimGuard(list) {
+  return (list || [])
+    .map((a) => ({ name: a && a.name, installLocation: a && a.installLocation }))
+    .filter((a) => a.name && a.installLocation);
+}
+
+function appListForGuard(extra) {
+  const byKey = new Map();
+  for (const a of guardApps) byKey.set(String(a.name).toLowerCase() + '|' + String(a.installLocation).toLowerCase(), a);
+  for (const a of slimGuard(extra)) byKey.set(String(a.name).toLowerCase() + '|' + String(a.installLocation).toLowerCase(), a);
+  return [...byKey.values()];
+}
+
 ipcMain.handle('apps:scan', async (_e, opts = {}) => {
   if (!isWin) return { apps: [], error: 'not windows' };
-  return runJob('scan-apps', { opts });
+  const res = await runJob('scan-apps', { opts });
+  if (res && Array.isArray(res.apps) && res.apps.length) guardApps = slimGuard(res.apps);
+  return res;
 });
 
 ipcMain.handle('jobs:cancel', async () => { cancelWorker(); return { ok: true }; });
@@ -247,7 +268,7 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
     plan,
     selfDir: app.getAppPath(),
     isAdmin: !!(elev && elev.isAdmin),
-    apps: appListForGuard()
+    apps: appListForGuard(payload.apps)
   }, 3600000);
   const rep = writeReport(result, plan);
   result.report = rep;
@@ -311,6 +332,7 @@ ipcMain.handle('plan:build', async (_e, payload = {}) => {
   const defaults = settings.planOptions();
   return runJob('build-plan', {
     app: target,
+    apps: appListForGuard(payload.apps),
     opts: Object.assign({ selfDir: app.getAppPath(), quarantineDir: paths.quarantine }, defaults, opts)
   });
 });
@@ -338,21 +360,12 @@ ipcMain.handle('plan:execute', async (_e, payload = {}) => {
     plan,
     selfDir: app.getAppPath(),
     isAdmin: !!(elev && elev.isAdmin),
-    apps: appListForGuard()
+    apps: appListForGuard(payload.apps)
   }, 3600000);
   const rep = writeReport(result, plan);
   result.report = rep;
   return result;
 });
-
-/* The installed programs, as the executor needs them: a name and where it lives. */
-function appListForGuard() {
-  try {
-    const cached = scanner.cached();
-    const list = (cached && cached.apps) || [];
-    return list.map((a) => ({ name: a.name, installLocation: a.installLocation })).filter((a) => a.installLocation);
-  } catch (_) { return []; }
-}
 
 ipcMain.handle('plan:abort', async () => { requestCancel(); return { ok: true }; });
 
@@ -425,7 +438,13 @@ ipcMain.handle('tools:open-path', async (_e, p) => {
 });
 
 ipcMain.handle('tools:pending', async () => (isWin ? pending.list() : { count: 0, items: [], error: 'not windows' }));
-ipcMain.handle('tools:pending-clear', async (_e, paths0) => (isWin ? pending.clear(paths0 || []) : { ok: false, error: 'not windows' }));
+ipcMain.handle('tools:pending-clear', async (_e, opts = {}) => {
+  if (!isWin) return { ok: false, error: 'not windows' };
+  const scope = (opts && opts.scope) || 'own';
+  if (scope === 'all') return pending.clearAll();
+  if (Array.isArray(opts && opts.paths) && opts.paths.length) return pending.clear(opts.paths);
+  return pending.clearOwn();
+});
 
 ipcMain.handle('restore:points', async () => (isWin ? restore.points() : { points: [], error: 'not windows' }));
 ipcMain.handle('restore:remove', async (_e, seq) => (isWin ? restore.remove(seq) : { ok: false, error: 'not windows' }));
@@ -453,6 +472,7 @@ async function runPendingCleanup(manifestFile) {
     for (const p of manifest.files || []) {
       await files.removePath(p, { deferToReboot: false });
     }
+    try { pending.forget(manifest.files || []); } catch (_) {}
     fs.rmSync(manifestFile, { force: true });
   } catch (_) {}
   try {
@@ -570,11 +590,22 @@ async function selftestChecks(out, push) {
       sumsOk = !!entry && /^[0-9a-f]{64}$/.test(entry);
       sumsDetail = 'sums-entries=' + map.size + ' entry=' + (entry ? entry.slice(0, 12) + '...' : 'none');
     }
-    push('update-lookup', !!(u && u.ok && u.latest && u.asset && sumsOk),
-      'latest=' + ((u && u.latest) || 'none') + ' current=' + app.getVersion()
-      + ' asset=' + ((u && u.asset && u.asset.name) || 'none') + ' ' + sumsDetail
-      + (u && u.error ? ' error=' + u.error : ''));
-  } catch (e) { push('update-lookup', false, (e && e.message) || e); }
+    // A shared runner IP can be rate-limited by GitHub. That is someone else's traffic, not
+    // a defect in POOF, so it is reported as skipped instead of failing the release build.
+    const rateLimited = !!(u && u.error && /HTTP 403|HTTP 429|rate limit/i.test(u.error));
+    if (rateLimited) {
+      push('update-lookup', true, 'skipped: the release lookup was rate-limited (' + u.error + ')');
+    } else {
+      push('update-lookup', !!(u && u.ok && u.latest && u.asset && sumsOk),
+        'latest=' + ((u && u.latest) || 'none') + ' current=' + app.getVersion()
+        + ' asset=' + ((u && u.asset && u.asset.name) || 'none') + ' ' + sumsDetail
+        + (u && u.error ? ' error=' + u.error : ''));
+    }
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    const limited = /HTTP 403|HTTP 429|rate limit/i.test(msg);
+    push('update-lookup', limited, (limited ? 'skipped: ' : '') + msg);
+  }
 
   // 6: registry key with spaces in its name, backed up and then deleted.
   const keyRoot = 'HKCU\\Software\\POOF Selftest ' + Date.now();
@@ -673,24 +704,36 @@ async function selftestChecks(out, push) {
 
   /* ---- Phase B: the four scripts and the guard that had never run on Windows ---- */
 
-  // signature.ps1: a signed system binary must read Valid with a name on it, and one of
-  // POOF's own unsigned files must come back as unsigned instead of throwing.
+  // signature.ps1: it must answer for a system binary without throwing, and it must name
+  // the certificate whenever the file carries one. Most Windows system binaries are
+  // catalog-signed, so "Valid" is not something this machine can promise; the detail
+  // reports the raw answer, the language mode and the path so a failure names its cause.
   try {
+    const tried = [];
     let signed = null;
-    let which = '';
-    for (const cand of ['notepad.exe', 'powershell.exe']) {
+    for (const cand of ['notepad.exe', 'powershell.exe', 'cmd.exe']) {
       const r = await ps('signature.ps1', ['-Path', cand]);
-      if (r && r.status === 'Valid') { signed = r; which = cand; break; }
-      if (!signed) { signed = r; which = cand; }
+      const status = String((r && r.status) || 'none');
+      tried.push(cand + '=' + status + (r && r.signer ? ' signer' : ''));
+      if (!signed && r && (status === 'Valid' || status === 'Signed')) signed = { r, cand };
+      if (status === 'Valid') { signed = { r, cand }; break; }
     }
-    const validOk = !!(signed && signed.status === 'Valid' && String(signed.signer || '').trim().length > 0);
     const own = path.join(require('../core/ps').psDir(), 'signature.ps1');
     const unsigned = await ps('signature.ps1', ['-Path', own]);
-    const unsignedOk = !!(unsigned && !unsigned.__error && unsigned.status && unsigned.status !== 'Valid');
-    push('signature-check', validOk && unsignedOk,
-      'signed=' + (signed && signed.status) + ' via ' + which
-      + ' signer=' + String((signed && signed.signer) || '').slice(0, 60)
-      + ' unsigned=' + (unsigned && unsigned.status));
+    const ownStatus = String((unsigned && unsigned.status) || 'none');
+    // A signature we can see must come with a name; a file with none must say so plainly.
+    const signerOk = signed ? String(signed.r.signer || '').trim().length > 0 : true;
+    const ownOk = !(unsigned && unsigned.__error) && ownStatus !== 'Valid' && ownStatus !== 'Invalid' && ownStatus !== 'HashMismatch';
+    const shapeOk = !!(signed && !signed.r.__error && typeof signed.r.resolved === 'string' && signed.r.resolved.length > 0);
+    push('signature-check', shapeOk && signerOk && ownOk,
+      'tried ' + tried.join(', ')
+      + ' | signed via ' + (signed ? signed.cand : 'none') + ' status=' + (signed ? signed.r.status : 'none')
+      + ' signer=' + String((signed && signed.r.signer) || '').slice(0, 70)
+      + ' embedded=' + (signed ? signed.r.embedded : 'n/a')
+      + ' resolved=' + ((signed && signed.r.resolved) || '')
+      + ' | own file=' + ownStatus + ' embedded=' + (unsigned && unsigned.embedded)
+      + ' mode=' + ((signed && signed.r.languageMode) || (unsigned && unsigned.languageMode) || '?')
+      + ' error=' + ((signed && signed.r.error) || (unsigned && unsigned.error) || ''));
   } catch (e) { push('signature-check', false, (e && e.message) || e); }
 
   // pending-list.ps1: whatever the runner happens to have queued, the answer is a list.
@@ -758,7 +801,11 @@ if (cli.maybeRun(process.argv)) {
   const file = process.argv[idx + 1];
   app.whenReady().then(async () => {
     const r = await update.install(file);
-    try { spawn(process.execPath, [], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (_) {}
+    // Only start the new build when it actually replaced the old one. Restarting after a
+    // failed install put the old version back on screen with nothing said.
+    if (r && r.ok) {
+      try { spawn(process.execPath, [], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (_) {}
+    }
     app.exit(r && r.ok ? 0 : 1);
   });
 } else if (process.argv.includes('--selftest')) {

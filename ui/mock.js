@@ -131,11 +131,12 @@ const MOCK = {
     setStartup: async () => ({ ok: true }),
     openPath: async () => ({ ok: true }),
     report: async () => ({ ok: true }),
-    pending: async () => ({ count: 2, items: [
-      { path: 'C:\\Program Files\\GlassWire\\GlassWire.exe', raw: '\\??\\C:\\Program Files\\GlassWire\\GlassWire.exe', operation: 'delete at reboot', source: 'pending-file-rename' },
-      { path: 'C:\\ProgramData\\GlassWire\\gw.db', raw: '\\??\\C:\\ProgramData\\GlassWire\\gw.db', operation: 'delete at reboot', source: 'pending-file-rename' }
+    pending: async () => ({ count: 3, ownCount: 2, items: [
+      { path: 'C:\\Program Files\\GlassWire\\GlassWire.exe', raw: '\\??\\C:\\Program Files\\GlassWire\\GlassWire.exe', operation: 'delete at reboot', source: 'pending-file-rename', own: true },
+      { path: 'C:\\ProgramData\\GlassWire\\gw.db', raw: '\\??\\C:\\ProgramData\\GlassWire\\gw.db', operation: 'delete at reboot', source: 'pending-file-rename', own: true },
+      { path: 'C:\\Program Files\\Updater\\new.dll -> old.dll', raw: '\\??\\C:\\Program Files\\Updater\\new.dll', operation: 'replace at reboot', source: 'pending-file-rename', own: false }
     ], error: '' }),
-    pendingClear: async () => ({ ok: true, removed: 2, kept: 0, error: '' }),
+    pendingClear: async () => ({ ok: true, removed: 2, kept: 1, error: '' }),
     exportCsv: async () => ({ ok: true, path: 'C:\\Users\\Abdelrhman\\AppData\\Local\\POOF\\reports\\1700000000000.csv' })
   },
   restore: {

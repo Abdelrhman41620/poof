@@ -235,11 +235,22 @@ async function scanMsi(app) {
  * that took the folder and left the entry behind. These are safe to offer because the
  * folder AND the uninstaller are both gone.
  */
-async function scanDeadEntries() {
+async function scanDeadEntries(target, appsIn) {
   const scanner = require('./scanner');
-  const apps = (scanner.cached() || {}).apps || [];
+  // The window's copy of the list, when it has one. The worker's cache is the fallback:
+  // it only exists in a process that has scanned in this session.
+  const apps = (appsIn && appsIn.length ? appsIn : ((scanner.cached() || {}).apps || []));
   const out = [];
+  // Only the program being removed. Every other account's per-user install looks dead from
+  // here (its folder is under C:\Users\<someone else>), and removing their uninstall entry
+  // because it "does not exist" is exactly the mistake this feature must not make.
+  const wantKey = String((target && target.keyPath) || '').toLowerCase();
+  const wantName = norm(target && target.name);
   for (const a of apps) {
+    if (!target) break;
+    const sameKey = wantKey && String(a.keyPath || '').toLowerCase() === wantKey;
+    const sameName = wantName && norm(a.name) === wantName;
+    if (!sameKey && !sameName) continue;
     const loc = String(a.installLocation || '').replace(/["']/g, '').trim();
     if (loc.length < 3) continue;
     if (exists(loc)) continue;
@@ -254,7 +265,7 @@ async function scanDeadEntries() {
   return out;
 }
 
-async function scanAll(app, onProgress) {
+async function scanAll(app, onProgress, opts = {}) {
   const report = (k) => { if (onProgress) onProgress(k); };
   report('folders');
   const folders = await scanFolders(app);
@@ -267,7 +278,7 @@ async function scanAll(app, onProgress) {
   report('startup');
   const startup = await scanStartup(app);
   report('dead-entries');
-  const dead = await scanDeadEntries();
+  const dead = await scanDeadEntries(app, opts.apps);
   report('msi');
   const msi = await scanMsi(app);
   return {

@@ -339,7 +339,7 @@ test('sizes: a measured size is preferred, and a walk counts what is there', () 
   assert.equal(m.truncated, false);
 });
 
-test('dead entries: an uninstall entry with no folder and no uninstaller is offered, a live one is not', async () => {
+test('dead entries: only the program being removed, and only when it is really gone', async () => {
   const leftovers = require('../core/leftovers');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-dead-'));
   const live = path.join(dir, 'live');
@@ -351,17 +351,57 @@ test('dead entries: an uninstall entry with no folder and no uninstaller is offe
   scanner.cached = () => ({
     apps: [
       { name: 'Gone', keyPath: 'HKLM\\...\\Gone', installLocation: path.join(dir, 'gone'), uninstallString: '"' + path.join(dir, 'gone', 'uninst.exe') + '"' },
+      { name: 'Other', keyPath: 'HKLM\\...\\Other', installLocation: path.join(dir, 'other-gone'), uninstallString: '"' + path.join(dir, 'other-gone', 'uninst.exe') + '"' },
       { name: 'Live', keyPath: 'HKLM\\...\\Live', installLocation: live, uninstallString: '"' + exe + '"' }
     ]
   });
   try {
-    const dead = await leftovers.scanDeadEntries();
-    assert.equal(dead.length, 1);
+    const dead = await leftovers.scanDeadEntries({ name: 'Gone', keyPath: 'HKLM\\...\\Gone' });
+    assert.equal(dead.length, 1, 'only the entry for the program being removed');
     assert.equal(dead[0].name, 'Gone');
     assert.match(dead[0].reason, /does not exist/);
+    const liveDead = await leftovers.scanDeadEntries({ name: 'Live', keyPath: 'HKLM\\...\\Live' });
+    assert.equal(liveDead.length, 0, 'a live program is never a dead entry');
+    const none = await leftovers.scanDeadEntries(null);
+    assert.equal(none.length, 0, 'no target, nothing offered');
   } finally {
     scanner.cached = original;
   }
+});
+
+test('msi: a {GUID} key with a different uninstaller keeps a fallback to that uninstaller', () => {
+  const code = '{1A2B3C4D-1111-2222-3333-444455556666}';
+  const base = { name: 'Named Like A Guid', keyPath: 'HKLM\\...\\' + code, installLocation: 'C:\\Program Files\\Guid' };
+
+  const msiexecOnly = buildPlan(Object.assign({}, base, { uninstallString: 'MsiExec.exe /X' + code }), {}, {});
+  const msi = msiexecOnly.steps.find((x) => x.kind === 'run-msi');
+  assert.ok(msi, 'a {GUID} key is treated as an MSI first');
+  assert.equal(msi.fallback, null, 'nothing to fall back to when the string is msiexec itself');
+
+  const withOwn = buildPlan(Object.assign({}, base, {
+    uninstallString: 'MsiExec.exe /X' + code,
+    quietUninstallString: 'C:\\Program Files\\Guid\\uninst.exe /S'
+  }), {}, {});
+  const msi2 = withOwn.steps.find((x) => x.kind === 'run-msi');
+  assert.ok(msi2, 'still an MSI step');
+  assert.ok(msi2.fallback && /uninst\.exe$/.test(msi2.fallback.exe), 'the program\'s own uninstaller is kept as the fallback');
+});
+
+test('pending: the own-entry matcher only accepts what POOF queued', () => {
+  const pending = require('../core/pending');
+  const own = ['C:\\Program Files\\App\\a.exe', 'C:\\ProgramData\\App\\b.db'];
+  const isOwn = (p) => {
+    const k = String(p || '').toLowerCase();
+    return own.some((o) => {
+      const ok = o.toLowerCase();
+      return ok === k || k.endsWith('\\' + ok) || ok.endsWith('\\' + k);
+    });
+  };
+  assert.equal(isOwn('C:\\Program Files\\App\\a.exe'), true);
+  assert.equal(isOwn('c:\\programdata\\app\\b.db'), true);
+  assert.equal(isOwn('\\??\\C:\\Program Files\\App\\a.exe'), true, 'the raw registry form still matches');
+  assert.equal(isOwn('C:\\Program Files\\Other\\c.dll'), false);
+  assert.equal(typeof pending.readOwn, 'function');
 });
 
 test('cli: a name matches exactly first, then by prefix, then by substring', () => {

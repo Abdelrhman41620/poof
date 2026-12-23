@@ -38,7 +38,7 @@ parentPort.on('message', async (msg) => {
       return reply({ ok: true, result: res });
     }
     if (type === 'build-plan') {
-      const scan = await leftovers.scanAll(msg.app, (phase) => reply({ progress: { phase } }));
+      const scan = await leftovers.scanAll(msg.app, (phase) => reply({ progress: { phase } }), { apps: msg.apps || [] });
       const plan = buildPlan(msg.app, scan, msg.opts || {});
       return reply({ ok: true, result: plan });
     }

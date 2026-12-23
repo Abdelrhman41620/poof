@@ -201,9 +201,10 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
     }
 
     onEvent({ kind: 'phase', phase: 'uninstaller' });
-    const runOnce = async (args) => {
-      push({ kind: 'uninstaller-start', exe, args });
-      const run = await runExe(exe, args, { timeout: 900000, shouldAbort: aborted });
+    const runOnce = async (args, exeOverride) => {
+      const runExePath = resolveExe(exeOverride || exe);
+      push({ kind: 'uninstaller-start', exe: runExePath, args });
+      const run = await runExe(runExePath, args, { timeout: 900000, shouldAbort: aborted });
       // msiexec reports 3010 (success, restart required) and 1641 (success, restarting).
       const rebootCode = run.code === 3010 || run.code === 1641;
       const okCode = run.code === 0 || rebootCode;
@@ -235,6 +236,15 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
         attempt = await runOnce(normalArgs);
         attempts.push({ mode: 'normal-fallback', ok: attempt.ok, code: attempt.code });
       }
+    }
+    // An MSI that msiexec does not recognise (1605 unknown product, 1603 fatal) is not
+    // proof the program cannot be removed: some installers name their uninstall key {GUID}.
+    const msiUnknown = unStep.kind === 'run-msi'
+      && (attempt.code === 1605 || attempt.code === 1603 || attempt.code === 1620 || attempt.code === 1619);
+    if ((!attempt.ok || msiUnknown) && unStep.fallback && unStep.fallback.exe) {
+      push({ kind: 'uninstaller-fallback', exe: unStep.fallback.exe, reason: msiUnknown ? 'msiexec did not know the product' : 'msiexec failed' });
+      attempt = await runOnce(unStep.fallback.args || [], unStep.fallback.exe);
+      attempts.push({ mode: 'own-uninstaller', ok: attempt.ok, code: attempt.code });
     }
     result.uninstallAttempts = attempts;
 
@@ -431,6 +441,10 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
       result.pendingReboot = result.pendingReboot.slice(0, registered);
     }
     push({ kind: 'pending', asked, registered, runOnce: !!(res && res.runOnce), error: (res && res.error) || '' });
+    // Remember what POOF queued, so clearing it later cannot take another program's entries.
+    if (registered > 0) {
+      try { require('./pending').remember(result.pendingReboot.slice(0, registered)); } catch (_) {}
+    }
   }
 
   onEvent({ kind: 'phase', phase: 'verify' });

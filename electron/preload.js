@@ -12,8 +12,8 @@ contextBridge.exposeInMainWorld('poof', {
     icon: (p) => ipcRenderer.invoke('apps:icon', p)
   },
   plan: {
-    build: (app, opts) => ipcRenderer.invoke('plan:build', { app, opts }),
-    execute: (plan, options) => ipcRenderer.invoke('plan:execute', { plan, options }),
+    build: (app, opts, apps) => ipcRenderer.invoke('plan:build', { app, opts, apps }),
+    execute: (plan, options, apps) => ipcRenderer.invoke('plan:execute', { plan, options, apps }),
     abort: () => ipcRenderer.invoke('plan:abort'),
     cancelJobs: () => ipcRenderer.invoke('jobs:cancel')
   },
@@ -49,13 +49,13 @@ contextBridge.exposeInMainWorld('poof', {
     openPath: (p) => ipcRenderer.invoke('tools:open-path', p),
     report: (r) => ipcRenderer.invoke('tools:report', r),
     pending: () => ipcRenderer.invoke('tools:pending'),
-    pendingClear: (paths) => ipcRenderer.invoke('tools:pending-clear', paths),
+    pendingClear: (opts) => ipcRenderer.invoke('tools:pending-clear', opts || {}),
     exportCsv: (result, plan) => ipcRenderer.invoke('tools:export-csv', { result, plan })
   },
   sweep: {
     start: (opts) => ipcRenderer.invoke('sweep:start', opts),
     cancel: () => ipcRenderer.invoke('sweep:cancel'),
-    clean: (items, options) => ipcRenderer.invoke('sweep:clean', { items, options })
+    clean: (items, options, apps) => ipcRenderer.invoke('sweep:clean', { items, options, apps })
   },
   update: {
     state: () => ipcRenderer.invoke('update:state'),

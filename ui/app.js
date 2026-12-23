@@ -402,18 +402,13 @@ function renderPending(main) {
   refresh.onclick = () => loadTool('tool:pending');
   actions.push(refresh);
 
-  if (items.length && !S.tools.pendingError) {
-    const clear = el('button', 'btn');
-    clear.appendChild(icon('i-trash'));
-    clear.appendChild(el('span', '', 'Clear queue'));
-    clear.onclick = () => confirmClearPending(items);
-    actions.push(clear);
-  }
+  const own = items.filter((i) => i.own);
 
   main.appendChild(head(
     'Pending reboot',
     items.length
-      ? items.length + (items.length === 1 ? ' entry Windows will act on' : ' entries Windows will act on') + ' at the next restart. Clearing the queue leaves the files where they are.'
+      ? items.length + (items.length === 1 ? ' entry Windows will act on' : ' entries Windows will act on') + ' at the next restart. '
+        + (own.length ? own.length + ' of them were queued by POOF.' : 'None of them were queued by POOF, so POOF leaves them alone by default.')
       : 'Windows holds these until the next restart. Nothing here is guesswork: this is the real queue.',
     actions
   ));
@@ -434,38 +429,70 @@ function renderPending(main) {
     const r = el('div', 'trow');
     const txt = el('div', 'txt');
     txt.appendChild(el('b', '', it.path));
-    txt.appendChild(el('small', '', it.source === 'run-once' ? 'POOF runs this once, at the next sign-in' : 'queued by an uninstaller, or by POOF'));
+    txt.appendChild(el('small', '', it.source === 'run-once'
+      ? 'POOF runs this once, at the next sign-in'
+      : it.own ? 'queued by POOF' : 'queued by another program, not by POOF'));
     r.appendChild(txt);
-    r.appendChild(el('div', 'state warn', it.operation || 'queued'));
+    r.appendChild(el('div', 'state ' + (it.own ? 'warn' : 'off'), it.operation || 'queued'));
     rows.appendChild(r);
   });
   main.appendChild(rows);
+
+  // The two clears, kept apart and named for what they do. POOF's own entries are the
+  // default; the machine-wide queue is a separate decision, because other software uses it.
+  const foot = el('div', 'trow');
+  const txt = el('div', 'txt');
+  txt.appendChild(el('b', '', 'Clearing the queue does not delete anything'));
+  txt.appendChild(el('small', '', 'Files stay where they are; a queued replacement never happens.'));
+  foot.appendChild(txt);
+  if (own.length) {
+    const clearOwn = el('button', 'btn');
+    clearOwn.appendChild(icon('i-trash'));
+    clearOwn.appendChild(el('span', '', "Clear POOF's entries"));
+    clearOwn.onclick = () => confirmClearPending(own, 'own');
+    foot.appendChild(clearOwn);
+  }
+  const clearAll = el('button', 'btn danger');
+  clearAll.appendChild(icon('i-trash'));
+  clearAll.appendChild(el('span', '', 'Clear the whole queue'));
+  clearAll.onclick = () => confirmClearPending(items, 'all');
+  foot.appendChild(clearAll);
+  main.appendChild(foot);
 }
 
-function confirmClearPending(items) {
-  openModal('Clear the pending queue?', 'The queue goes away. The files it was going to delete stay on disk, where you can still see them.');
+function confirmClearPending(items, scope) {
+  const all = scope === 'all';
+  openModal(
+    all ? 'Clear the whole queue?' : 'Clear the entries POOF queued?',
+    all
+      ? 'This empties the machine-wide queue. Entries other software put there go too, including replacements it was going to make at the next restart. Nothing on disk is deleted by clearing the queue.'
+      : 'Only the entries POOF queued are removed. Entries other software put there stay. Nothing on disk is deleted by clearing the queue.'
+  );
   const body = $('#mBody');
   const list = el('div', 'verify');
   items.forEach((it) => {
     const row = el('div', 'item');
-    row.appendChild(el('span', 'state off', it.operation || 'queued'));
+    row.appendChild(el('span', 'state ' + (it.own ? 'warn' : 'off'), it.operation || 'queued'));
     row.appendChild(el('div', 'txt', it.path));
     list.appendChild(row);
   });
   body.appendChild(list);
+  body.appendChild(el('div', 'note', all
+    ? 'A file waiting to be deleted stays where it is. A replacement that was queued never happens.'
+    : 'A file waiting to be deleted stays where it is. Nothing else in the queue is touched.'));
 
   const f = $('#mFoot');
   f.innerHTML = '';
   const cancel = el('button', 'btn', 'Leave it');
   cancel.onclick = closeModal;
-  const go = el('button', 'btn danger', 'Clear');
+  const go = el('button', 'btn danger', all ? 'Clear everything' : 'Clear POOF\'s entries');
   go.onclick = async () => {
     go.disabled = true;
     go.textContent = 'Clearing…';
-    const r = await api.tools.pendingClear([]);
+    const r = await api.tools.pendingClear({ scope: all ? 'all' : 'own' });
     if (!r || !r.ok) {
       go.disabled = false;
-      go.textContent = 'Clear';
+      go.textContent = all ? 'Clear everything' : 'Clear POOF\'s entries';
       toast((r && r.error) || 'Could not clear the queue');
       return;
     }
@@ -1099,7 +1126,7 @@ async function cleanSweep() {
       restorePoint: S.settings.restorePoint,
       quarantine: S.settings.deleteMode !== 'delete',
       confirmedDanger
-    });
+    }, S.apps);
     off();
 
     // A blocked run is not a cleaned run. Say the real cause and keep every item.
@@ -1393,7 +1420,7 @@ async function openReview(apps) {
   let plans = [];
   try {
     for (const app of apps) {
-      const p = await api.plan.build(app, {});
+      const p = await api.plan.build(app, {}, S.apps);
       plans.push(p);
     }
   } catch (e) {
@@ -1571,7 +1598,7 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
   try {
     for (let i = 0; i < plans.length; i++) {
       bar.style.width = Math.round((i / plans.length) * 100) + '%';
-      const r = await api.plan.execute(plans[i], Object.assign({}, opts));
+      const r = await api.plan.execute(plans[i], Object.assign({}, opts), S.apps);
       if (r && r.blocked === 'restore-point') {
         off();
         S.running = false;
@@ -1608,7 +1635,10 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
         S.running = false;
         const stopped = userStopped || r.aborted === true;
         openModal(
-          stopped ? 'Stopped' : (r.blocked === 'uninstaller' ? 'The uninstaller failed' : 'Paused: Vanguard is running'),
+          stopped ? 'Stopped'
+            : r.blocked === 'uninstaller' ? 'The uninstaller failed'
+            : r.blocked === 'signature' ? 'Stopped: that uninstaller cannot be trusted'
+            : 'Paused: Vanguard is running',
           r.blockedReason || r.reason || ''
         );
         const f = $('#mFoot');

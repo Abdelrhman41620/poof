@@ -23,6 +23,7 @@ const HELP = `POOF 4.2 - command line
   poof --cli remove <name> [--dry-run]  remove it (dry-run builds and reports only)
   poof --cli leftovers <name>           what a program left behind
   poof --cli pending [--clear]          what Windows will do at the next restart
+  poof --cli pending --clear-all        empty the whole machine queue
   poof --cli update                     is there a newer release
   poof --cli restore-points             the points POOF made
 
@@ -30,7 +31,8 @@ const HELP = `POOF 4.2 - command line
   --yes         do not ask for confirmation (remove only)
   --help        this text
 
-Exit codes: 0 done, 1 failed, 2 usage, 3 needs admin, 4 nothing matched.`;
+Exit codes: 0 done, 1 failed or left something behind, 2 usage, 3 blocked
+(Vanguard running, signature refused, uninstaller failed), 4 nothing matched.`;
 
 function out(obj, asJson) {
   if (asJson) process.stdout.write(JSON.stringify(obj, null, 2) + '\n');
@@ -64,6 +66,7 @@ async function run(argv) {
   const pending = require('../core/pending');
   const restore = require('../core/restore');
   const update = require('../core/update');
+  const guard = require('../core/guard');
 
   const needApps = ['list', 'scan', 'plan', 'remove', 'leftovers'];
   let apps = [];
@@ -108,13 +111,46 @@ async function run(argv) {
       process.stdout.write('about to remove ' + app.name + ': ' + steps + ' items\nrun again with --yes to do it\n');
       return 2;
     }
+    // The same stand-down the window applies. The command line is not a way around it.
+    const g = await guard.check(true);
+    if (g && g.running) {
+      const msg = guard.blockedMessage(g);
+      out({ ok: false, blocked: 'vanguard', error: msg, app: slim(app) }, asJson);
+      if (!asJson) process.stderr.write(msg + '\n');
+      return 3;
+    }
     const report = require('../core/report');
-    const result = await execute.executePlan(plan, { selfDir: require('path').join(__dirname, '..'), isAdmin: true, apps: apps.map((a) => ({ name: a.name, installLocation: a.installLocation })) }, () => {});
+    const result = await execute.executePlan(plan, {
+      selfDir: require('path').join(__dirname, '..'),
+      isAdmin: true,
+      apps: apps.map((a) => ({ name: a.name, installLocation: a.installLocation }))
+    }, () => {});
     const rep = report.writeReport(result, plan);
     result.report = rep;
-    out({ ok: true, app: slim(app), counts: result.counts, bytesFreed: result.bytesFreed, verification: result.verification, report: rep }, asJson);
+
     const left = (result.verification || []).filter((v) => v.state === 'still present').length;
-    return left ? 1 : 0;
+    const failed = ((result.counts && result.counts.failed) || 0) + ((result.counts && result.counts.refused) || 0);
+    const blocked = result.blocked || '';
+    // ok is what happened, not that the call returned. A run stopped by the restore point,
+    // the signature gate or a failed uninstaller did not remove the program.
+    const ok = !blocked && left === 0 && failed === 0;
+    out({
+      ok,
+      blocked: blocked || undefined,
+      reason: result.blockedReason || result.pendingNote || undefined,
+      app: slim(app),
+      counts: result.counts,
+      bytesFreed: result.bytesFreed,
+      attempts: result.uninstallAttempts || [],
+      verification: result.verification,
+      report: rep
+    }, asJson);
+    if (!asJson) {
+      if (blocked) process.stderr.write('stopped: ' + (result.blockedReason || blocked) + '\n');
+      else process.stdout.write((left ? left + ' item(s) are still there\n' : 'gone, checked after the run\n'));
+    }
+    if (blocked) return 3;
+    return ok ? 0 : 1;
   }
 
   if (cmd === 'leftovers') {
@@ -126,8 +162,14 @@ async function run(argv) {
   }
 
   if (cmd === 'pending') {
+    if (args.includes('--clear-all')) {
+      const r = await pending.clearAll();
+      out(r, asJson);
+      return r.ok ? 0 : 1;
+    }
     if (args.includes('--clear')) {
-      const r = await pending.clear([]);
+      // POOF's own entries. Another program's queued work is not ours to drop.
+      const r = await pending.clearOwn();
       out(r, asJson);
       return r.ok ? 0 : 1;
     }
@@ -139,9 +181,15 @@ async function run(argv) {
   }
 
   if (cmd === 'update') {
-    const r = await update.check({ force: true });
-    out(r, asJson);
-    return 0;
+    const current = String(require('../package.json').version || '0.0.0');
+    const r = await update.check(current);
+    if (asJson) { out(r, true); return r && r.ok ? 0 : 1; }
+    if (r && r.ok) {
+      process.stdout.write((r.newer ? 'a newer release is out: ' + r.latest : 'you are on the latest version (' + current + ')') + '\n');
+    } else {
+      process.stdout.write('could not check: ' + ((r && r.error) || 'unknown reason') + '\n');
+    }
+    return r && r.ok ? 0 : 1;
   }
 
   if (cmd === 'restore-points') {

@@ -1,4 +1,4 @@
-param([string[]]$Paths = @(), [switch]$All)
+param([string[]]$Paths = @(), [switch]$All, [switch]$ClearRunOnce)
 $ErrorActionPreference = 'SilentlyContinue'
 $out = [ordered]@{ removed = 0; kept = 0; runOnceCleared = $false; error = '' }
 $regPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
@@ -44,6 +44,10 @@ if ($stillThere -gt 0 -and $out.removed -gt 0) {
     $out.error = ($out.error + ' ' + $stillThere + ' entr(ies) are still queued').Trim()
 }
 $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce'
+if (-not $ClearRunOnce.IsPresent) {
+    $out | ConvertTo-Json -Compress
+    exit 0
+}
 try {
     if ((Get-ItemProperty -Path $key -Name 'POOF-PendingCleanup' -ErrorAction Stop)) {
         Remove-ItemProperty -Path $key -Name 'POOF-PendingCleanup' -ErrorAction Stop

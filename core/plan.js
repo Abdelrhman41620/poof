@@ -42,6 +42,7 @@ function buildPlan(app, scan, opts = {}) {
   const productCode = msiProductCode(app);
   const normal = parseUninstall(app.uninstallString);
   const quiet = parseUninstall(app.quietUninstallString);
+  const ownCmd = [normal, quiet].find((c) => c && c.exe && !/msiexec(\.exe)?$/i.test(c.exe)) || null;
   if (productCode) {
     // An MSI is removed by the installer service, with the product code, not by guessing at
     // a command line. /qn is quiet, /norestart leaves the restart to us.
@@ -55,6 +56,10 @@ function buildPlan(app, scan, opts = {}) {
       quietArgs: ['/x', productCode, '/qn', '/norestart'],
       // If the quiet pass fails, the fallback still shows progress but asks for nothing: basic UI.
       normalArgs: ['/x', productCode, '/qb', '/norestart'],
+      // A product key named {GUID} is not proof of an MSI: some installers name their key
+      // that way. If msiexec does not know the product, the program's own uninstaller is
+      // tried, whether that was declared as its normal or its quiet command.
+      fallback: ownCmd ? { exe: ownCmd.exe, args: ownCmd.args } : null,
       selected: opts.runUninstaller !== false
     });
   } else if (normal) {
@@ -114,7 +119,7 @@ function buildPlan(app, scan, opts = {}) {
 
   const keyItems = [];
   const seenKeys = new Set();
-  const addKey = (k, reason, weak) => {
+  const addKey = (k, reason, weak, forceUntick) => {
     if (!k) return;
     const n = k.toLowerCase();
     if (seenKeys.has(n)) return;
@@ -124,12 +129,20 @@ function buildPlan(app, scan, opts = {}) {
     const risk = weak && guard.level === 'ok' ? 'caution' : guard.level;
     keyItems.push({
       key: k, reason, view: k.toLowerCase().includes('wow6432node') ? '32' : 'auto',
-      risk, riskReason: weak ? 'matched the publisher, not this program' : guard.reason,
-      selected: risk === 'ok'
+      risk: forceUntick ? 'caution' : risk,
+      riskReason: forceUntick
+        ? 'another program\'s uninstall entry; it stays unless you tick it'
+        : (weak ? 'matched the publisher, not this program' : guard.reason),
+      selected: risk === 'ok' && !forceUntick
     });
   };
   addKey(app.keyPath, 'uninstall entry');
-  for (const k of (scan && scan.keys) || []) addKey(k.key, k.reason, k.weak);
+  for (const k of (scan && scan.keys) || []) {
+    // A dead entry that is not this program's own key belongs to something else, even when
+    // the name matches. It is shown, never pre-ticked.
+    const own = String(k.key || '').toLowerCase() === String(app.keyPath || '').toLowerCase();
+    addKey(k.key, k.reason, k.weak, !!k.dead && !own);
+  }
 
   if (keyItems.length) {
     steps.push({ id: 'registry', kind: 'delete-registry', label: 'Clean registry keys', items: keyItems, selected: true });
