@@ -172,6 +172,82 @@ async function main() {
     } catch (e) { report.failures.push({ step: 'sweep', error: String((e && e.message) || e) }); }
 
     try {
+      // Totals follow the ticks. Every number here is read off the screen after the click that
+      // should have changed it: one row ticked, three rows ticked, nothing ticked. The button and
+      // the rows are re-queried each time, because the app rebuilds them on every tick.
+      const ticks = await page.evaluate(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const rowsNow = () => Array.from(document.querySelectorAll('.sw-row'));
+        const boxAt = (i) => { const r = rowsNow()[i]; return r ? r.querySelector('.box') : null; };
+        const sizeAt = (i) => { const r = rowsNow()[i]; const v = r && r.querySelector('.v'); return v ? (v.textContent || '').trim() : ''; };
+        const button = () => Array.from(document.querySelectorAll('.detail .btn.primary')).pop() || null;
+        const label = () => { const b = button(); return b ? (b.textContent || '').trim() : ''; };
+        const inert = () => { const b = button(); return !!(b && b.disabled); };
+        const bytesOf = (txt) => {
+          const m = /([\d.,]+)/.exec(txt || '');
+          if (!m) return null;
+          const n = parseFloat(m[1].replace(/,/g, ''));
+          const unit = String(txt || '').toUpperCase();
+          const mult = /تيرا|TB/.test(unit) ? Math.pow(1024, 4)
+            : /جيجا|GB/.test(unit) ? Math.pow(1024, 3)
+              : /ميجا|MB/.test(unit) ? Math.pow(1024, 2)
+                : /كيلو|KB/.test(unit) ? 1024 : 1;
+          return Number.isFinite(n) ? n * mult : null;
+        };
+        if (rowsNow().length < 3) return { ok: false, why: 'fewer than three rows on the sweep screen', rows: rowsNow().length };
+        // Ticking is remembered for rows that are scrolled out of the window, so "nothing ticked"
+        // has to be reached by walking the whole list, not just the part on the screen.
+        const untickAll = async () => {
+          const list = document.querySelector('.sweep-list');
+          if (list) list.scrollTop = 0;
+          await wait(120);
+          for (let pass = 0; pass < 200; pass++) {
+            for (let i = 0; i < rowsNow().length; i++) { const b = boxAt(i); if (b && b.classList.contains('on')) { b.click(); await wait(30); } }
+            if (label().split(' ').length === 1) break;
+            if (!list) break;
+            if (list.scrollTop + list.clientHeight >= list.scrollHeight - 2) break;
+            list.scrollTop = Math.min(list.scrollHeight, list.scrollTop + Math.max(120, list.clientHeight - 40));
+            await wait(90);
+          }
+          if (list) list.scrollTop = 0;
+          await wait(120);
+        };
+        await untickAll();
+        const empty = { label: label(), inert: inert() };
+        const b0 = boxAt(0); if (b0) b0.click(); await wait(120);
+        const one = { label: label(), row: sizeAt(0) };
+        const b1 = boxAt(1); if (b1) b1.click(); await wait(60);
+        const b2 = boxAt(2); if (b2) b2.click(); await wait(120);
+        const three = { label: label(), rows: [sizeAt(0), sizeAt(1), sizeAt(2)] };
+        await untickAll();
+        const back = { label: label(), inert: inert() };
+        return { empty, one, three, back, rows: rowsNow().length };
+      });
+      say('totals: ' + JSON.stringify(ticks));
+      const cleanWord = await page.evaluate(() => {
+        const b = Array.from(document.querySelectorAll('.detail .btn.primary')).pop();
+        return b ? (b.textContent || '').replace(/\s+/g, ' ').trim().split(' ')[0] : '';
+      });
+      const problems = [];
+      if (!ticks.ok) problems.push(ticks.why || 'the totals could not be measured');
+      else {
+        if (!(ticks.empty.inert && ticks.empty.label.split(' ').length === 1)) problems.push('with nothing ticked the button is not plain and inert: ' + JSON.stringify(ticks.empty));
+        if (ticks.one.label.split(' ').length < 2) problems.push('ticking one row printed no number: ' + JSON.stringify(ticks.one));
+        else {
+          const shown = ticks.one.row.replace(/\s+/g, ' ');
+          if (ticks.one.label.indexOf(shown.split(' ')[0]) === -1) problems.push('the button does not carry the row it ticked: ' + JSON.stringify(ticks.one));
+        }
+        const n1 = (function () { const m = /([\d.,]+)\s*(\S+)/.exec(ticks.one.label.replace(/^\D+/, '')); return m ? m[0] : null; })();
+        const n3 = (function () { const m = /([\d.,]+)\s*(\S+)/.exec(ticks.three.label.replace(/^\D+/, '')); return m ? m[0] : null; })();
+        if (n1 && n3 && n1 === n3) problems.push('the number did not move when two more rows were ticked: ' + JSON.stringify({ one: ticks.one.label, three: ticks.three.label }));
+        if (!(ticks.back.inert && ticks.back.label.split(' ').length === 1)) problems.push('after unticking everything the button is not plain and inert: ' + JSON.stringify(ticks.back));
+      }
+      if (problems.length) report.failures.push({ step: 'totals-follow-ticks', error: problems.join(' | ') });
+      await shot('17-totals-follow-ticks', 'the sweep screen after the tick sequence: the button says Clean and nothing else',
+        () => { const b = Array.from(document.querySelectorAll('.detail .btn.primary')).pop(); return !!b && b.disabled && (b.textContent || '').trim().split(/\s+/).length === 1; });
+    } catch (e) { report.failures.push({ step: 'totals-follow-ticks', error: String((e && e.message) || e) }); }
+
+    try {
       await view('settings');
       await shot('12-settings', 'settings: updates, the downloads kept, the network counter, language',
         () => { const t = document.body.textContent || ''; return /Updates/.test(t) && /Behaviour|Behavior/.test(t); });
@@ -370,6 +446,29 @@ async function main() {
         }
       }
     }
+    // The acceptance fixtures run on this machine, in the app's own main process, and write the
+    // numbers they measured. They are part of the run, not a separate thing somebody remembers.
+    try {
+      const acceptOut = path.join(OUT, 'acceptance.json');
+      const electronBin = require('electron');
+      const run1 = require('child_process').spawnSync(electronBin, [path.join(ROOT, 'tools', 'rig', 'acceptance.js')], {
+        cwd: ROOT,
+        env: Object.assign({}, process.env, { POOF_RIG: '1', POOF_ACCEPT_OUT: acceptOut }),
+        encoding: 'utf8',
+        timeout: 45 * 60 * 1000
+      });
+      const accept = fs.existsSync(acceptOut) ? JSON.parse(fs.readFileSync(acceptOut, 'utf8')) : null;
+      if (!accept) {
+        report.failures.push({ step: 'acceptance', error: 'the acceptance fixtures wrote nothing: ' + String((run1 && (run1.stderr || run1.stdout || run1.error)) || '').slice(0, 800) });
+      } else {
+        report.acceptance = accept;
+        for (const c of accept.checks || []) {
+          if (c.ok === false) report.failures.push({ step: 'acceptance:' + c.id, error: c.title + ' :: ' + JSON.stringify(c.detail) });
+        }
+        say('acceptance numbers: ' + JSON.stringify(accept.numbers));
+      }
+    } catch (e) { report.failures.push({ step: 'acceptance', error: String((e && e.message) || e) }); }
+
     report.finishedAt = new Date().toISOString();
     fs.writeFileSync(path.join(OUT, 'rig-report.json'), JSON.stringify(report, null, 2));
     fs.writeFileSync(path.join(OUT, 'rig.log'), log.join('\n') + '\n');
