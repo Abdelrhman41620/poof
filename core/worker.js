@@ -1,8 +1,13 @@
 'use strict';
 /**
  * Everything heavy runs here, never on the UI thread and never on the process that
- * owns the window. One job at a time, cancellable: cancelling terminates the worker,
- * which stops the PowerShell children it spawned.
+ * owns the window: scanning, plan building, and the executor itself. One job at a
+ * time, cancellable in two ways.
+ *
+ * Cancel comes in as a message, not as a thread kill, so the executor can unwind:
+ * it stops between items and reports what it had already done. If the executor does
+ * not reach a safe point within the grace period, the main process terminates this
+ * thread and that takes the PowerShell children with it.
  */
 const { parentPort } = require('worker_threads');
 
@@ -10,9 +15,19 @@ const scanner = require('./scanner');
 const leftovers = require('./leftovers');
 const { buildPlan } = require('./plan');
 
+// The job currently allowed to be interrupted. Only the executor registers here;
+// scans are cancelled by terminating the thread.
+let cancellable = null;
+
 parentPort.on('message', async (msg) => {
   const { id, type } = msg;
   const reply = (payload) => parentPort.postMessage(Object.assign({ id }, payload));
+
+  if (type === 'cancel') {
+    if (cancellable) cancellable.aborted = true;
+    return reply({ ok: true, cancelled: !!cancellable });
+  }
+
   try {
     if (type === 'scan-apps') {
       reply({ progress: { phase: 'apps' } });
@@ -27,6 +42,21 @@ parentPort.on('message', async (msg) => {
     if (type === 'scan-leftovers') {
       const scan = await leftovers.scanAll(msg.app, (phase) => reply({ progress: { phase } }));
       return reply({ ok: true, result: scan });
+    }
+    if (type === 'execute-plan') {
+      const { executePlan } = require('./execute');
+      const ctl = { aborted: false };
+      cancellable = ctl;
+      try {
+        const result = await executePlan(
+          msg.plan,
+          { selfDir: msg.selfDir, shouldAbort: () => ctl.aborted },
+          (event) => reply({ event })
+        );
+        return reply({ ok: true, result });
+      } finally {
+        if (cancellable === ctl) cancellable = null;
+      }
     }
     reply({ ok: false, error: 'unknown job ' + type });
   } catch (e) {

@@ -3,6 +3,9 @@ productName: POOF
 copyright: VYRON
 directories:
   output: build
+# Real files on disk: the executor and the scanner run in a worker thread, and
+# worker_threads cannot load a file from inside an asar archive.
+asar: false
   buildResources: assets
 files:
   - electron/**/*

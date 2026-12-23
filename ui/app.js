@@ -702,8 +702,9 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
   const foot = $('#mFoot');
   foot.innerHTML = '';
   foot.appendChild(el('div', 'safe', 'You can stop at any point'));
+  let userStopped = false;
   const stop = el('button', 'btn', 'Stop');
-  stop.onclick = () => api.plan.abort();
+  stop.onclick = () => { userStopped = true; stop.disabled = true; stop.textContent = 'Stopping…'; api.plan.abort(); };
   foot.appendChild(stop);
 
   const off = api.on ? api.on('plan:event', (e) => {
@@ -756,7 +757,11 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
       if (r && r.blocked) {
         off();
         S.running = false;
-        openModal('Paused: Vanguard is running', r.reason);
+        const stopped = userStopped || r.aborted === true;
+        openModal(
+          stopped ? 'Stopped' : (r.blocked === 'uninstaller' ? 'The uninstaller failed' : 'Paused: Vanguard is running'),
+          r.blockedReason || r.reason || ''
+        );
         const f = $('#mFoot');
         f.innerHTML = '';
         const ok = el('button', 'btn primary', 'I understand');

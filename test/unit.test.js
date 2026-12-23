@@ -139,3 +139,56 @@ test('plan: a dangerous path is marked and left unticked', () => {
   assert.strictEqual(item.risk, 'danger');
   assert.strictEqual(item.selected, false);
 });
+
+test('worker: the executor runs off the main thread and streams its events', async () => {
+  const { Worker } = require('node:worker_threads');
+  const w = new Worker(path.join(__dirname, '..', 'core', 'worker.js'));
+  const events = [];
+  let id = 0;
+  const jobs = new Map();
+  w.on('message', (m) => {
+    if (m.event) { events.push(m.event.kind); return; }
+    const done = jobs.get(m.id);
+    if (done) { jobs.delete(m.id); done(m); }
+  });
+  const call = (msg) => new Promise((res) => { const i = ++id; jobs.set(i, res); w.postMessage(Object.assign({ id: i }, msg)); });
+  const plan = {
+    app: { name: 'test', installLocation: '' },
+    options: { dryRun: true, restorePoint: false, registryBackup: false, quarantine: false },
+    steps: [{ id: 'paths', kind: 'delete-path', selected: true, items: [{ path: path.join(os.tmpdir(), 'poof-none.txt'), selected: true, bytes: 1 }] }]
+  };
+  const r = await call({ type: 'execute-plan', plan, selfDir: path.join(__dirname, '..') });
+  await w.terminate();
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.result.steps.length, 1);
+  assert.ok(events.includes('done'), 'the main thread saw the executor events');
+});
+
+test('worker: cancel reaches a running executor and it unwinds', async () => {
+  const { Worker } = require('node:worker_threads');
+  const w = new Worker(path.join(__dirname, '..', 'core', 'worker.js'));
+  let id = 0;
+  const jobs = new Map();
+  w.on('message', (m) => {
+    if (m.event) return;
+    const done = jobs.get(m.id);
+    if (done) { jobs.delete(m.id); done(m); }
+  });
+  const call = (msg) => new Promise((res) => { const i = ++id; jobs.set(i, res); w.postMessage(Object.assign({ id: i }, msg)); });
+  const slow = {
+    app: { name: 'test', installLocation: '' },
+    options: { restorePoint: false, registryBackup: false, quarantine: false, stopProcesses: false },
+    steps: [{ id: 'uninstaller', kind: 'run-uninstaller', selected: true,
+      exe: process.platform === 'win32' ? 'powershell.exe' : 'sleep',
+      args: process.platform === 'win32' ? ['-NoProfile', '-Command', 'Start-Sleep -Seconds 10'] : ['10'] }]
+  };
+  const started = Date.now();
+  const pending = call({ type: 'execute-plan', plan: slow, selfDir: path.join(__dirname, '..') });
+  await new Promise((r) => setTimeout(r, 800));
+  w.postMessage({ type: 'cancel' });
+  const r = await pending;
+  const took = Date.now() - started;
+  await w.terminate();
+  assert.strictEqual(r.result.blocked, 'uninstaller');
+  assert.ok(took < 6000, 'stopped in ' + took + 'ms');
+});

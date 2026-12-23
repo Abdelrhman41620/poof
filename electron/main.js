@@ -7,7 +7,6 @@ const { execFile } = require('child_process');
 const scanner = require('../core/scanner');
 const leftovers = require('../core/leftovers');
 const { buildPlan } = require('../core/plan');
-const { executePlan } = require('../core/execute');
 const elevate = require('../core/elevate');
 const quarantine = require('../core/quarantine');
 const files = require('../core/files');
@@ -19,6 +18,7 @@ const { runJson } = require('../core/ps');
 const firmware = require('../core/firmware');
 const settings = require('../core/settings');
 const guard = require('../core/guard');
+const registry = require('../core/registry');
 
 const isWin = process.platform === 'win32';
 
@@ -29,12 +29,20 @@ const isWin = process.platform === 'win32';
  */
 let worker = null;
 let workerSeq = 0;
+let eventTap = null;
 const jobs = new Map();
 
 function getWorker() {
   if (worker) return worker;
   worker = new Worker(path.join(__dirname, '..', 'core', 'worker.js'));
   worker.on('message', (msg) => {
+    // Executor events arrive one by one and go straight to the window. They are not
+    // tied to a job reply, so they are forwarded before the job lookup.
+    if (msg.event) {
+      if (eventTap) { try { eventTap(msg.event); } catch (_) {} }
+      if (win) win.webContents.send('plan:event', msg.event);
+      return;
+    }
     const job = jobs.get(msg.id);
     if (!job) return;
     if (msg.progress) {
@@ -67,6 +75,23 @@ function runJob(type, payload, timeoutMs = 300000) {
   });
 }
 
+/* Ask the executor to stop at its next safe point. It answers within a moment because
+ * every long step polls the flag. If it is wedged in something that cannot poll, the
+ * thread is terminated after the grace period, which kills the PowerShell children too.
+ */
+function sendCancel() {
+  if (!worker) return;
+  try { worker.postMessage({ type: 'cancel' }); } catch (_) {}
+}
+
+function requestCancel(graceMs = 20000) {
+  if (!worker) return;
+  const w = worker;
+  sendCancel();
+  const timer = setTimeout(() => { if (worker === w) cancelWorker(); }, graceMs);
+  if (timer.unref) timer.unref();
+}
+
 function cancelWorker() {
   if (!worker) return;
   try { worker.terminate(); } catch (_) {}
@@ -75,7 +100,6 @@ function cancelWorker() {
   jobs.clear();
 }
 let win = null;
-let abortFlag = false;
 const iconCache = new Map();
 
 function createWindow() {
@@ -174,18 +198,15 @@ ipcMain.handle('plan:execute', async (_e, payload = {}) => {
   if (options.dryRun === true) plan.options.dryRun = true;
   if (options.skipRestorePoint === true) plan.options.skipRestorePoint = true;
   plan.options.confirmRisky = options.confirmRisky === true;
-  abortFlag = false;
-  const emit = (e) => { if (win) win.webContents.send('plan:event', e); };
-  const result = await executePlan(plan, {
-    selfDir: app.getAppPath(),
-    shouldAbort: () => abortFlag
-  }, emit);
+  // The executor runs in the worker thread. This call returns when it is finished, but
+  // it does not block the window: the main process is free while it waits.
+  const result = await runJob('execute-plan', { plan, selfDir: app.getAppPath() }, 3600000);
   const rep = writeReport(result, plan);
   result.report = rep;
   return result;
 });
 
-ipcMain.handle('plan:abort', async () => { abortFlag = true; cancelWorker(); return { ok: true }; });
+ipcMain.handle('plan:abort', async () => { requestCancel(); return { ok: true }; });
 
 ipcMain.handle('restore:status', async () => (isWin ? restore.status() : { protectionEnabled: false, error: 'not windows' }));
 ipcMain.handle('restore:enable', async () => (isWin ? restore.enable() : { ok: false, error: 'not windows' }));
@@ -266,6 +287,119 @@ async function runSelftest() {
   push('delete-open-file', !fs.existsSync(locked), r2.status);
   try { fs.closeSync(fd); } catch (_) {}
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+
+  /* ---- Phase A checks. Each fix from the review is exercised here, because this run is
+   * the only Windows machine we have. A check that cannot run is reported as failed,
+   * never skipped silently.
+   */
+  const ps = (script, args) => runJson(script, args, { timeout: 120000 });
+  const has = (o, k) => o && Object.prototype.hasOwnProperty.call(o, k);
+
+  // 13: the restore-point state can be read without throwing.
+  try {
+    const rs = await restore.status();
+    push('restore-read', rs && has(rs, 'protectionEnabled'), JSON.stringify(rs).slice(0, 160));
+  } catch (e) { push('restore-read', false, e && e.message); }
+
+  // 4: force delete on a path with spaces, the case that used to fail on every Program Files app.
+  const spaced = path.join(dir, 'a b c');
+  try {
+    fs.mkdirSync(spaced, { recursive: true });
+    fs.writeFileSync(path.join(spaced, 'one two.txt'), 'poof');
+    const r4 = await files.removePath(spaced, { deferToReboot: false });
+    push('force-delete-spaces', !fs.existsSync(spaced), r4.status);
+  } catch (e) { push('force-delete-spaces', false, e && e.message); }
+
+  // 6: registry key with spaces in its name, backed up and then deleted.
+  const keyRoot = 'HKCU\\Software\\POOF Selftest ' + Date.now();
+  const keySub = keyRoot + '\\Nested Key With Spaces';
+  try {
+    await new Promise((res) => execFile('reg', ['add', keySub, '/f'], () => res()));
+    const bk = await registry.backupKey(keySub, registry.backupDir(path.join(dir, 'reg')));
+    const del = await registry.deleteKey(keySub, 'auto', { confirmed: true });
+    const still = await new Promise((res) => execFile('reg', ['query', keySub], (err) => res(!err)));
+    push('registry-space', bk.ok && bk.bytes > 0 && del.status === 'deleted' && !still,
+      'backup=' + (bk.ok ? bk.bytes + 'B' : 'failed') + ' delete=' + del.status + ' remains=' + still);
+  } catch (e) { push('registry-space', false, e && e.message); }
+  try { await new Promise((res) => execFile('reg', ['delete', keyRoot, '/f'], () => res())); } catch (_) {}
+
+  // 3: the pending-delete queue writes what it claims to have written, and says so.
+  try {
+    const pend = path.join(dir, 'pend me.txt');
+    fs.writeFileSync(pend, 'poof');
+    const manifest = path.join(dir, 'pending.json');
+    const runOnce = '"' + process.execPath + '" --cleanup-pending "' + manifest + '"';
+    fs.writeFileSync(manifest, JSON.stringify({ files: [pend], runOnce }, null, 2));
+    const before = await new Promise((res) => execFile('reg', ['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager', '/v', 'PendingFileRenameOperations'], (err, out) => res(err ? '' : out)));
+    const q = await ps('pending-delete.ps1', ['-ManifestPath', manifest]);
+    push('pending-delete-queue', q && q.registered >= 1 && q.runOnce === true, JSON.stringify(q).slice(0, 200));
+    await new Promise((res) => execFile('reg', ['delete', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce', '/v', 'POOF-PendingCleanup', '/f'], () => res()));
+    await new Promise((res) => execFile('reg', ['delete', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager', '/v', 'PendingFileRenameOperations', '/f'], () => res()));
+    if (before) {
+      const lines = String(before).split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^PendingFileRenameOperations/.test(l) && !/^HKEY_/.test(l) && !/^REG_/.test(l));
+      if (lines.length) {
+        const arr = lines.join('\\0') + '\\0';
+        await new Promise((res) => execFile('reg', ['add', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager', '/v', 'PendingFileRenameOperations', '/t', 'REG_MULTI_SZ', '/d', arr, '/f'], () => res()));
+      }
+    }
+    fs.rmSync(manifest, { force: true });
+    fs.rmSync(pend, { force: true });
+  } catch (e) { push('pending-delete-queue', false, e && e.message); }
+
+  // 2: a Store app is planned as an Appx removal, never as a WindowsApps folder delete.
+  // Synthetic on purpose: this must hold on any runner, whatever apps it happens to have.
+  try {
+    const storePath = 'C:\\Program Files\\WindowsApps\\Microsoft.WindowsCalculator_11.2210.0.0_x64__8wekyb3d8bbwe';
+    const storeApp = {
+      id: 'store-test',
+      name: 'Calculator',
+      isStore: true,
+      keyPath: 'Microsoft.WindowsCalculator_11.2210.0.0_x64__8wekyb3d8bbwe',
+      installLocation: storePath,
+      uninstallString: ''
+    };
+    const sp = buildPlan(storeApp, { paths: [{ path: storePath, reason: 'install location' }], keys: [], services: [], tasks: [], startup: [], shortcuts: [] }, { selfDir: app.getAppPath(), quarantineDir: paths.quarantine });
+    const appx = sp.steps.some((st) => st.kind === 'remove-appx' && !!st.package);
+    const handDelete = sp.steps.some((st) => (st.items || []).some((i) => /\\windowsapps/i.test(String(i.path || ''))));
+    push('appx-detect', appx && !handDelete, 'appx=' + appx + ' handDelete=' + handDelete);
+  } catch (e) { push('appx-detect', false, e && e.message); }
+
+  // 9: the executor runs in the worker thread and its events reach the main process.
+  const events = [];
+  eventTap = (e) => events.push(e && e.kind);
+  try {
+    const dry = {
+      app: { name: 'selftest', installLocation: '' },
+      options: { dryRun: true, restorePoint: false, registryBackup: false, quarantine: false },
+      steps: [{ id: 'paths', kind: 'delete-path', label: 'files', selected: true, items: [{ path: path.join(dir, 'dry.txt'), selected: true, bytes: 3 }] }]
+    };
+    const r9 = await runJob('execute-plan', { plan: dry, selfDir: app.getAppPath() }, 120000);
+    const streamed = events.length;
+    push('worker-execute', !!(r9 && r9.steps && r9.steps.length) && streamed > 0, 'steps=' + (r9 && r9.steps && r9.steps.length) + ' events=' + streamed);
+  } catch (e) { push('worker-execute', false, e && e.message); }
+
+  // 10: Stop reaches the executor across the thread boundary while a long child is running.
+  if (isWin) {
+    const slow = {
+      app: { name: 'selftest', installLocation: '' },
+      options: { restorePoint: false, registryBackup: false, quarantine: false, stopProcesses: false },
+      steps: [{ id: 'uninstaller', kind: 'run-uninstaller', label: 'slow', selected: true, exe: 'powershell.exe', args: ['-NoProfile', '-Command', 'Start-Sleep -Seconds 8'] }]
+    };
+    const started = Date.now();
+    const pending = runJob('execute-plan', { plan: slow, selfDir: app.getAppPath() }, 120000);
+    await new Promise((r) => setTimeout(r, 1500));
+    sendCancel();
+    try {
+      const r10 = await pending;
+      const took = Date.now() - started;
+      push('worker-cancel', !!r10 && r10.blocked === 'uninstaller' && took < 6000, 'blocked=' + (r10 && r10.blocked) + ' took=' + took + 'ms');
+    } catch (e) { push('worker-cancel', false, e && e.message); }
+  } else {
+    push('worker-cancel', false, 'windows only');
+  }
+  eventTap = null;
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+
   const fw = await firmware.info();
   push('firmware-read', !fw.error, fw.biosVendor || '');
   fs.writeFileSync(path.join(paths.base, 'selftest.json'), JSON.stringify(out, null, 2), 'utf8');
