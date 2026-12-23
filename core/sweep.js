@@ -60,7 +60,7 @@ function humanDays(ms) {
 
 function sizeOf(p, opts = {}) {
   const budget = { files: 0, limit: opts.limit || 250000, deadline: Date.now() + (opts.ms || 1200) };
-  const out = { bytes: 0, files: 0, dirs: 0, newest: 0, truncated: false };
+  const out = { bytes: 0, files: 0, dirs: 0, newest: 0, truncated: false, unread: 0 };
   if (!p || !exists(p)) return out;
   // The same folder can be a cache and a leftover. It is walked once per scan and the answer
   // reused: the second walk was pure cost.
@@ -90,7 +90,9 @@ function sizeOf(p, opts = {}) {
         if (e.isDirectory()) stack.push(full);
         else {
           budget.files++;
-          try { const f = fs.lstatSync(full); out.bytes += f.size; out.files++; if (f.mtimeMs > out.newest) out.newest = f.mtimeMs; } catch (_) {}
+          // A file that cannot be read is counted as unread, not as zero bytes: the row says so
+          // in words instead of quietly showing a size that leaves it out.
+          try { const f = fs.lstatSync(full); out.bytes += f.size; out.files++; if (f.mtimeMs > out.newest) out.newest = f.mtimeMs; } catch (_) { out.unread++; }
         }
       }
     } else {
@@ -471,8 +473,8 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       reason: c.label + ' · ' + m.files.toLocaleString() + ' files · ' + c.why,
       // The screen builds this sentence in the language he picked; the English above stays
       // for the written report, which is a technical record.
-      i18n: { k: 'cache', label: c.label, why: c.why, files: m.files },
-      evidence: { newest: m.newest ? new Date(m.newest).toISOString() : '', truncated: m.truncated }
+      i18n: { k: 'cache', label: c.label, why: c.why, files: m.files, unread: m.unread || 0 },
+      evidence: { newest: m.newest ? new Date(m.newest).toISOString() : '', truncated: m.truncated, unread: m.unread || 0 }
     });
     emit('caches', c.path);
   }

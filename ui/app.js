@@ -367,16 +367,52 @@ function appRow(app, i) {
  * panel counts, so the panel is filled from the plan itself: building it here, once per program,
  * is what makes the two numbers the same number instead of two guesses about the same program. */
 const PLAN_CACHE = new Map();
+/* A build can fail for a reason that passes: the worker was cancelled by a scan that finished,
+ * the first scan was still holding it, or the machine was busy. Remembering that as a failure
+ * left three dashes on screen for a program that has a plan, so a failed build is retried
+ * instead, with a growing pause, and the panel says which state it is in. */
+const PLAN_RETRY_MS = [1500, 4000, 10000, 20000, 30000];
+const PLAN_TIMEOUT_MS = 120000;
 function planFor(app) {
   const hit = PLAN_CACHE.get(app.id);
   if (hit && hit.plan) return hit.plan;
-  if (hit) return null;
-  PLAN_CACHE.set(app.id, { pending: true });
-  const settle = (entry) => {
-    PLAN_CACHE.set(app.id, entry);
-    if (S.selected && S.selected.id === app.id && String(S.view).startsWith('library:')) renderDetail();
+  if (hit && hit.pending) return null;
+  if (hit && hit.retryAt && Date.now() < hit.retryAt) return null;
+  const entry = { pending: true, tries: (hit && hit.tries) || 0 };
+  PLAN_CACHE.set(app.id, entry);
+  const showing = () => S.selected && S.selected.id === app.id && String(S.view).startsWith('library:');
+  const settle = (plan) => {
+    const cur = PLAN_CACHE.get(app.id);
+    if (cur && cur.plan) return;
+    PLAN_CACHE.set(app.id, { plan: plan, tries: (cur && cur.tries) || 0 });
+    if (showing()) renderDetail();
   };
-  Promise.resolve(api.plan.build(app, {}, S.apps)).then((plan) => settle({ plan })).catch(() => settle({ failed: true }));
+  const retry = (why) => {
+    const cur = PLAN_CACHE.get(app.id) || {};
+    if (cur.plan) return;
+    const tries = (cur.tries || 0) + 1;
+    const wait = PLAN_RETRY_MS[Math.min(tries - 1, PLAN_RETRY_MS.length - 1)];
+    PLAN_CACHE.set(app.id, { failed: true, why: why, tries: tries, retryAt: Date.now() + wait });
+    if (showing()) renderDetail();
+    const again = setTimeout(() => {
+      const now = PLAN_CACHE.get(app.id);
+      if (!now || now.plan) return;
+      planFor(app);
+      if (showing()) renderDetail();
+    }, wait + 60);
+    if (again && again.unref) again.unref();
+  };
+  let timer = null;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('the plan build did not answer')), PLAN_TIMEOUT_MS);
+  });
+  Promise.race([Promise.resolve().then(() => api.plan.build(app, {}, S.apps)), late])
+    .then((plan) => {
+      if (timer) clearTimeout(timer);
+      if (!plan || !plan.totals) throw new Error('the plan came back without totals');
+      settle(plan);
+    })
+    .catch((e) => { if (timer) clearTimeout(timer); retry(String((e && e.message) || e)); });
   return null;
 }
 
@@ -405,15 +441,19 @@ function renderDetail() {
   card.appendChild(sub);
 
   const stats = el('div', 'stats');
-  const st = (v, l) => { const s = el('div', 'stat'); s.appendChild(el('b', '', v)); s.appendChild(el('span', '', l)); stats.appendChild(s); };
+  const st = (v, l) => { const s = el('div', 'stat'); s.appendChild(el('b', '', v)); s.appendChild(el('span', '', l)); stats.appendChild(s); return s; };
   const plan = planFor(app);
   const totals = plan && plan.totals;
-  const unknown = PLAN_CACHE.get(app.id) && PLAN_CACHE.get(app.id).failed;
-  // "..." while the scan runs, "-" when it could not run at all: a number here has to be the
-  // number the plan will act on, never the one the first scan guessed at.
-  st(totals ? fmtBytes(totals.bytes) : (unknown ? '—' : '…'), t('on disk'));
-  st(totals ? String(totals.paths) : (unknown ? '—' : '…'), t('folders'));
-  st(totals ? String(totals.keys) : (unknown ? '—' : '…'), t('keys'));
+  const state = PLAN_CACHE.get(app.id) || {};
+  // A number here has to be the number the plan will act on, never the one the first scan
+  // guessed at. Until it is measured the panel says so in a word: a dash is not a number and
+  // reads as a failure, and the build is still running when it shows.
+  const word = state.failed ? t('not counted') : t('counting');
+  const shown = (n, fmt) => (totals ? fmt(n) : word);
+  const disk = st(shown(totals && totals.bytes, fmtBytes), t('on disk'));
+  const folders = st(shown(totals && totals.paths, String), t('folders'));
+  const keys = st(shown(totals && totals.keys, String), t('keys'));
+  if (state.failed && state.why) [disk, folders, keys].forEach((n) => { n.title = state.why; });
   card.appendChild(stats);
 
   const review = el('button', 'btn primary');
@@ -433,7 +473,10 @@ function renderDetail() {
   const kv = (k, v) => { const r = el('div', 'kv'); r.appendChild(el('span', '', k)); r.appendChild(el('span', '', v)); card.appendChild(r); };
   kv(t('Scope'), app.scope === 'machine' ? t('All users') : app.scope === 'user' ? t('This user') : t('Store package'));
   kv(t('Architecture'), app.arch === 'store' ? t('Store package') : app.arch);
-  kv(t('Location'), app.installLocation || 'not recorded');
+  // A program that never recorded where it lives says that in words, in the language on
+  // screen; the old English literal was the one untranslated line in the Arabic panel.
+  kv(t('Location'), app.installLocation
+    || (app.locationGuess ? app.locationGuess + ' · ' + t('found by its name') : t('This program did not record where it lives.')));
   d.appendChild(card);
 
   const notes = el('div', 'card notes');
@@ -1110,12 +1153,13 @@ function ago(ms) {
   return (d / 365).toFixed(1) + ' ' + t('years ago');
 }
 
-function sweepReason(it) {
+function sweepReason(it, short) {
   const r = it.i18n;
   if (!r) return it.reason || '';
   switch (r.k) {
     case 'cache':
-      return t(r.label) + ' · ' + Number(r.files || 0).toLocaleString() + ' ' + t('files') + ' · ' + t(r.why);
+      return t(r.label) + ' · ' + Number(r.files || 0).toLocaleString() + ' ' + t('files') + ' · ' + t(r.why)
+        + (r.unread ? ' · ' + t('{n} of them could not be read', { n: Number(r.unread).toLocaleString() }) : '');
     case 'installer':
       return t('installer · last changed ') + ago(r.ms)
         + (r.matched ? ' · ' + t('a program with this name is installed') : ' · ' + t('no installed program matches its name'));
@@ -1128,7 +1172,10 @@ function sweepReason(it) {
     case 'startup':
       return t('it starts ') + r.file + t(', which does not exist');
     case 'unused':
-      return t('nothing written inside this program since ') + ago(r.ms) + ' · ' + t('removing it is a full uninstall, clearing its cache is not');
+      // The second clause is what makes this row long, so it is the first thing to go when the
+      // row cannot hold it: a sentence that ends beats a sentence that is cut.
+      return t('nothing written inside this program since ') + ago(r.ms)
+        + (short ? '' : ' · ' + t('removing it is a full uninstall, clearing its cache is not'));
     case 'dead':
       return t('the program is gone: ') + r.loc + t(' does not exist');
     default:
@@ -1159,9 +1206,13 @@ const RISK_TEXT = {
 };
 
 function riskText(it) {
-  if (it.risk === 'ok') return '';
-  const base = it.riskCode && RISK_TEXT[it.riskCode] ? t(RISK_TEXT[it.riskCode], it.riskArgs || {}) : t(it.riskReason || '');
-  return base ? ' · ' + base : '';
+  if (it.risk === 'ok' || !it.risk) return '';
+  // Only a row with a named risk gets a marker; an item that is merely a caution says why in
+  // its own reason and does not need to repeat it. The full sentence belongs in the review
+  // dialog, where there is room: on the row it ran past the width and stopped mid-sentence,
+  // which reads as a bug even when the number beside it is right.
+  if (!it.riskCode && !it.riskReason) return '';
+  return ' · ' + t(it.risk === 'danger' ? 'needs a confirmation' : 'check this one');
 }
 
 /* The identity of a sweep item, for the clean's per-row state. A registry key and a startup
@@ -1212,7 +1263,18 @@ function sweepRow(it) {
   const title = el('div', 't', it.name || it.path || it.key || '');
   // The reason he needs to weigh is on the row itself, on the same line as the evidence,
   // so a row never grows and the list stays one height.
-  title.appendChild(el('small', '', sweepReason(it) + riskText(it)));
+  const why = riskText(it);
+  const small = el('small', '', sweepReason(it) + why);
+  if (why) small.dataset.marker = '1';
+  title.appendChild(small);
+  // A row has to end where its sentence ends. If the reason and the marker together do not fit,
+  // the marker goes first: the reason is the part he needs to weigh, and the full warning is in
+  // the review dialog either way.
+  requestAnimationFrame(() => {
+    if (!small.isConnected) return;
+    if (small.dataset.marker && small.scrollWidth > small.clientWidth + 1) small.textContent = sweepReason(it);
+    if (small.scrollWidth > small.clientWidth + 1) small.textContent = sweepReason(it, true);
+  });
   row.appendChild(title);
   if (it.action === 'uninstall') {
     const open = el('button', 'btn');
@@ -1232,7 +1294,13 @@ function sweepRow(it) {
     row.classList.add('doing', 'is-' + state);
     row.appendChild(el('span', 'sw-state ' + state, t(state)));
   }
-  row.appendChild(el('div', 'v', it.bytes ? fmtBytes(it.bytes) : '—'));
+  // A cache with files whose bytes measure to zero says "0 B": that is what was measured, and a
+  // dash beside "2 files" reads as a number that failed rather than a number that is zero.
+  // Anything with a path has a size, even when it is zero: an empty folder is 0 B, and a dash
+  // beside "2 files" reads as a number that failed rather than a number that is zero. Only an
+  // item with nothing on disk to measure (a registry key, a startup entry) has no size at all.
+  const zeroSize = '0 ' + t('B');
+  row.appendChild(el('div', 'v', it.path ? (it.bytes ? fmtBytes(it.bytes) : zeroSize) : (it.bytes ? fmtBytes(it.bytes) : '—')));
   return row;
 }
 
@@ -2254,6 +2322,9 @@ async function loadApps(force) {
     return;
   }
   S.scanError = '';
+  // A new list means the old plans are about a machine that no longer exists: keeping them
+  // would show a number for a program that has just been removed.
+  PLAN_CACHE.clear();
   S.apps = (res.apps || []).map((a, i) => Object.assign({}, a, { color: tile(i) }));
   S.checked.clear();
   if (!S.selected && S.apps.length) S.selected = S.apps[0];

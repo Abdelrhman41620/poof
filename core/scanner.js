@@ -1,4 +1,6 @@
 'use strict';
+const fs = require('fs');
+const path = require('path');
 const { runJson } = require('./ps');
 const sizes = require('./sizecache');
 const { sortByName } = require('./namesort');
@@ -125,6 +127,12 @@ function normalise(a) {
     version: a.version || '',
     publisher: readablePublisher(a),
     installLocation: a.installLocation || '',
+    // How that location was found: '' when the program recorded it, otherwise the thing that
+    // pointed at the folder. A guess by name is kept apart from both, because a guess must
+    // never be what a removal acts on.
+    locationFrom: a.locationFrom || '',
+    locationGuess: a.locationGuess || '',
+    installSource: a.installSource || '',
     uninstallString: a.uninstallString || '',
     quietUninstallString: a.quietUninstallString || '',
     modifyPath: a.modifyPath || '',
@@ -147,12 +155,65 @@ function normalise(a) {
   };
 }
 
+/* ---- where a program lives, when it never said ----
+ * MSI installs routinely record no InstallLocation. The PowerShell pass derives the folder from
+ * the icon, the uninstaller path or the install source; when none of those exist the last resort
+ * is the program's own name against the folders under Program Files, which is how a person would
+ * find it. That answer is marked as a guess and is never treated as a recorded location.
+ */
+function normName(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+let folderIndex = { at: 0, byName: new Map() };
+function programFolders() {
+  if (folderIndex.byName.size && Date.now() - folderIndex.at < 300000) return folderIndex.byName;
+  const roots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramW6432].filter(Boolean);
+  const byName = new Map();
+  const seen = new Set();
+  for (const root of roots) {
+    if (seen.has(root.toLowerCase())) continue;
+    seen.add(root.toLowerCase());
+    let entries = [];
+    try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch (_) { continue; }
+    for (const e of entries) {
+      if (!e.isDirectory()) continue;
+      const key = normName(e.name);
+      if (!key || key.length < 4 || byName.has(key)) continue;
+      byName.set(key, path.join(root, e.name));
+    }
+  }
+  folderIndex = { at: Date.now(), byName };
+  return byName;
+}
+
+function guessFolder(name) {
+  const key = normName(name);
+  if (key.length < 4) return '';
+  const byName = programFolders();
+  if (!byName.size) return '';
+  if (byName.has(key)) return byName.get(key);
+  // The folder name has to be the whole start of the display name and long enough that it
+  // cannot be a coincidence: "AWS Command Line Interface" must not become a folder called AWS.
+  let best = '';
+  for (const k of byName.keys()) {
+    if (k.length < 5) continue;
+    if (key.startsWith(k) && k.length > best.length) best = k;
+  }
+  return best ? byName.get(best) : '';
+}
+
 async function scanApps(opts = {}) {
   const args = [];
   if (opts.includeStore !== false) args.push('-IncludeStore');
   const res = await runJson('scan-apps.ps1', args, { timeout: 180000 });
   if (!Array.isArray(res)) return { apps: [], error: (res && res.__error) || 'scan failed' };
   const apps = res.map(normalise);
+  for (const a of apps) {
+    if (a.installLocation || a.isStore) continue;
+    const g = guessFolder(a.name);
+    if (g) a.locationGuess = g;
+  }
   // Measure what has not been measured this week. It runs in the worker, with a budget for
   // the whole pass, so a slow disk costs freshness rather than responsiveness.
   const deadline = Date.now() + (opts.measureBudgetMs || 20000);

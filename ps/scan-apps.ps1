@@ -8,6 +8,32 @@ $roots = @(
     @{ path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'; scope = 'user'; arch = 'user'; view = 64 }
 )
 
+# A recorded InstallLocation is not the only place a program says where it lives. MSI installs
+# often record nothing, while DisplayIcon, the uninstaller path and InstallSource all point into
+# the same folder. These helpers answer "is this a real folder on this machine", so a derived
+# path is only ever used when it exists.
+function Test-RealFolder($p) {
+    if ([string]::IsNullOrWhiteSpace($p)) { return $false }
+    $t = $p.Trim().Trim('"').TrimEnd('\')
+    if ($t.Length -le 3) { return $false }
+    try { return [bool](Test-Path -LiteralPath $t -PathType Container) } catch { return $false }
+}
+function Get-ParentFolder($p) {
+    if ([string]::IsNullOrWhiteSpace($p)) { return '' }
+    try { return [string](Split-Path -Parent $p) } catch { return '' }
+}
+function Get-ExeFromCommand($cmd) {
+    $c = ([string]$cmd).Trim()
+    if (-not $c) { return '' }
+    if ($c.StartsWith('"')) {
+        $end = $c.IndexOf('"', 1)
+        if ($end -gt 1) { return $c.Substring(1, $end - 1) }
+        return ''
+    }
+    if ($c -match '^([A-Za-z]:\\[^"]*?\.exe)') { return $matches[1] }
+    return ''
+}
+
 $apps = New-Object System.Collections.ArrayList
 $seen = @{}
 
@@ -25,17 +51,51 @@ foreach ($root in $roots) {
         $dedupe = ($name + '|' + $props.DisplayVersion).ToLower()
         if ($seen.ContainsKey($dedupe)) { continue }
         $seen[$dedupe] = $true
-        $loc = [string]$props.InstallLocation
-        $exists = $false
-        if ($loc -and $loc.Trim().Length -gt 2) {
-            try { $exists = Test-Path -LiteralPath $loc.Trim('"') } catch { $exists = $false }
+        $loc = ([string]$props.InstallLocation).Trim().Trim('"')
+        if ($loc.Length -gt 3) { $loc = $loc.TrimEnd('\') }
+        $from = ''
+        if (-not (Test-RealFolder $loc)) {
+            $loc = ''
+            # 1. The icon the program points at: "C:\...\app.exe,0"
+            $icon = ([string]$props.DisplayIcon).Trim()
+            if ($icon) {
+                if ($icon.StartsWith('"')) { $icon = $icon.Trim('"') }
+                $icon = ($icon -split ',')[0].Trim().Trim('"')
+                if ($icon -match '\.(exe|dll|ico)$') {
+                    $c = Get-ParentFolder $icon
+                    if (Test-RealFolder $c) { $loc = $c; $from = 'icon' }
+                }
+            }
+            # 2. The uninstaller's own path, when it is a program and not msiexec.
+            if (-not $loc) {
+                $exe = Get-ExeFromCommand $props.UninstallString
+                if (-not $exe) { $exe = Get-ExeFromCommand $props.QuietUninstallString }
+                if ($exe -and $exe -notmatch '(?i)msiexec\.exe$') {
+                    $c = Get-ParentFolder $exe
+                    if (Test-RealFolder $c) { $loc = $c; $from = 'uninstaller' }
+                }
+            }
+            # 3. Where it was installed from.
+            if (-not $loc) {
+                $src = ([string]$props.InstallSource).Trim().Trim('"').TrimEnd('\')
+                if (Test-RealFolder $src) { $loc = $src; $from = 'source' }
+            }
+            # Never accept a folder inside Windows itself: a derived path is only useful when it
+            # is the program's own folder, and system32 is where every uninstaller stub lives.
+            if ($loc -and $env:SystemRoot -and $loc.ToLower().StartsWith($env:SystemRoot.ToLower())) {
+                $loc = ''
+                $from = ''
+            }
         }
+        $exists = [bool]$loc
         [void]$apps.Add([ordered]@{
             id            = $keyPath
             name          = [string]$name
             version       = [string]$props.DisplayVersion
             publisher     = [string]$props.Publisher
             installLocation = $loc
+            locationFrom  = $from
+            installSource = [string]$props.InstallSource
             uninstallString = [string]$props.UninstallString
             quietUninstallString = [string]$props.QuietUninstallString
             modifyPath    = [string]$props.ModifyPath

@@ -470,7 +470,9 @@ async function main() {
       // The panel and the plan have to be the same numbers. The panel is filled from the plan
       // now, and this is what proves it on the machine instead of in my head.
       let panelStats = null;
-      for (let i = 0; i < 40; i++) {
+      // Long enough for a build that failed once to be retried and to land: a transient failure
+      // must not read as a broken panel.
+      for (let i = 0; i < 120; i++) {
         panelStats = await page.evaluate(() => Array.from(document.querySelectorAll('.detail .stat b')).map((s) => (s.textContent || '').replace(/\s+/g, '')));
         if (panelStats.length >= 3 && panelStats.every((v) => v && v.indexOf('…') === -1 && v.indexOf('—') === -1)) break;
         await page.waitForTimeout(500);
@@ -563,6 +565,58 @@ async function main() {
         }
       }
     }
+    // A plan build that fails once must not leave dashes on the panel for the rest of the
+    // session. This breaks the build on purpose, twice, and watches the panel say so in words
+    // and then come back with its numbers: the retry is proven, not assumed.
+    try {
+      const userData = path.join(require('os').tmpdir(), 'poof-rig-retry-' + Date.now());
+      const retryApp = await _electron.launch({
+        args: ['.', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
+        cwd: ROOT,
+        env: Object.assign({}, process.env, { POOF_RIG: '1', POOF_RIG_USERDATA: userData })
+      });
+      try {
+        const p3 = await retryApp.firstWindow();
+        await p3.goto(require('url').pathToFileURL(path.join(ROOT, 'ui', 'index.html')).href + '?demo=ar');
+        await p3.waitForTimeout(2200);
+        const picked = await p3.evaluate(() => {
+          const api = window.poof || window.__mock;
+          if (!api || !api.plan || typeof api.plan.build !== 'function') return 'no plan api';
+          const real = api.plan.build;
+          window.__rigFails = 2;
+          api.plan.build = function (...a) {
+            if (window.__rigFails > 0) { window.__rigFails--; return Promise.reject(new Error('rig: the plan build failed on purpose')); }
+            return real.apply(api.plan, a);
+          };
+          const rows = Array.from(document.querySelectorAll('.rows .row'));
+          if (!rows.length) return 'no rows';
+          rows[rows.length - 1].click();
+          return 'ok';
+        });
+        if (picked === 'no rows') {
+          // An empty library cannot show a panel: nothing to retry on this machine.
+          report.notes.push('panel retry: skipped, the library had no rows on this runner');
+        } else if (picked !== 'ok') {
+          report.failures.push({ step: 'panel-retry', error: 'the retry could not be tested: ' + picked });
+        } else {
+          await p3.waitForTimeout(2600);
+          const midway = await p3.evaluate(() => Array.from(document.querySelectorAll('.detail .stat b')).map((x) => (x.textContent || '').trim()));
+          let after = null;
+          for (let i = 0; i < 40 && !after; i++) {
+            await p3.waitForTimeout(500);
+            const now = await p3.evaluate(() => Array.from(document.querySelectorAll('.detail .stat b')).map((x) => (x.textContent || '').replace(/\s+/g, '')));
+            if (now.length >= 3 && now.every((v) => v && /\d/.test(v) && v.indexOf('…') === -1 && v.indexOf('—') === -1)) after = now;
+          }
+          say('panel retry: while failing ' + JSON.stringify(midway) + ', after ' + JSON.stringify(after));
+          const spoke = midway.length >= 3 && midway.every((v) => v && v.indexOf('—') === -1 && v.indexOf('…') === -1);
+          if (!spoke) report.failures.push({ step: 'panel-retry', error: 'while the build was failing the panel showed a dash instead of a word: ' + JSON.stringify(midway) });
+          if (!after) report.failures.push({ step: 'panel-retry', error: 'the panel never got its numbers back after a failed build, so one failure leaves it counting forever: ' + JSON.stringify(midway) });
+        }
+      } finally {
+        await retryApp.close().catch(() => {});
+      }
+    } catch (e) { report.failures.push({ step: 'panel-retry', error: String((e && e.message) || e) }); }
+
     // The acceptance fixtures run on this machine, in the app's own main process, and write the
     // numbers they measured. They are part of the run, not a separate thing somebody remembers.
     try {
