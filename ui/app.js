@@ -56,6 +56,37 @@ function t(s, vars) {
   return out;
 }
 
+/* Arabic does not count a noun with one form. Zero takes the singular, one takes the singular
+ * after واحد, two takes the dual with no digit at all, three to ten take the plural, and eleven
+ * and up go back to the singular in the accusative. English only needs a plural, but it needs
+ * it from the same place, so every count in the window goes through this one function. */
+const COUNT_FORMS = {
+  items: { one: 'عنصر', two: 'عنصران', few: 'عناصر', many: 'عنصرًا', en: 'item' },
+  folders: { one: 'مجلد', two: 'مجلدان', few: 'مجلدات', many: 'مجلدًا', en: 'folder' },
+  files: { one: 'ملف', two: 'ملفان', few: 'ملفات', many: 'ملفًا', en: 'file' },
+  keys: { one: 'مفتاح', two: 'مفتاحان', few: 'مفاتيح', many: 'مفتاحًا', en: 'key' },
+  programs: { one: 'برنامج', two: 'برنامجان', few: 'برامج', many: 'برنامجًا', en: 'program' },
+  entries: { one: 'مدخل', two: 'مدخلان', few: 'مدخلات', many: 'مدخلًا', en: 'entry' },
+  services: { one: 'خدمة', two: 'خدمتان', few: 'خدمات', many: 'خدمةً', en: 'service' },
+  tasks: { one: 'مهمة', two: 'مهمتان', few: 'مهام', many: 'مهمةً', en: 'task' },
+  shortcuts: { one: 'اختصار', two: 'اختصاران', few: 'اختصارات', many: 'اختصارًا', en: 'shortcut' },
+  reports: { one: 'تقرير', two: 'تقريران', few: 'تقارير', many: 'تقريرًا', en: 'report' }
+};
+
+function count(n, noun) {
+  const num = Number(n) || 0;
+  const f = COUNT_FORMS[noun];
+  const arabic = S.settings && S.settings.language === 'ar';
+  if (!f) return num.toLocaleString() + ' ' + t(noun);
+  if (!arabic) return num.toLocaleString() + ' ' + (num === 1 ? f.en : t(noun));
+  const rest = num % 100;
+  if (num === 0) return '0 ' + f.one;
+  if (num === 1) return f.one + ' واحد';
+  if (num === 2) return f.two;
+  if (rest >= 3 && rest <= 10) return num.toLocaleString() + ' ' + f.few;
+  return num.toLocaleString() + ' ' + f.many;
+}
+
 /* A count line, in the shape its language counts in. The phrase comes whole from the
  * language table, so Arabic never gets an English plural rule glued onto it. */
 function programCount(n) {
@@ -1157,7 +1188,7 @@ function renderSweep(main) {
     only.onclick = () => { st.filter = ''; renderMain(); };
     headRow.appendChild(only);
   }
-  const listCount = el('span', '', visible.length ? visible.length.toLocaleString() + ' ' + t('items') : '');
+  const listCount = el('span', '', visible.length ? count(visible.length, 'items') : '');
   // What the list says it holds, as a number, for the same reason.
   listCount.dataset.count = String(visible.length);
   headRow.appendChild(listCount);
@@ -1239,7 +1270,7 @@ function sweepReason(it, short) {
   if (!r) return it.reason || '';
   switch (r.k) {
     case 'cache':
-      return t(r.label) + ' · ' + Number(r.files || 0).toLocaleString() + ' ' + t('files') + ' · ' + t(r.why)
+      return t(r.label) + ' · ' + count(r.files, 'files') + ' · ' + t(r.why)
         + (r.unread ? ' · ' + t('{n} of them could not be read', { n: Number(r.unread).toLocaleString() }) : '');
     case 'installer':
       return t('installer · last changed ') + ago(r.ms)
@@ -1391,7 +1422,7 @@ function renderSweepSide(d) {
   card.appendChild(el('div', 'k', t('Found')));
   const found = el('div', 'v', fmtBytes(st.progress.bytes || sumBytes(st.items)));
   card.appendChild(found);
-  card.appendChild(el('div', 'u', (st.items.length || 0).toLocaleString() + ' ' + t('items') + ' · ' + (sel.length ? sel.length.toLocaleString() + ' ' + t('ticked') : t('nothing ticked'))));
+  card.appendChild(el('div', 'u', count(st.items.length || 0, 'items') + ' · ' + (sel.length ? sel.length.toLocaleString() + ' ' + t('ticked') : t('nothing ticked'))));
   d.appendChild(card);
 
   const list = el('div');
@@ -1569,7 +1600,7 @@ async function cleanSweep() {
   }
   S.cleaning = true;
   const endClean = () => { S.cleaning = false; const m = $('#modal'); if (m) m.dataset.run = 'done'; };
-  openModal(t('Cleaning…'), items.length + ' ' + t('items') + ' · ' + fmtBytes(sumBytes(items)));
+  openModal(t('Cleaning…'), count(items.length, 'items') + ' · ' + fmtBytes(sumBytes(items)));
   // The dialog says which state it is in on the element itself, so a check never has to read a
   // translated title to know whether the work is still going.
   $('#modal').dataset.run = 'cleaning';
@@ -1750,15 +1781,22 @@ async function cleanSweep() {
     const removed = (counts.deleted || 0) + (counts.quarantined || 0) + (counts.pending || 0);
     const stopped = !!(r && r.aborted);
     endClean();
+    // A stopped run reads as a sentence a person would say: what was removed, what was left,
+    // and that he stopped it. A list of counts with a verb jammed into it is not that.
+    const leftItems = Math.max(0, items.length - removed);
     openModal(stopped ? t('Stopped') : (removed ? t('Cleaned') : t('Nothing was removed')),
-      removed + ' ' + t('items') + ' · ' + (counts.failed ? counts.failed + ' ' + t('Left behind') : t('Nothing deleted'))
-        + (stopped ? ' · ' + t('you stopped it') : ''));
+      stopped
+        ? t('Removed {removed}, {left} left. You stopped it.', { removed: count(removed, 'items'), left: count(leftItems, 'items') })
+        : count(removed, 'items') + ' · ' + (counts.failed ? count(counts.failed, 'items') + ' ' + t('Left behind') : t('Nothing deleted')));
     const b = $('#mBody');
     b.appendChild(el('div', 'plog', (r && r.bytesFreed ? fmtBytes(r.bytesFreed) + ' ' + t('Reclaimed') : t('Nothing could be measured'))));
     // The same rows, with what happened to each one: the record of the work, not a claim.
     const sum = el('div', 'plog clean-log');
     for (const it of items) {
-      const state = st.clean[cleanKey(it)] || 'queued';
+      let state = st.clean[cleanKey(it)] || 'queued';
+      // Rows the stopped run never reached are not waiting for their turn: they were never
+      // reached, and saying "queued" promises something that will not happen.
+      if (stopped && state === 'queued') state = 'not reached';
       const row = el('div', 'l');
       const tag = el('span', 'st ' + state, t(state));
       row.appendChild(tag);
@@ -1784,6 +1822,12 @@ async function cleanSweep() {
 /* The rig photographs a real removal through the app's own dialog: it hands over real paths and
  * the clean runs exactly as it does for a person. Only present when the app was started by the
  * rig (api.rig), so a normal copy has no such door. */
+/* The count helper, reachable by the rig so the forms it produces can be read back and checked
+ * on the machine. Demo pages and rig runs only. */
+if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
+  window.__rigCount = (n, noun) => count(n, noun);
+}
+
 if (api && api.rig) {
   window.__rigClean = (items) => {
     S.sweep.items = (items || []).map((i, n) => Object.assign({ id: 'rig-' + n, risk: 'ok', selected: true, bytes: 0, files: 0 }, i));
@@ -2123,7 +2167,7 @@ function renderReview(plans) {
   const batch = plans.length > 1;
   const title = $('#mTitle');
   title.textContent = '';
-  if (batch) title.appendChild(el('span', '', t('Remove ') + plans.length + ' ' + t('programs')));
+  if (batch) title.appendChild(el('span', '', t('Remove ') + count(plans.length, 'programs')));
   else {
     title.appendChild(el('span', '', t('Remove ')));
     // The program's own name, isolated: a Latin name in a right-to-left title reads backwards

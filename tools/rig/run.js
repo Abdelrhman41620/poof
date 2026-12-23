@@ -887,6 +887,11 @@ async function main() {
           if (!end) report.failures.push({ step: '20-stopped-clean', error: 'the stopped removal never reported an end' });
           else if (!/stopped|أُوقف/i.test(end.title)) report.failures.push({ step: '20-stopped-clean', error: 'the screen does not say it was stopped: ' + JSON.stringify(end.title) });
           if (!survivors.length) report.failures.push({ step: '20-stopped-clean', error: 'every folder was removed even though the run was stopped, so the stop did nothing' });
+          // A row the stopped run never reached is not waiting for its turn.
+          const queued = await page.evaluate(() => Array.from(document.querySelectorAll('#mBody .st'))
+            .map((x) => (x.textContent || '').trim())
+            .filter((txt) => /queued|في الانتظار/i.test(txt)));
+          if (queued.length) report.failures.push({ step: '20-stopped-clean', error: queued.length + ' rows the stopped run never reached still say they are waiting: ' + JSON.stringify(queued.slice(0, 4)) });
           // The report has to say the same thing: aborted, and only the steps that were reached.
           let newest = null;
           try {
@@ -996,6 +1001,31 @@ async function main() {
               if (latin.length) report.failures.push({ step: '95-demo-arabic-running', error: 'the cleaning dialog shows English in Arabic: ' + JSON.stringify(latin) });
               const arabic = await p2.evaluate(() => /[\u0600-\u06FF]/.test((document.querySelector('#mTitle') || {}).textContent || ''));
               if (!arabic) report.failures.push({ step: '95-demo-arabic-running', error: 'the cleaning dialog title is not Arabic' });
+              // The counts: Arabic counts a noun by the number, so the forms are read back for
+              // zero, one, two, three, six and eleven of two nouns and compared one by one.
+              const forms = await p2.evaluate(() => {
+                if (typeof window.__rigCount !== 'function') return null;
+                const out = {};
+                for (const noun of ['items', 'files']) out[noun] = [0, 1, 2, 3, 6, 11].map((n) => window.__rigCount(n, noun));
+                return out;
+              });
+              say('arabic counts: ' + JSON.stringify(forms));
+              const expected = {
+                items: ['0 عنصر', 'عنصر واحد', 'عنصران', '3 عناصر', '6 عناصر', '11 عنصرًا'],
+                files: ['0 ملف', 'ملف واحد', 'ملفان', '3 ملفات', '6 ملفات', '11 ملفًا']
+              };
+              if (!forms) report.failures.push({ step: '95-demo-arabic-running', error: 'the window has no count helper to read the forms from' });
+              else {
+                for (const noun of Object.keys(expected)) {
+                  for (let i = 0; i < expected[noun].length; i++) {
+                    if (forms[noun][i] !== expected[noun][i]) report.failures.push({ step: '95-demo-arabic-running', error: 'the count of ' + [0, 1, 2, 3, 6, 11][i] + ' ' + noun + ' reads ' + JSON.stringify(forms[noun][i]) + ' instead of ' + JSON.stringify(expected[noun][i]) });
+                  }
+                }
+                // And the check itself has to be able to fail: one form for every number, the
+                // shape the app had, must be caught.
+                const naive = [0, 1, 2, 3, 6, 11].map((n) => n + ' ' + 'عنصر');
+                if (naive.every((v, i) => v === forms.items[i])) report.failures.push({ step: '95-demo-arabic-running', error: 'every count reads the same way, so the form check would pass a formatter that ignores the number' });
+              }
               // The counter: done first, total second, drawn in that order in a right-to-left row.
               const cnt = await p2.evaluate(READ_COUNTER);
               say('arabic cleaning counter: ' + JSON.stringify(cnt));

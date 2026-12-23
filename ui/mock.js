@@ -252,6 +252,17 @@ window.addEventListener('load', () => {
         const btns = Array.from(document.querySelectorAll('.set-card .btn.primary'));
         if (btns[0]) btns[0].click();
       }, 300);
+    } else if (demo === 'ar-stopped') {
+      if (typeof window.setLanguage === 'function') window.setLanguage('ar');
+      setTimeout(() => {
+        const row = document.querySelector('.row');
+        if (row) row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        setTimeout(() => { const go = document.querySelector('#mGo'); if (go) go.click(); }, 900);
+        setTimeout(() => {
+          const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /Stop|إيقاف/.test(x.textContent || ''));
+          if (b) b.click();
+        }, 3200);
+      }, 700);
     } else if (demo === 'stopped') {
       // The same run, stopped part way: what he sees when he presses Stop.
       setTimeout(() => {
