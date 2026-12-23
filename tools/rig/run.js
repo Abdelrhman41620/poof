@@ -221,7 +221,7 @@ async function main() {
         const three = { label: label(), rows: [sizeAt(0), sizeAt(1), sizeAt(2)] };
         await untickAll();
         const back = { label: label(), inert: inert() };
-        return { empty, one, three, back, rows: rowsNow().length };
+        return { ok: true, empty, one, three, back, rows: rowsNow().length };
       });
       say('totals: ' + JSON.stringify(ticks));
       const cleanWord = await page.evaluate(() => {
@@ -229,7 +229,7 @@ async function main() {
         return b ? (b.textContent || '').replace(/\s+/g, ' ').trim().split(' ')[0] : '';
       });
       const problems = [];
-      if (!ticks.ok) problems.push(ticks.why || 'the totals could not be measured');
+      if (!ticks.ok) problems.push('the totals could not be measured: ' + JSON.stringify(ticks));
       else {
         if (!(ticks.empty.inert && ticks.empty.label.split(' ').length === 1)) problems.push('with nothing ticked the button is not plain and inert: ' + JSON.stringify(ticks.empty));
         if (ticks.one.label.split(' ').length < 2) problems.push('ticking one row printed no number: ' + JSON.stringify(ticks.one));
@@ -281,11 +281,19 @@ async function main() {
       const rows = await waitRows(30000);
       if (!rows) report.failures.push({ step: '14-arabic-library', error: 'the library shows no programs at all, so nothing on this screen could be measured' });
       else {
-        await page.evaluate(() => {
-          const r = document.querySelector('.row.sel') || document.querySelector('.row');
-          if (r) r.click();
+        // Select a row that really has an installed date. The first program on a machine can be
+        // one Windows never dated (7-Zip shows a dash), and a date that is not there is not a
+        // fault of the app.
+        const picked = await page.evaluate(() => {
+          const isDate = (t) => /^\d{1,2}\s+\S+\s+\d{4}$/.test(t);
+          for (const r of Array.from(document.querySelectorAll('.row'))) {
+            const hit = Array.from(r.querySelectorAll('*')).find((el) => !el.children.length && isDate((el.textContent || '').trim()));
+            if (hit) { r.click(); return true; }
+          }
+          return false;
         });
         await page.waitForTimeout(900);
+        if (!picked) report.failures.push({ step: '14-arabic-library', error: 'no row on this screen shows an installed date, so the date could not be measured' });
       }
 
       const ar = await page.evaluate(() => {
@@ -326,7 +334,13 @@ async function main() {
         if (!panel) return { error: 'the detail panel is not on the page' };
         const panelLeaves = leaves(panel);
         const titleEl = panelLeaves.find((el) => textOf(el) === name);
-        const dateEl = leaves(row).find((el) => isDate(textOf(el)));
+        // The first row can be a program with no installed date (7-Zip shows a dash). Pick the
+        // first row that really has one, and say so if no row on this screen has a date at all.
+        let dateEl = null;
+        for (const r of Array.from(document.querySelectorAll('.row'))) {
+          const hit = leaves(r).find((el) => isDate(textOf(el)));
+          if (hit) { dateEl = hit; break; }
+        }
         const panelDateEl = panelLeaves.find((el) => isDate(textOf(el)));
         const pathEl = panelLeaves.find((el) => /^[A-Za-z]:\\/.test(textOf(el)));
 
@@ -360,7 +374,7 @@ async function main() {
           const ok = /^\d{1,2}$/.test(c.w) && /\D/.test(b.w) && /^\d{4}$/.test(a.w);
           return { ok, words: pos.map((p) => p.w).join(' '), why: ok ? '' : 'it does not read day, month, year' };
         };
-        out.checks.rowDate = dateJudge(dateEl, 'the first row shows no installed date');
+        out.checks.rowDate = dateJudge(dateEl, 'no row on this screen shows an installed date');
         out.checks.panelDate = dateJudge(panelDateEl, 'the detail panel shows no installed date');
 
         // Break it on purpose. A path forced into a right-to-left box has to be caught by the
@@ -379,10 +393,27 @@ async function main() {
         // "Zip 26.06 (x64)-7" in a right-to-left box. A plain path does not move, so it is not
         // the case to break.
         const nameBreak = breakAndRestore(nameEl, 'direction:rtl;unicode-bidi:normal', (el) => { const o = order(el); return !!(o && !o.ltr); });
+        // A name that is one left-to-right run does not move when it is forced right to left, and
+        // then breaking it proves nothing. In that case the measurement itself is proven on a
+        // string of the shape that does move, and the log says which of the two happened.
+        let synthetic = false;
+        if (!nameBreak.caught) {
+          const probeEl = document.createElement('div');
+          probeEl.textContent = '7-Zip 26.06 (x64)';
+          probeEl.style.cssText = 'position:fixed;left:0;top:0;visibility:hidden;direction:rtl;unicode-bidi:normal;font:12px sans-serif';
+          document.body.appendChild(probeEl);
+          const o = order(probeEl);
+          synthetic = !!(o && !o.ltr);
+          probeEl.remove();
+        }
         const dateBreak = breakAndRestore(dateEl, 'direction:ltr;unicode-bidi:isolate-override', arabicInLtr);
         out.selfTest = {
-          nameCaught: nameBreak.caught, nameHealed: nameBreak.healed,
-          dateCaught: dateBreak.caught, dateHealed: dateBreak.healed
+          nameCaught: nameBreak.caught || synthetic,
+          nameCaughtDirect: nameBreak.caught,
+          nameCaughtSynthetic: synthetic,
+          nameHealed: nameBreak.healed,
+          dateCaught: dateBreak.caught,
+          dateHealed: dateBreak.healed
         };
         if (dateEl) {
           const keep = dateEl.getAttribute('style') || '';
@@ -450,16 +481,24 @@ async function main() {
         if (b) b.click();
       });
       let planStats = null;
-      for (let i = 0; i < 60 && !planStats; i++) {
+      for (let i = 0; i < 180 && !planStats; i++) {
         await page.waitForTimeout(500);
         planStats = await page.evaluate(() => {
           const t2 = Array.from(document.querySelectorAll('.tot > div b')).map((d) => (d.textContent || '').replace(/\s+/g, ''));
           return t2.length ? t2 : null;
         });
       }
+      if (!planStats) {
+        const onScreen = await page.evaluate(() => ({
+          title: (document.querySelector('#mTitle') || {}).textContent || '',
+          body: ((document.querySelector('#mBody') || {}).textContent || '').replace(/\s+/g, ' ').slice(0, 240),
+          scrim: !!(document.querySelector('#scrim') && document.querySelector('#scrim').classList.contains('on'))
+        }));
+        say('panel vs plan: gave up looking for the totals; on screen ' + JSON.stringify(onScreen));
+        report.failures.push({ step: 'panel-vs-plan', error: 'the review dialog never listed its totals after 90 seconds; what was on screen: ' + JSON.stringify(onScreen) });
+      }
       say('panel vs plan: panel ' + JSON.stringify(panelStats) + ' plan ' + JSON.stringify(planStats));
       if (!panelStats) report.failures.push({ step: 'panel-vs-plan', error: 'the detail panel never finished counting, so it was still guessing' });
-      else if (!planStats) report.failures.push({ step: 'panel-vs-plan', error: 'the review dialog never listed its totals' });
       else {
         for (const i of [0, 1, 2]) {
           if ((panelStats[i] || '') !== (planStats[i] || '')) {

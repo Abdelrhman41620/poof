@@ -101,6 +101,10 @@ function buildPlan(app, scan, opts = {}) {
     seen.add(n);
     const guard = safety.assessPath(clean, { selfDir: opts.selfDir, quarantineDir: opts.quarantineDir });
     if (guard.level === 'invalid') { warnings.push({ target: clean, reason: guard.reason }); return; }
+    // A folder Windows shares with everything else never reaches a step, not even as a risky
+    // item the user could tick: a plan that names a system folder is the one thing this app
+    // must never do. It is reported as a warning instead, so the person knows why it stayed.
+    if (guard.system) { warnings.push({ target: clean, reason: guard.reason }); return; }
     if (!exists(clean)) return;
     const m = measure(clean);
     const risk = weak && guard.level === 'ok' ? 'caution' : guard.level;

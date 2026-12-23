@@ -127,9 +127,30 @@ async function checkExclusions() {
   const inPlan = plan.steps.some((s) => (s.items || []).some((i) => i.path && path.resolve(i.path).toLowerCase().indexOf(path.resolve(root).toLowerCase()) === 0));
   await execute.executePlan(plan, { selfDir: ROOT, quarantineDir: '', isAdmin: false }, () => {});
   const survived = fs.existsSync(path.join(root, 'keep.bin'));
-  results.numbers.exclusions = { target: root, inPlan, survived };
+  // The negative, and it matters as much as the exclusion: a normal program folder under
+  // Program Files must still be planned, or the rule would swallow everything and nothing
+  // would ever be removable.
+  const normalRoot = path.join(programFiles, 'poof-rig-normal-' + Date.now());
+  let normalInPlan = null;
+  let normalWhy = '';
+  try {
+    fs.mkdirSync(normalRoot, { recursive: true });
+    fs.writeFileSync(path.join(normalRoot, 'app.bin'), Buffer.alloc(2048, 0x44));
+    const normalPlan = planLib.buildPlan(
+      { id: 'rig-normal', name: 'POOF normal fixture', version: '0.0.0', publisher: 'rig', installLocation: normalRoot, keyPath: '', icon: '', scope: 'machine' },
+      { paths: [{ path: normalRoot, reason: 'install folder' }], keys: [], services: [], tasks: [], startup: [], shortcuts: [] },
+      { selfDir: ROOT, quarantineDir: '' }
+    );
+    normalInPlan = normalPlan.steps.some((st) => (st.items || []).some((i) => i.path && path.resolve(i.path).toLowerCase().indexOf(path.resolve(normalRoot).toLowerCase()) === 0));
+    normalWhy = (normalPlan.warnings || []).map((w) => w.reason).join(' | ');
+    fs.rmSync(normalRoot, { recursive: true, force: true });
+  } catch (e) { normalWhy = String((e && e.message) || e); }
+
+  results.numbers.exclusions = { target: root, inPlan, survived, normalTarget: normalRoot, normalInPlan, normalWhy };
   check('exclusion-not-planned', 'a fixture inside a protected path is not in the plan', !inPlan, { target: root });
   check('exclusion-survives', 'it survives a clean', survived, { target: root });
+  check('exclusion-negative', 'a normal folder in Program Files is still planned', normalInPlan === true, { target: normalRoot, why: normalWhy });
+  try { fs.rmSync(root, { recursive: true, force: true }); } catch (_) {}
 }
 
 /* 4. Every fixed drive, not just C:. */

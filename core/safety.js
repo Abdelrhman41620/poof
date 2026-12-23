@@ -44,6 +44,18 @@ const CRITICAL_ROOTS = [
   { p: path.join(DRIVE + '\\', 'Config.Msi'), label: 'Config.Msi' }
 ].map((x) => ({ p: norm(x.p), label: x.label }));
 
+/* Folders Windows shares with everything else. Nothing inside them belongs to one program, so
+ * they are never offered for removal - not as a risky item, not at all. The list is deliberately
+ * narrow: a normal program folder under Program Files is still planned and still removable. */
+const SHARED_FOLDERS = [
+  { p: path.join(PF, 'Common Files'), label: 'the shared Program Files folder' },
+  { p: path.join(PF86, 'Common Files'), label: 'the shared Program Files (x86) folder' },
+  { p: path.join(PF, 'WindowsApps'), label: 'the Windows apps folder' },
+  { p: path.join(PF86, 'WindowsApps'), label: 'the Windows apps folder' },
+  { p: path.join(PD, 'Package Cache'), label: 'the installer package cache' },
+  { p: path.join(PD, 'Microsoft'), label: 'the Microsoft folder in ProgramData' }
+].map((x) => ({ p: norm(x.p), label: x.label }));
+
 const BOOT_FILES = new Set([
   'pagefile.sys', 'hiberfil.sys', 'swapfile.sys', 'bootmgr', 'bootnxt',
   'ntldr', 'ntdetect.com', 'boot.ini'
@@ -83,6 +95,15 @@ function assessPath(target, opts = {}) {
   }
   if (isInside(n, norm(SYS))) {
     return { ...out, level: 'danger', reason: 'This is inside the Windows folder. Windows may stop starting.', code: 'windows' };
+  }
+  for (const f of SHARED_FOLDERS) {
+    if (n === f.p || isInside(n, f.p)) {
+      return {
+        ...out, level: 'danger', system: true,
+        reason: 'This is inside ' + f.label + '. It is shared with Windows and other programs, so POOF leaves it alone.',
+        code: 'systemfolder', args: { label: f.label }
+      };
+    }
   }
   if (opts.selfDir && isInside(n, norm(opts.selfDir))) {
     return { ...out, level: 'danger', reason: 'This is where POOF itself is installed.', code: 'poof' };
