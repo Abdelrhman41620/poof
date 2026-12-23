@@ -521,10 +521,14 @@ button.tile.scanning .bar i { background: linear-gradient(90deg, rgba(255,196,17
 .clean-log .st.failed { background: rgba(239,138,132,0.14); color: var(--bad); }
 .clean-log .nm { font-size: 11.6px; color: #cfc9e0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; }
 
-html[dir="rtl"] .sw-row .t,
-html[dir="rtl"] .trow .txt,
-html[dir="rtl"] .pathbox,
-html[dir="rtl"] .detail .path { direction: ltr; text-align: right; }
+/* Text that may be a path or may be a sentence: plaintext bidi lets each line decide. A
+ * path starts with a Latin letter and stays LTR; an Arabic sentence reads RTL with its
+ * punctuation on the right side. */
+.sw-row .t,
+.trow .txt,
+.verify .item .txt,
+.pathbox,
+.detail .path { unicode-bidi: plaintext; }
 html[dir="rtl"] .rail { border-right: 0; border-left: 1px solid var(--line); }
 html[dir="rtl"] .titlebar .brand { direction: ltr; }
 
@@ -540,3 +544,63 @@ input, textarea {
   user-select: text;
 }
 img, svg { -webkit-user-drag: none; }
+
+/* ---------- 4.3.0 patch: nothing may sit under the window controls ---------- */
+
+/* The title bar holds short labels only, and never spills. The pill shrinks with an ellipsis
+   instead of pushing into the minimise/maximise/close buttons. */
+.titlebar { overflow: hidden; }
+.titlebar .brand { flex: 0 0 auto; }
+.searchbox { flex: 1 1 auto; min-width: 120px; max-width: 340px; }
+.admin { flex: 0 1 auto; min-width: 0; max-width: 240px; }
+.admin span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The full sentence lives here: inside the window, full width of the content column,
+   below the title bar, and it wraps instead of clipping in either language. */
+.banner {
+  display: flex; align-items: center; gap: 12px;
+  margin: 0 18px 10px; padding: 11px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(242, 194, 123, 0.3);
+  background: rgba(242, 194, 123, 0.1);
+  color: var(--warn);
+  font-size: 12px; line-height: 1.5;
+}
+.banner[hidden] { display: none; }
+.banner svg { width: 16px; height: 16px; flex: 0 0 auto; stroke: currentColor; }
+.banner .txt { flex: 1 1 auto; min-width: 0; }
+.banner .txt b { display: block; font-size: 12.4px; }
+.banner .txt span { display: block; color: #e6cfa8; margin-top: 2px; }
+.banner .btn { flex: 0 0 auto; }
+
+/* Narrow windows: the three columns stop fighting for room. The detail panel goes first,
+   then the rail collapses to icons, so the page he is reading keeps its width. */
+@media (max-width: 1180px) {
+  .shell { grid-template-columns: 208px 1fr 330px; }
+}
+@media (max-width: 1060px) {
+  .shell { grid-template-columns: 196px 1fr; }
+  .detail { display: none; }
+}
+@media (max-width: 900px) {
+  .shell { grid-template-columns: 64px 1fr; gap: 10px; padding: 0 10px 12px; }
+  .rail h6, .rail .nav span, .rail .version { display: none; }
+  .rail .nav { justify-content: center; padding: 10px 0; }
+  .rail .nav em { display: none; }
+  .searchbox { max-width: 200px; }
+  .titlebar { padding-right: 138px; }
+  .tiles { grid-template-columns: 1fr; }
+  .banner { margin: 0 10px 10px; }
+  .banner .btn { width: 100%; }
+}
+
+/* A row you can right-click: the path goes to the clipboard, no button on the screen. */
+.sw-row, .trow, .verify .item { cursor: default; }
+
+/* ---------- the search box lives in the list column, above the list it searches ---------- */
+.maincol { display: flex; flex-direction: column; gap: 10px; min-width: 0; height: 100%; }
+.maincol > .panel { flex: 1; min-height: 0; }
+.searchrow { display: none; }
+.searchrow.on { display: block; }
+.searchrow .searchbox { width: 100%; max-width: none; margin: 0; }
+.titlebar { justify-content: space-between; }

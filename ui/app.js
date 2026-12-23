@@ -59,8 +59,10 @@ function applyDirection() {
   if (box) box.placeholder = t('Search installed programs');
   const pill = document.getElementById('adminPill');
   if (pill && pill.querySelector('span')) {
-    pill.querySelector('span').textContent = S.admin ? t('Administrator') : t('Running without admin — click to restart');
+    pill.querySelector('span').textContent = S.admin ? t('Administrator') : t('No admin');
+    pill.title = S.admin ? t('Administrator') : t('Running without admin — click to restart');
   }
+  if (typeof renderBanner === 'function') renderBanner();
 }
 
 function fmtBytes(n) {
@@ -178,7 +180,15 @@ function head(title, sub, actions) {
   return h;
 }
 
+/* The search box belongs to the list, so it is shown with the list and hidden elsewhere. */
+function syncSearchRow() {
+  const row = document.getElementById('searchrow');
+  if (!row) return;
+  row.classList.toggle('on', S.view.startsWith('library:'));
+}
+
 function renderMain() {
+  syncSearchRow();
   const main = $('#main');
   main.innerHTML = '';
   if (S.view.startsWith('library:')) return renderLibrary(main);
@@ -210,7 +220,7 @@ function renderLibrary(main) {
   }
   const rescan = el('button', 'btn');
   rescan.appendChild(icon('i-refresh'));
-  rescan.appendChild(el('span', '', 'Rescan'));
+  rescan.appendChild(el('span', '', t('Rescan')));
   rescan.onclick = () => loadApps(true);
   actions.push(rescan);
 
@@ -403,7 +413,7 @@ function renderPending(main) {
 
   const refresh = el('button', 'btn');
   refresh.appendChild(icon('i-refresh'));
-  refresh.appendChild(el('span', '', 'Refresh'));
+  refresh.appendChild(el('span', '', t('Refresh')));
   refresh.onclick = () => loadTool('tool:pending');
   actions.push(refresh);
 
@@ -438,7 +448,8 @@ function renderPending(main) {
       ? t('POOF runs this once, at the next sign-in')
       : it.own ? t('queued by POOF') : t('queued by another program, not by POOF')));
     r.appendChild(txt);
-    r.appendChild(el('div', 'state ' + (it.own ? 'warn' : 'off'), it.operation || t('queued')));
+    r.appendChild(el('div', 'state ' + (it.own ? 'warn' : 'off'), t(it.operation || 'queued')));
+    withCopyPath(r, it.path || '');
     rows.appendChild(r);
   });
   main.appendChild(rows);
@@ -477,7 +488,7 @@ function confirmClearPending(items, scope) {
   const list = el('div', 'verify');
   items.forEach((it) => {
     const row = el('div', 'item');
-    row.appendChild(el('span', 'state ' + (it.own ? 'warn' : 'off'), it.operation || t('queued')));
+    row.appendChild(el('span', 'state ' + (it.own ? 'warn' : 'off'), t(it.operation || 'queued')));
     row.appendChild(el('div', 'txt', it.path));
     list.appendChild(row);
   });
@@ -546,16 +557,17 @@ function renderTool(main, kind) {
     return;
   }
   const data = cfg.data;
-  if (!data) { rows.appendChild(el('div', 'empty', 'Loading…')); main.appendChild(rows); return; }
-  if (!data.length) { rows.appendChild(el('div', 'empty', 'Nothing here.')); main.appendChild(rows); return; }
+  if (!data) { rows.appendChild(el('div', 'empty', t('Loading…'))); main.appendChild(rows); return; }
+  if (!data.length) { rows.appendChild(el('div', 'empty', t('Nothing here.'))); main.appendChild(rows); return; }
 
   data.slice(0, 200).forEach((item) => {
     const r = el('div', 'trow');
+    withCopyPath(r, item.path || item.command || '');
     const txt = el('div', 'txt');
     txt.appendChild(el('b', '', item.name || item.display || ''));
     txt.appendChild(el('small', '', kind === 'startup' ? (item.command || '') : kind === 'services' ? (item.path || '') : (item.actions || '')));
     r.appendChild(txt);
-    const state = el('div', 'state ' + (item.state === 'Running' ? 'on' : kind === 'startup' ? 'on' : 'off'), item.state || (kind === 'startup' ? 'on' : ''));
+    const state = el('div', 'state ' + (item.state === t('Running') ? 'on' : kind === 'startup' ? 'on' : 'off'), item.state || (kind === 'startup' ? 'on' : ''));
     r.appendChild(state);
     if (kind === 'startup') {
       const sw = el('button', 'switch on');
@@ -606,6 +618,20 @@ function renderReports(main) {
 
 /* ---------------- settings ---------------- */
 /* ---------------- update ---------------- */
+/* A failed app update comes back as a note on the next launch: POOF is the old build, and
+ * it says so instead of pretending the update happened. */
+function showUpdateFailure(payload) {
+  openModal(t('The update did not install'), t('POOF is still the version it was. Nothing was changed.'));
+  const b = $('#mBody');
+  b.appendChild(el('div', 'plog r', (payload && payload.error) || ''));
+  const f = $('#mFoot');
+  f.innerHTML = '';
+  const ok = el('button', 'btn primary', t('I understand'));
+  ok.onclick = closeModal;
+  f.appendChild(el('div', 'safe', ''));
+  f.appendChild(ok);
+}
+
 async function initUpdate() {
   if (!api || !api.update) return;
   if (api.info) { try { const i = await api.info(); S.version = i.version || ''; } catch (_) {} }
@@ -625,8 +651,9 @@ async function initUpdate() {
         paintDownload();
       }
       if (e.type === 'downloaded') {
-        if (e.result && !e.result.ok) { toast(e.result.error || 'the download failed'); closeDownload(); }
+        if (e.result && !e.result.ok) { toast(e.result.error || t('The download failed: ')); closeDownload(); }
       }
+      if (e.type === 'failed') showUpdateFailure(e);
     });
   }
   try {
@@ -685,7 +712,7 @@ function downloadWindow() {
   bd.appendChild(meta);
   w.appendChild(bd);
   const ft = el('div', 'ft');
-  const cancel = el('button', 'btn', 'Cancel');
+  const cancel = el('button', 'btn', t('Cancel'));
   cancel.onclick = async () => { if (api && api.update) await api.update.cancel(); closeDownload(); };
   const go = el('button', 'btn primary', t('Install and restart'));
   go.disabled = true;
@@ -751,7 +778,20 @@ const SWEEP_KINDS = [
 const SWEEP_PHASE_PCT = { caches: 14, installers: 28, empty: 46, orphans: 62, registry: 78, unused: 92, finished: 100 };
 const RING_C = 364.42;
 
+/* What is ticked AND visible. With a filter on, the button must not claim bytes that are
+ * not in the list in front of him. */
 function sweepSelected() {
+  const visible = S.sweep.filter ? new Set(S.sweep.items.filter((i) => i.kind === S.sweep.filter).map((i) => i.id)) : null;
+  const all = S.sweep.items.filter((i) => S.sweep.sel.has(i.id));
+  return visible ? all.filter((i) => visible.has(i.id)) : all;
+}
+
+function sweepHiddenTicked() {
+  if (!S.sweep.filter) return 0;
+  return S.sweep.items.filter((i) => S.sweep.sel.has(i.id) && i.kind !== S.sweep.filter).length;
+}
+
+function sweepSelectedAll() {
   const st = S.sweep;
   return (st.items || []).filter((i) => st.sel.has(i.id));
 }
@@ -762,7 +802,7 @@ function ringBox() {
   w.innerHTML = '<svg width="140" height="140" viewBox="0 0 140 140"><defs><linearGradient id="sweepGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffc4ad"/><stop offset="1" stop-color="#f0967f"/></linearGradient></defs><circle class="track" cx="70" cy="70" r="58" fill="none" stroke-width="9"/><circle class="bar" cx="70" cy="70" r="58" fill="none" stroke-width="9" stroke-dasharray="' + RING_C + '" stroke-dashoffset="' + RING_C + '"/></svg>';
   const mid = el('div', 'mid');
   const big = el('b', '', '0%');
-  const small = el('span', '', 'scanned');
+  const small = el('span', '', t('scanned'));
   mid.appendChild(big);
   mid.appendChild(small);
   w.appendChild(mid);
@@ -968,29 +1008,61 @@ function sweepReason(it) {
 /* The guard's own words, in the language he picked. safety.js sends a code and the
  * values, never a finished sentence. */
 const RISK_TEXT = {
-  nothing: 'nothing to remove',
-  wildcard: 'wildcards are not a path',
-  device: 'device paths are not accepted',
-  notabsolute: 'not an absolute path',
-  drive: 'This is an entire drive. Everything on it goes.',
-  network: 'This is a whole network share.',
-  bootfile: 'Windows needs this file to start.',
-  rootlabel: 'This is {label}. Windows lives there.',
-  insideroot: 'Removing this would remove {label} as well.',
-  windows: 'This is inside the Windows folder. Windows may stop starting.',
-  poof: 'This is where POOF itself is installed.',
+  nothing: t('nothing to remove'),
+  wildcard: t('wildcards are not a path'),
+  device: t('device paths are not accepted'),
+  notabsolute: t('not an absolute path'),
+  drive: t('This is an entire drive. Everything on it goes.'),
+  network: t('This is a whole network share.'),
+  bootfile: t('Windows needs this file to start.'),
+  rootlabel: t('This is {label}. Windows lives there.'),
+  insideroot: t('Removing this would remove {label} as well.'),
+  windows: t('This is inside the Windows folder. Windows may stop starting.'),
+  poof: t('This is where POOF itself is installed.'),
   quarantine: "This is POOF's quarantine folder. Anything in it is your only copy.",
-  toplevel: 'This is a top-level folder on the drive.',
-  regonly: 'only HKLM, HKCU and HKCR keys can be removed',
-  regroot: 'This is {label}.',
-  regcontains: 'This key contains {label}.',
-  regtop: 'This is a top-level registry key.'
+  toplevel: t('This is a top-level folder on the drive.'),
+  regonly: t('only HKLM, HKCU and HKCR keys can be removed'),
+  regroot: t('This is {label}.'),
+  regcontains: t('This key contains {label}.'),
+  regtop: t('This is a top-level registry key.')
 };
 
 function riskText(it) {
   if (it.risk === 'ok') return '';
   const base = it.riskCode && RISK_TEXT[it.riskCode] ? t(RISK_TEXT[it.riskCode], it.riskArgs || {}) : t(it.riskReason || '');
   return base ? ' · ' + base : '';
+}
+
+/* The identity of a sweep item, for the clean's per-row state. A registry key and a startup
+ * value have no path, and keying them by path left two of the four action types stuck at
+ * "queued" for the whole run. */
+function cleanKey(it) {
+  if (!it) return '';
+  if (it.path) return 'p:' + it.path;
+  if (it.key) return 'k:' + it.key + '|' + (it.valueName || it.name || '');
+  return 'i:' + (it.id || it.name || '');
+}
+
+/* He asked for no mouse selection, and the copy buttons only cover the report. A path he
+ * wants to paste somewhere is taken with a right-click on the row itself. */
+function copyPath(text) {
+  if (!text) return;
+  try {
+    navigator.clipboard.writeText(String(text));
+    toast(t('Path copied'));
+  } catch (_) {
+    toast(t('Could not copy'));
+  }
+}
+
+function withCopyPath(node, getText) {
+  node.addEventListener('contextmenu', (ev) => {
+    const text = typeof getText === 'function' ? getText() : getText;
+    if (!text) return;
+    ev.preventDefault();
+    copyPath(text);
+  });
+  return node;
 }
 
 function sweepRow(it) {
@@ -1011,7 +1083,7 @@ function sweepRow(it) {
   if (it.action === 'uninstall') {
     const open = el('button', 'btn');
     open.style.padding = '4px 9px';
-    open.appendChild(el('span', '', 'Open'));
+    open.appendChild(el('span', '', t('Open')));
     open.onclick = () => {
       const app = S.apps.find((a) => a.name === it.name) || null;
       if (app) { S.selected = app; S.view = 'library:all'; setView('library:all'); }
@@ -1019,7 +1091,8 @@ function sweepRow(it) {
     };
     row.appendChild(open);
   }
-  const state = st.clean[it.path];
+  withCopyPath(row, it.path || it.key || '');
+  const state = st.clean[cleanKey(it)];
   if (state) {
     row.classList.add('doing', 'is-' + state);
     row.appendChild(el('span', 'sw-state ' + state, t(state)));
@@ -1053,7 +1126,9 @@ function renderSweepSide(d) {
   const clean = el('button', 'btn primary');
   clean.style.width = '100%';
   clean.appendChild(icon('i-trash'));
-  clean.appendChild(el('span', '', t('Clean ') + (sel.length ? fmtBytes(sumBytes(sel)) : '0 B')));
+  const hidden = sweepHiddenTicked();
+  clean.appendChild(el('span', '', t('Clean ') + (sel.length ? fmtBytes(sumBytes(sel)) : '0 B')
+    + (hidden ? ' · ' + hidden + ' ' + t('hidden by the filter') : '')));
   clean.disabled = !sel.length || st.state === 'scanning';
   clean.onclick = cleanSweep;
   d.appendChild(clean);
@@ -1204,9 +1279,11 @@ async function cleanSweep() {
   // the counter follow the same events, so what he watches is the real work, not a timer.
   st.clean = {};
   st.cleanDone = 0;
-  st.cleanTotal = items.length;
   st.cleanCurrent = '';
-  for (const it of items) if (it.path) st.clean[it.path] = 'queued';
+  for (const it of items) st.clean[cleanKey(it)] = t('queued');
+  // The total is the number of rows that can actually move: a registry key and a startup
+  // value are rows too, and counting only paths left the bar short and the counter stuck.
+  st.cleanTotal = Object.keys(st.clean).length;
 
   const body = $('#mBody');
   const top = el('div', 'clean-top');
@@ -1228,20 +1305,20 @@ async function cleanSweep() {
     row.appendChild(tag);
     row.appendChild(el('span', 'nm', it.name || it.path || it.key || ''));
     log.appendChild(row);
-    if (it.path) rowRefs.set(it.path, { row, tag });
+    rowRefs.set(cleanKey(it), { row, tag });
   }
   body.appendChild(log);
 
-  const setState = (path, state) => {
-    if (!path || !st.clean.hasOwnProperty(path)) return;
-    st.clean[path] = state;
-    const ref = rowRefs.get(path);
+  const setState = (key, state) => {
+    if (!key || !st.clean.hasOwnProperty(key)) return;
+    st.clean[key] = state;
+    const ref = rowRefs.get(key);
     if (ref) {
       ref.tag.className = 'st ' + state;
       ref.tag.textContent = t(state);
     }
-    if (state === 'gone' || state === 'failed') {
-      st.cleanDone = Object.values(st.clean).filter((v) => v === 'gone' || v === 'failed').length;
+    if (state === t('gone') || state === t('failed')) {
+      st.cleanDone = Object.values(st.clean).filter((v) => v === t('gone') || v === t('failed')).length;
       count.textContent = st.cleanDone + ' / ' + st.cleanTotal;
       fill.style.width = Math.round((st.cleanDone / Math.max(1, st.cleanTotal)) * 100) + '%';
     }
@@ -1252,16 +1329,20 @@ async function cleanSweep() {
     if (e.kind === 'file-start') {
       st.cleanCurrent = e.path || '';
       now.textContent = e.path || '';
-      setState(e.path, 'working');
+      setState('p:' + e.path, t('working'));
       return;
     }
-    if (e.kind === 'file-done') { setState(e.path, e.status === 'deleted' || e.status === 'quarantined' ? 'gone' : 'failed'); return; }
-    if (e.kind === 'phase') { now.textContent = t(String(e.phase).replace(/-/g, ' ')); return; }
+    if (e.kind === 'file-done') { setState('p:' + e.path, e.status === 'deleted' || e.status === 'quarantined' ? t('gone') : t('failed')); return; }
+    if (e.kind === 'phase') { now.textContent = t('phase.' + String(e.phase)); return; }
     if (e.kind === 'step') {
       const s0 = e.entry || {};
-      if (s0.path && st.clean.hasOwnProperty(s0.path)) {
+      // Registry keys and startup values report a key, not a path. They are rows too.
+      const key = s0.path ? 'p:' + s0.path
+        : s0.key ? 'k:' + s0.key + '|' + (s0.name || s0.valueName || '')
+        : '';
+      if (key && st.clean.hasOwnProperty(key)) {
         const good = s0.ok === true || ['deleted', 'quarantined', 'removed'].includes(s0.status);
-        setState(s0.path, good ? 'gone' : (s0.status === 'missing' ? 'gone' : 'failed'));
+        setState(key, good ? t('gone') : (s0.status === 'missing' ? t('gone') : t('failed')));
       }
     }
   }) : () => {};
@@ -1283,9 +1364,9 @@ async function cleanSweep() {
         b.appendChild(el('div', 'plog r', rp.error || r.reason || t('Windows did not create a restore point.')));
         const f = $('#mFoot');
         f.innerHTML = '';
-        const stop = el('button', 'btn', 'Close');
+        const stop = el('button', 'btn', t('Close'));
         stop.onclick = closeModal;
-        f.appendChild(el('div', 'safe', 'The list is untouched'));
+        f.appendChild(el('div', 'safe', t('The list is untouched')));
         f.appendChild(stop);
         if (rp.needsEnable) {
           const on = el('button', 'btn', t('Turn on System Protection'));
@@ -1305,7 +1386,7 @@ async function cleanSweep() {
       f.innerHTML = '';
       const ok = el('button', 'btn primary', t('I understand'));
       ok.onclick = closeModal;
-      f.appendChild(el('div', 'safe', 'The list is untouched'));
+      f.appendChild(el('div', 'safe', t('The list is untouched')));
       f.appendChild(ok);
       return;
     }
@@ -1339,7 +1420,7 @@ async function cleanSweep() {
     // The same rows, with what happened to each one: the record of the work, not a claim.
     const sum = el('div', 'plog clean-log');
     for (const it of items) {
-      const state = st.clean[it.path] || 'queued';
+      const state = st.clean[cleanKey(it)] || t('queued');
       const row = el('div', 'l');
       const tag = el('span', 'st ' + state, t(state));
       row.appendChild(tag);
@@ -1350,7 +1431,7 @@ async function cleanSweep() {
     if (r && r.skippedUninstall) b.appendChild(el('div', 'plog', r.skippedUninstall + ' unused app(s) were left for the library'));
     const f = $('#mFoot');
     f.innerHTML = '';
-    const ok = el('button', 'btn primary', 'Done');
+    const ok = el('button', 'btn primary', t('Done'));
     ok.onclick = () => { closeModal(); renderMain(); renderDetail(); };
     f.appendChild(el('div', 'safe', ''));
     f.appendChild(ok);
@@ -1378,7 +1459,7 @@ function askDanger(items) {
     b.appendChild(list);
     const f = $('#mFoot');
     f.innerHTML = '';
-    const cancel = el('button', 'btn', 'Cancel');
+    const cancel = el('button', 'btn', t('Cancel'));
     cancel.onclick = () => finish(false);
     const go = el('button', 'btn danger', t('I know what this does'));
     go.onclick = () => finish(true);
@@ -1486,7 +1567,7 @@ function renderSettings(main) {
   const path = el('div', 'pathbox', S.settings.quarantineDir || '%LOCALAPPDATA%\\POOF\\Quarantine');
   const openBtn = el('button', 'btn');
   openBtn.appendChild(icon('i-folder'));
-  openBtn.appendChild(el('span', '', 'Open'));
+  openBtn.appendChild(el('span', '', t('Open')));
   openBtn.onclick = () => api.tools.openPath(S.settings.quarantineDir);
   const pathWrap = el('div');
   pathWrap.style.display = 'flex';
@@ -1499,7 +1580,7 @@ function renderSettings(main) {
 
   const manage = el('button', 'btn');
   manage.appendChild(icon('i-shield'));
-  manage.appendChild(el('span', '', 'Manage'));
+  manage.appendChild(el('span', '', t('Manage')));
   manage.onclick = openRestorePoints;
   section(t('Restore points'), [
     row(t('Points POOF made'), t('Only the ones POOF created, never yours'), manage)
@@ -1512,7 +1593,7 @@ function renderSettings(main) {
 async function openRestorePoints() {
   openModal(t('Restore points POOF made'), t('Deleting one only frees space. Windows keeps making its own.'));
   const body = $('#mBody');
-  body.appendChild(el('div', 'plog', 'reading the list from Windows…'));
+  body.appendChild(el('div', 'plog', t('reading the list from Windows…')));
   const r = await api.restore.points();
   body.innerHTML = '';
   const list = el('div', 'verify');
@@ -1556,7 +1637,7 @@ async function openRestorePoints() {
   } else {
     f.appendChild(el('div', 'safe', ''));
   }
-  const done = el('button', 'btn primary', 'Done');
+  const done = el('button', 'btn primary', t('Done'));
   done.onclick = closeModal;
   f.appendChild(done);
 }
@@ -1618,7 +1699,7 @@ function renderReview(plans) {
   const risky = plans.reduce((a, p) => a + p.steps.reduce((b, s) => b + (s.items || []).filter((i) => i.risk === 'danger').length, 0), 0);
 
   const tot = el('div', 'tot');
-  [['tot', fmtBytes(totalBytes), 'reclaimed'], ['tot', String(totalPaths), 'folders'], ['tot', String(totalKeys), 'keys'], ['tot', String(risky), 'dangerous']].forEach(([, v, l]) => {
+  [['tot', fmtBytes(totalBytes), 'reclaimed'], ['tot', String(totalPaths), t('folders')], ['tot', String(totalKeys), t('keys')], ['tot', String(risky), 'dangerous']].forEach(([, v, l]) => {
     const d = el('div');
     d.appendChild(el('b', '', v));
     d.appendChild(el('span', '', l));
@@ -1709,7 +1790,7 @@ function renderReview(plans) {
   const foot = $('#mFoot');
   foot.innerHTML = '';
   foot.appendChild(el('div', 'safe', t('Nothing is removed until you press the button')));
-  const cancel = el('button', 'btn', 'Cancel');
+  const cancel = el('button', 'btn', t('Cancel'));
   cancel.onclick = closeModal;
   const go = el('button', 'btn primary');
   go.id = 'mGo';
@@ -1783,7 +1864,7 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
         f.innerHTML = '';
         const stop = el('button', 'btn', t('Stop'));
         stop.onclick = closeModal;
-        f.appendChild(el('div', 'safe', 'Nothing has been removed'));
+        f.appendChild(el('div', 'safe', t('Nothing has been removed')));
         f.appendChild(stop);
         if (rp.needsEnable) {
           const on = el('button', 'btn', t('Turn on System Protection'));
@@ -1795,7 +1876,7 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
           };
           f.appendChild(on);
         }
-        const anyway = el('button', 'btn danger', 'Remove without it');
+        const anyway = el('button', 'btn danger', t('Remove without it'));
         anyway.onclick = () => { closeModal(); runPlans(plans, optsEl, true); };
         f.appendChild(anyway);
         return;
@@ -1877,7 +1958,7 @@ function renderResult(results, opts) {
   const sec = el('div', 'sec');
   const h = el('h4');
   h.appendChild(el('span', '', t('Verification')));
-  h.appendChild(el('span', '', 'checked after removal'));
+  h.appendChild(el('span', '', t('checked after removal')));
   sec.appendChild(h);
   results.forEach((r) => {
     (r.verification || []).slice(0, 60).forEach((v) => {
@@ -1906,7 +1987,7 @@ function renderResult(results, opts) {
     if (out && out.ok) toast('Saved to ' + out.path);
     else toast((out && out.error) || t('Could not export'));
   };
-  const done = el('button', 'btn primary', 'Done');
+  const done = el('button', 'btn primary', t('Done'));
   done.onclick = () => { closeModal(); loadApps(true); };
   foot.appendChild(el('div', 'safe', ''));
   foot.appendChild(csv);
@@ -1956,11 +2037,40 @@ async function loadApps(force) {
   renderDetail();
 }
 
+/* Anything that needs a full sentence gets a banner in the app's own content area, under
+ * the title bar: full width of its column, wraps in both languages, never over the window
+ * controls. The title bar only ever holds short labels. */
+function renderBanner() {
+  const box = document.getElementById('banner');
+  if (!box) return;
+  box.innerHTML = '';
+  if (S.admin) { box.hidden = true; return; }
+  box.hidden = false;
+  const icon0 = icon('i-warn');
+  box.appendChild(icon0);
+  const txt = el('div', 'txt');
+  txt.appendChild(el('b', '', t('POOF is not running as administrator')));
+  txt.appendChild(el('span', '', t('Running without admin — click to restart')));
+  box.appendChild(txt);
+  const go = el('button', 'btn');
+  go.appendChild(el('span', '', t('Restart as administrator')));
+  go.onclick = async () => {
+    go.disabled = true;
+    const r = await api.admin.relaunch();
+    if (r && r.declined) { go.disabled = false; toast(t('Windows did not grant administrator rights')); }
+  };
+  box.appendChild(go);
+}
+
 function setAdmin(ok) {
   S.admin = ok;
   const p = $('#adminPill');
   p.className = 'admin' + (ok ? '' : ' limited');
-  $('span', p).textContent = ok ? t('Administrator') : t('Running without admin — click to restart');
+  // The pill is in the title bar, so it says one short thing. The sentence that explains it
+  // lives in the banner inside the window, where it has room and cannot reach the controls.
+  $('span', p).textContent = ok ? t('Administrator') : t('No admin');
+  p.title = ok ? t('Administrator') : t('Running without admin — click to restart');
+  renderBanner();
   p.onclick = async () => {
     if (ok) return;
     const r = await api.admin.relaunch();

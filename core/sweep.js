@@ -360,6 +360,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       action: 'delete-path',
       path: c.path,
       name: c.label,
+      labelKey: c.label,
       detail: c.why,
       bytes: m.bytes,
       files: m.files,
@@ -589,7 +590,29 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
 
   /* ---- 6. every other fixed drive ---- */
   const otherDrives = drives.filter((d) => String(d.letter).toUpperCase() !== SYSTEM_DRIVE);
-  const DRIVE_SKIP = new Set(['$recycle.bin', 'system volume information', 'windows', 'recovery', 'config.msi', 'boot', 'efi', 'perflogs', 'msocache', 'documents and settings', 'pagefile.sys', 'hiberfil.sys', 'swapfile.sys', 'dumpstack.log.tmp']);
+  const DRIVE_SKIP = new Set([
+    // Windows' own folders, on any drive.
+    '$recycle.bin', 'system volume information', 'windows', 'recovery', 'config.msi', 'boot', 'efi',
+    'perflogs', 'msocache', 'documents and settings', 'system', '$windows.~bt', '$windows.~ws',
+    // Program and user data. These are never "leftovers", whatever their age.
+    'program files', 'program files (x86)', 'programdata', 'users', 'onedrivetemp', 'onedrive',
+    'pagefile.sys', 'hiberfil.sys', 'swapfile.sys', 'dumpstack.log.tmp'
+  ]);
+  // A folder on a data drive is only offered when its name says it is junk. A folder called
+  // Photos or Backups is his, and POOF does not know better.
+  const LEFTOVER_NAME = /(^|[\s._-])(cache|caches|log|logs|temp|tmp|dumps?|crash|crashes|shadercache|thumbs|installer|installers|old|bak|backup_old)([\s._-]|$)/i;
+  const vendorToken = (name) => {
+    const n = norm(name);
+    if (n.length < 4) return false;
+    for (const a of apps) {
+      const pub = norm(a.publisher);
+      if (pub.length >= 4 && (pub.startsWith(n) || n.startsWith(pub))) return true;
+      const an = norm(a.name);
+      if (an.length >= 4 && (an.startsWith(n) || n.startsWith(an))) return true;
+    }
+    return false;
+  };
+  const leftoverShaped = (name) => LEFTOVER_NAME.test(name) || vendorToken(name);
   for (const d of otherDrives) {
     if (shouldAbort() || overBudget()) return finish('stopped');
     currentDrive = d.letter;
@@ -637,8 +660,10 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       let inner = [];
       try { inner = fs.readdirSync(full, { withFileTypes: true }); } catch (_) { continue; }
 
-      // An empty folder at the top of a drive that is not a drive root.
+      // An empty folder at the top of a drive that is not a drive root, and only when the
+      // name itself says it is junk.
       if (!inner.length) {
+        if (!leftoverShaped(name)) continue;
         let st;
         try { st = fs.lstatSync(full); } catch (_) { continue; }
         if (daysAgo(st.mtimeMs) < 7) continue;
@@ -662,7 +687,9 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
         continue;
       }
 
-      // A folder no installed program claims, on another drive. Never offered ticked.
+      // A folder no installed program claims, on another drive, and only when its name says
+      // it is a cache, a log, a temp folder or a dump. A plain data folder is never offered.
+      if (!leftoverShaped(name)) continue;
       const normName = norm(name);
       const claimed = normName.length >= 4 && ([...appPaths].some((ap) => ap && ap.endsWith('\\' + normName)) || matchesInstalled(name));
       if (claimed) continue;

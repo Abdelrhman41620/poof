@@ -41,16 +41,22 @@
     <img id="brandIcon" src="icon.png" alt="" />
     <b>POOF</b><span>BY VYRON</span>
   </div>
-  <div class="searchbox">
-    <svg><use href="#i-search"/></svg>
-    <input id="search" placeholder="Search installed programs" autocomplete="off" />
-  </div>
   <div class="admin" id="adminPill"><i></i><span>Checking…</span></div>
 </div>
 
+<div class="banner" id="banner" hidden></div>
+
 <div class="shell">
   <aside class="panel rail" id="rail"></aside>
-  <main class="panel" id="main"></main>
+  <div class="maincol">
+    <div class="searchrow" id="searchrow">
+      <div class="searchbox">
+        <svg><use href="#i-search"/></svg>
+        <input id="search" placeholder="Search installed programs" autocomplete="off" />
+      </div>
+    </div>
+    <main class="panel" id="main"></main>
+  </div>
   <aside class="panel detail" id="detail"></aside>
 </div>
 

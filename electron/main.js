@@ -841,9 +841,10 @@ if (cli.maybeRun(process.argv)) {
   const dir = process.argv[idx + 2] || app.getAppPath();
   app.whenReady().then(async () => {
     const r = await update.installApp(file, dir);
-    if (r && r.ok) {
-      try { spawn(process.execPath, [], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (_) {}
-    }
+    // Either way POOF comes back: on success it is the new build, on failure it is the old
+    // one, with a note waiting for him that says the update did not land.
+    if (!r || !r.ok) update.noteFailure((r && r.error) || 'the update did not complete');
+    try { spawn(process.execPath, [], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (_) {}
     app.exit(r && r.ok ? 0 : 1);
   });
 } else if (process.argv.includes('--selftest')) {
@@ -873,12 +874,21 @@ if (cli.maybeRun(process.argv)) {
     app.setAppUserModelId('com.vyron.poof');
     app.whenReady().then(async () => {
       paths.ensure();
+      // The previous build's folder is only kept until the new one starts.
+      try { update.cleanupPrevious(app.getAppPath()); } catch (_) {}
       if (isWin) {
         await elevate.detect();
         try { quarantine.expireOld(settings.get().purgeAfterDays); } catch (_) {}
       }
       createWindow();
       applyShellSettings(settings.get());
+      // If the last update failed, he hears about it in the app instead of nothing.
+      const failed = update.takeFailure();
+      if (failed) {
+        win.webContents.once('did-finish-load', () => {
+          pushUpdate({ type: 'failed', error: failed.error, at: failed.at });
+        });
+      }
       if (process.argv.includes('--tray') && win) { try { win.hide(); } catch (_) {} }
       // One check when he opens POOF. No timer, no polling, nothing while the window is shut.
       setTimeout(() => {

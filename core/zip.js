@@ -11,6 +11,7 @@ const path = require('path');
 const zlib = require('zlib');
 
 const MAX_TOTAL = 512 * 1024 * 1024;
+const MAX_ENTRY = 64 * 1024 * 1024;
 
 function readUInt64(buf, off) {
   const lo = buf.readUInt32LE(off);
@@ -80,7 +81,8 @@ function dataFor(buf, e) {
   const start = lo + 30 + nameLen + extraLen;
   const raw = buf.slice(start, start + e.compSize);
   if (e.method === 0) return raw;
-  if (e.method === 8) return zlib.inflateRawSync(raw);
+  // maxOutputLength stops a deflated entry that claims a small size but expands without end.
+  if (e.method === 8) return zlib.inflateRawSync(raw, { maxOutputLength: MAX_ENTRY });
   throw new Error('unsupported compression in ' + e.name);
 }
 

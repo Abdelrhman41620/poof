@@ -342,13 +342,66 @@ async function installApp(file, appDir) {
   let hash;
   try { hash = await hashFile(file); } catch (e) { return { ok: false, error: 'the update could not be read: ' + ((e && e.message) || e) }; }
   if (hash !== st.downloadedSha256) return { ok: false, error: 'the update changed on disk after it was verified' };
+
+  // Never unpack over the running app. It goes into a sibling folder, is checked, and only
+  // then is the old folder moved aside. A failure at any step puts the old one back, so a
+  // half-written update can never be what starts next.
+  const next = appDir + '.new';
+  const previous = appDir + '.old';
+  const cleanup = (dir) => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} };
+
+  cleanup(next);
   try {
     const zip = require('./zip');
-    const out = zip.extract(file, appDir);
-    return { ok: true, files: out.files.length, bytes: out.bytes, dir: appDir };
+    const out = zip.extract(file, next);
+    // The unpacked tree has to be a POOF that can actually start.
+    for (const need of ['package.json', path.join('electron', 'main.js'), path.join('core', 'update.js'), path.join('ui', 'index.html')]) {
+      if (!fs.existsSync(path.join(next, need))) throw new Error('the update is missing ' + need);
+    }
+    cleanup(previous);
+    try {
+      fs.renameSync(appDir, previous);
+    } catch (e) {
+      cleanup(next);
+      return { ok: false, error: 'the app folder could not be moved aside: ' + ((e && e.message) || e), stage: 'swap' };
+    }
+    try {
+      fs.renameSync(next, appDir);
+    } catch (e) {
+      // Put the old build back where it was. This is the step that keeps POOF working.
+      try { fs.renameSync(previous, appDir); } catch (_) {}
+      cleanup(next);
+      return { ok: false, error: 'the update could not be put in place: ' + ((e && e.message) || e), stage: 'swap' };
+    }
+    return { ok: true, files: out.files.length, bytes: out.bytes, dir: appDir, previous };
   } catch (e) {
-    return { ok: false, error: 'the update could not be unpacked: ' + ((e && e.message) || e) };
+    cleanup(next);
+    return { ok: false, error: 'the update could not be unpacked: ' + ((e && e.message) || e), stage: 'extract' };
   }
+}
+
+/** Called at startup: the previous version's folder is only kept until the new one runs. */
+function cleanupPrevious(appDir) {
+  try { fs.rmSync(appDir + '.old', { recursive: true, force: true }); } catch (_) {}
+  try { fs.rmSync(appDir + '.new', { recursive: true, force: true }); } catch (_) {}
+}
+
+/** A failed update is recorded so the next launch can say so instead of staying silent. */
+function noteFailure(error) {
+  try {
+    paths.ensure();
+    fs.writeFileSync(path.join(paths.base, 'update-failed.json'), JSON.stringify({ at: new Date().toISOString(), error: String(error || 'unknown') }), 'utf8');
+  } catch (_) {}
+}
+
+function takeFailure() {
+  const f = path.join(paths.base, 'update-failed.json');
+  try {
+    if (!fs.existsSync(f)) return null;
+    const data = JSON.parse(fs.readFileSync(f, 'utf8'));
+    fs.rmSync(f, { force: true });
+    return data;
+  } catch (_) { return null; }
 }
 
 /** Start a helper as administrator: a per-machine install needs it to write into its own folder. */
@@ -371,4 +424,4 @@ function cancel() {
   cancel.flag = true;
 }
 
-module.exports = { check, dot, download, install, installApp, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, stateFile, REPO, cancel, assertSafe, HOSTS };
+module.exports = { check, dot, download, install, installApp, cleanupPrevious, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, stateFile, REPO, cancel, assertSafe, HOSTS };

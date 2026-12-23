@@ -12,9 +12,6 @@ files:
   - core/**/*
   - ui/**/*
   - package.json
-extraResources:
-  - from: ps
-    to: ps
 win:
   target:
     - target: nsis

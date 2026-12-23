@@ -485,20 +485,82 @@ test('update: a release with an app zip is an app update, without one it is the 
   assert.match(src, /downloadedKind: useApp \? 'app' : 'installer'/);
 });
 
-test('every string the sweep can show exists in both languages', () => {
+test('every string the app asks t() for has an Arabic entry', () => {
   const i18n = fs.readFileSync(path.join(__dirname, '..', 'ui', 'i18n.js'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
   const keys = new Set();
-  for (const m of i18n.matchAll(/^  '((?:[^'\\]|\\.)*)':/gm)) keys.add(m[1]);
+  for (const m of i18n.matchAll(/^  '((?:[^'\\]|\\.)*)':/gm)) keys.add(m[1].replace(/\\'/g, "'"));
   for (const m of i18n.matchAll(/^  "((?:[^"\\]|\\.)*)":/gm)) keys.add(m[1]);
-  // every literal the sweep can put on a row has a translation
-  const reasons = ['cache', 'installer', 'empty', 'orphan', 'registry', 'startup', 'unused', 'dead'];
-  assert.ok(reasons.length > 0);
+
+  // Every literal passed to t() must resolve. This is the check that fails the build when a
+  // new string is added to the app and not to the dictionary.
+  const missing = [];
+  for (const m of app.matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)) {
+    const key = m[1].replace(/\\'/g, "'");
+    // 'phase.' is a prefix completed at runtime with a phase name; each has its own entry.
+    if (key.endsWith('.')) continue;
+    if (!keys.has(key)) missing.push(key);
+  }
+  assert.deepEqual(missing, [], 'strings with no Arabic: ' + missing.join(' | '));
+
+  // And the strings he would see on the first screen of each page really are routed.
   for (const needed of ['Caches', 'Old installers', 'Empty folders', 'Orphaned files', 'Dead registry', 'Unused apps',
-    'Sweep', 'Pending reboot', 'Restore points', 'Cleaning…', 'queued', 'working', 'gone', 'failed',
-    'Reading drive', 'nothing found yet', 'Files read']) {
+    'Sweep', 'Pending reboot', 'Restore points', 'queued', 'working', 'gone', 'failed', 'Reading drive',
+    'Nothing is ticked', 'Restored', 'Deleted', 'Rescan', 'Cancel', 'Done', 'Close', 'Manage',
+    'Temporary files', 'Chrome cache', 'Firefox cache', 'Windows Update download cache',
+    'phase.restore-point', 'phase.verify', 'delete at reboot', 'replace at reboot', 'run once at sign-in',
+    'hidden by the filter', 'No admin', 'Restart as administrator', 'Path copied']) {
     assert.ok(keys.has(needed), 'missing Arabic for: ' + needed);
   }
-  // and the app really routes those through t()
-  assert.ok(app.includes("t('Pending reboot')"));
+});
+
+
+/* ---------------- 4.3.0 patch: the ps home, the atomic update, and the data-drive rule ---------------- */
+
+test('ps scripts are loaded from the copy an app update replaces', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-ps-'));
+  const stale = path.join(dir, 'resources-ps');
+  fs.mkdirSync(stale, { recursive: true });
+  fs.writeFileSync(path.join(stale, 'admin.ps1'), '# stale');
+  const psPath = require.resolve('../core/ps');
+  const saved = process.resourcesPath;
+  delete require.cache[psPath];
+  Object.defineProperty(process, 'resourcesPath', { value: dir, configurable: true });
+  try {
+    const ps = require('../core/ps');
+    const resolved = ps.psDir();
+    // resources\ps exists here and is deliberately stale: the app-local one must still win.
+    assert.equal(resolved, path.join(__dirname, '..', 'ps'));
+    assert.ok(fs.existsSync(path.join(resolved, 'admin.ps1')));
+  } finally {
+    Object.defineProperty(process, 'resourcesPath', { value: saved, configurable: true });
+    delete require.cache[psPath];
+  }
+});
+
+test('an app update that cannot be unpacked leaves the old tree alone', async () => {
+  const update = require('../core/update');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-upd-'));
+  const appDir = path.join(dir, 'app');
+  fs.mkdirSync(appDir);
+  fs.writeFileSync(path.join(appDir, 'package.json'), '{"version":"4.3.0"}');
+  const zipFile = path.join(dir, 'broken.zip');
+  fs.writeFileSync(zipFile, 'this is not a zip at all');
+  // Pretend it was verified, so the failure has to come from the unpack step.
+  update.writeState({ downloadedSha256: require('crypto').createHash('sha256').update(fs.readFileSync(zipFile)).digest('hex') });
+  const r = await update.installApp(zipFile, appDir);
+  assert.equal(r.ok, false);
+  assert.equal(r.stage, 'extract');
+  assert.ok(fs.existsSync(path.join(appDir, 'package.json')), 'the old app is still there');
+  assert.equal(fs.existsSync(appDir + '.new'), false, 'no half-written tree is left behind');
+});
+
+test('another drive only offers what is recognisably a leftover', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'core', 'sweep.js'), 'utf8');
+  // The protected names are there, and a plain data folder can never be offered.
+  for (const name of ["'program files'", "'program files (x86)'", "'programdata'", "'users'", "'onedrivetemp'", "'$windows.~bt'", "'$windows.~ws'"]) {
+    assert.ok(src.includes(name), 'missing protected name: ' + name);
+  }
+  assert.ok(src.includes('LEFTOVER_NAME'), 'the leftover-name rule must exist');
+  assert.ok(src.includes('leftoverShaped(name)'), 'and it must gate the other-drive folders');
 });

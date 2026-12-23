@@ -21,8 +21,11 @@ function killAll() {
 function psDir() {
   if (cachedDir) return cachedDir;
   const candidates = [];
-  if (process.resourcesPath) candidates.push(path.join(process.resourcesPath, 'ps'));
+  // The app's own ps folder comes first, because that is the one an app update replaces.
+  // resources\ps is the copy the installer lays down; it is a fallback for a layout that
+  // has no app-local ps, and it can never win over a fresh one.
   candidates.push(path.join(__dirname, '..', 'ps'));
+  if (process.resourcesPath) candidates.push(path.join(process.resourcesPath, 'ps'));
   candidates.push(path.join(process.cwd(), 'ps'));
   for (const c of candidates) {
     if (fs.existsSync(path.join(c, 'admin.ps1'))) { cachedDir = c; return c; }

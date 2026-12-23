@@ -200,6 +200,9 @@ window.addEventListener('load', () => {
       const navs = Array.from(document.querySelectorAll('.rail .nav'));
       const n = navs.find((x) => x.textContent.trim().startsWith('Startup'));
       if (n) n.click();
+    } else if (demo === 'noadmin') {
+      setAdmin(false);
+      renderRail(); renderMain(); renderDetail();
     } else if (demo === 'ar' || demo === 'ar-sweep') {
       S.settings.language = 'ar';
       applyDirection();
