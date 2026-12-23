@@ -59,72 +59,6 @@ jobs:
           path: shots/
           if-no-files-found: error
 
-      # ---- the release, from the tag alone ----
-      # A tag is the only thing that produces these three files. The installer comes from
-      # electron-builder; the app zip is the unpacked app folder with the Electron runtime left
-      # out, which is what the in-app update downloads; SHA256SUMS.txt covers both, and the
-      # updater refuses a file whose hash is not in it.
-      - name: "Release: build the installer, the app zip and the sums"
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        run: |
-          $tag = "${{ github.ref_name }}".TrimStart('v')
-          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($tag -ne $pkg) { throw "the tag is v$tag but package.json says $pkg: one version, everywhere" }
-          npm run dist:win
-          $setup = "build/POOF-Setup-$pkg.exe"
-          if (-not (Test-Path $setup)) { throw "the installer was not built: $setup" }
-
-          # The app folder electron-builder just laid down, with the Electron runtime beside it
-          # and not inside it. Zipping its contents puts package.json, electron/, core/, ui/ and
-          # ps/ at the root of the zip, which is the shape installApp checks for.
-          $appDir = "build/win-unpacked/resources/app"
-          if (-not (Test-Path (Join-Path $appDir 'package.json'))) { throw "the unpacked app folder is not there: $appDir" }
-          $zip = "build/POOF-App-$pkg.zip"
-          Remove-Item $zip -ErrorAction SilentlyContinue
-          Compress-Archive -Path (Join-Path $appDir '*') -DestinationPath $zip -CompressionLevel Optimal
-          # Read the zip back and prove it is a POOF that can start: these are the files
-          # installApp refuses to swap in without.
-          $probe = Join-Path $env:RUNNER_TEMP ('zipcheck-' + [guid]::NewGuid())
-          Expand-Archive -Path $zip -DestinationPath $probe -Force
-          foreach ($need in @('package.json', 'electron/main.js', 'core/update.js', 'ui/index.html', 'ps/admin.ps1')) {
-            if (-not (Test-Path (Join-Path $probe $need))) { throw "the app zip is missing $need" }
-          }
-          if (Test-Path (Join-Path $probe 'electron.exe')) { throw "the app zip carries the Electron runtime, which is the whole 80 MB the small update avoids" }
-          Remove-Item -Recurse -Force $probe
-
-          $lines = @()
-          $rows = @()
-          foreach ($f in @($setup, $zip)) {
-            $h = (Get-FileHash -Algorithm SHA256 $f).Hash.ToLower()
-            $n = Split-Path $f -Leaf
-            $len = (Get-Item $f).Length
-            $lines += "$h  $n"
-            $rows += [pscustomobject]@{ Asset = $n; Bytes = $len; SHA256 = $h }
-            Write-Host "$n  $len bytes  sha256 $h"
-          }
-          Set-Content -Path 'build/SHA256SUMS.txt' -Value $lines -Encoding ascii
-          $rows | Format-Table -AutoSize | Out-String | Write-Host
-          # The sizes and hashes land on the run's own summary page, so they can be read from
-          # the run instead of taken on trust.
-          "### Release assets" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          "| asset | bytes | sha256 |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          "| --- | --- | --- |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          foreach ($r in $rows) { "| $($r.Asset) | $($r.Bytes) | $($r.SHA256) |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append }
-          "SHA256SUMS.txt covers both files." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-
-      - name: "Release: attach the three files to the tag"
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            build/POOF-Setup-*.exe
-            build/POOF-App-*.zip
-            build/SHA256SUMS.txt
-          fail_on_unmatched_files: true
-          generate_release_notes: true
-          retention-days: 14
-
       # An empty artifact used to pass as a green run, which is how a rig that never started
       # looked like a rig that found nothing. A run with no photographs is a failed run.
       - name: The rig must have photographed the app
@@ -156,6 +90,10 @@ jobs:
         run: |
           $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if (-not $v) { throw "package.json has no version" }
+          if ("${{ github.ref }}" -like 'refs/tags/v*') {
+            $tag = "${{ github.ref_name }}".TrimStart('v')
+            if ($tag -ne $v) { throw ("the tag is v" + $tag + " but package.json says " + $v + ": one version, everywhere") }
+          }
           "version=$v" >> $env:GITHUB_OUTPUT
           "four=$v.0" >> $env:GITHUB_OUTPUT
           Write-Host "version: $v"
