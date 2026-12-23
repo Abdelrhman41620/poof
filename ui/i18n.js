@@ -138,6 +138,8 @@ window.POOF_AR = {
   'Looks through caches, old installers, empty folders, orphaned files, dead registry entries and apps you stopped using.': 'يفحص الكاشات، ومثبتات قديمة، ومجلدات فارغة، وملفات بلا صاحب، ومدخلات ريجستري ميتة، وبرامج لم تستخدمها.',
   'Reading the machine. The first results appear here.': 'جارٍ قراءة الجهاز. أول النتائج تظهر هنا.',
   'Nothing yet. Press Start the sweep.': 'لا شيء بعد. اضغط ابدأ البحث.',
+  'The sweep finished and found nothing to offer.': 'انتهى البحث ولم يجد شيئًا لعرضه.',
+  'Stopped before anything was found.': 'توقف قبل أن يجد شيئًا.',
   'Everything found': 'كل ما وُجد',
   'Found so far': 'ما وُجد حتى الآن',
   'Finished in ': 'انتهى في ',

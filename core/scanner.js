@@ -73,12 +73,33 @@ function classify(app) {
   return 'apps';
 }
 
+const GUIDISH = /^[\s{}\[\]()]*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\s}\])(]*$/i;
+
+/**
+ * A readable name for a program.
+ *
+ * Some packages register themselves under a GUID: the registry key becomes the display name
+ * and the person is shown an identifier. That is not a name, it is garbage on his screen. When
+ * the name is only a GUID, fall back to the folder it is installed in, then the publisher, and
+ * only then say plainly that the name is missing.
+ */
+function readableName(a) {
+  const name = String((a && a.name) || '').trim();
+  if (name && !GUIDISH.test(name)) return name;
+  const loc = String((a && a.installLocation) || '').replace(/["']/g, '').trim().replace(/[\\/]+$/, '');
+  const folder = loc ? loc.split(/[\\/]/).filter(Boolean).pop() : '';
+  if (folder && !GUIDISH.test(folder) && !/^(program files|program files \(x86\)|programdata|windows|apps)$/i.test(folder)) return folder;
+  const pub = String((a && a.publisher) || '').trim();
+  if (pub && !GUIDISH.test(pub)) return pub + ' program';
+  return '(name missing)';
+}
+
 function normalise(a) {
   const sizeKB = Number(a.sizeKB) || 0;
   const measured = a.installLocation ? sizes.get(a.installLocation) : null;
   return {
     id: a.id,
-    name: a.name || '(unnamed)',
+    name: readableName(a),
     version: a.version || '',
     publisher: a.publisher || '',
     installLocation: a.installLocation || '',
@@ -135,4 +156,4 @@ async function scanApps(opts = {}) {
 
 function cached() { return cache; }
 
-module.exports = { scanApps, cached, classify };
+module.exports = { scanApps, cached, classify, readableName };

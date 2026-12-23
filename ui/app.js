@@ -1020,9 +1020,13 @@ function paintSweepList() {
   if (!list) return;
   if (!st.items.length) {
     list.innerHTML = '';
-    list.appendChild(el('div', 'empty', st.state === 'scanning'
-      ? t('Reading the machine. The first results appear here.')
-      : t('Nothing yet. Press Start the sweep.')));
+    // A finished sweep that found nothing is a result, not an empty page: it must not tell him
+    // the sweep never ran.
+    list.appendChild(el('div', 'empty',
+      st.state === 'scanning' ? t('Reading the machine. The first results appear here.')
+        : st.state === 'done' ? t('The sweep finished and found nothing to offer.')
+          : st.state === 'stopped' ? t('Stopped before anything was found.')
+            : t('Nothing yet. Press Start the sweep.')));
     return;
   }
   const rows = st.filter ? st.items.filter((i) => i.kind === st.filter) : st.items;

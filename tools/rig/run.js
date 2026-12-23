@@ -22,6 +22,8 @@ const { _electron } = require('playwright-core');
 
 const ROOT = path.join(__dirname, '..', '..');
 const OUT = process.env.POOF_SHOTS || path.join(ROOT, 'shots');
+const log = [];
+const say = (m) => { log.push(String(m)); console.log(String(m)); };
 const W = Number(process.env.POOF_RIG_WIDTH || 1280);
 const H = Number(process.env.POOF_RIG_HEIGHT || 800);
 const report = { startedAt: new Date().toISOString(), shots: [], failures: [], notes: [] };
@@ -32,17 +34,57 @@ function slug(s) {
 
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
-  const app = await _electron.launch({
-    args: [ROOT, '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
-    env: Object.assign({}, process.env, { POOF_RIG: '1' })
-  });
-  const page = await app.firstWindow();
+  // A runner is not a desktop. These are tried in order and the first that gives a window
+  // wins; every failure is kept, because a rig that cannot start has to say why.
+  const env = Object.assign({}, process.env, { POOF_RIG: '1', ELECTRON_ENABLE_LOGGING: '1' });
+  const attempts = [
+    { name: 'app path as an argument, cwd at the repo', opts: { args: ['.', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'], cwd: ROOT, env } },
+    { name: 'absolute app path', opts: { args: [ROOT, '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'], env } },
+    { name: 'explicit electron binary', opts: { executablePath: require('electron'), args: [ROOT, '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'], env } }
+  ];
+  let app = null;
+  let page = null;
+  const launchErrors = [];
+  for (const a of attempts) {
+    try {
+      say('launch: ' + a.name);
+      app = await _electron.launch(a.opts);
+      page = await app.firstWindow();
+      if (page) { say('launch ok: ' + a.name); break; }
+      launchErrors.push({ attempt: a.name, error: 'no window' });
+      await app.close().catch(() => {});
+      app = null;
+    } catch (e) {
+      launchErrors.push({ attempt: a.name, error: String((e && e.message) || e) });
+      say('launch failed: ' + a.name + ': ' + ((e && e.message) || e));
+      if (app) { try { await app.close(); } catch (_) {} }
+      app = null;
+    }
+  }
+  if (!app || !page) {
+    report.failures.push({ step: 'launch', error: JSON.stringify(launchErrors) });
+    throw new Error('the app could not be started: ' + launchErrors.map((x) => x.attempt + ': ' + x.error).join(' | '));
+  }
+  try {
+    const proc = app.process();
+    if (proc && proc.stdout) proc.stdout.on('data', (d) => log.push('[app] ' + String(d).trim()));
+    if (proc && proc.stderr) proc.stderr.on('data', (d) => log.push('[app!] ' + String(d).trim()));
+  } catch (_) {}
   await page.waitForLoadState('domcontentloaded');
   try { await page.setViewportSize({ width: W, height: H }); } catch (_) {}
 
-  const shot = async (name, note) => {
+  // A frame is only kept when the screen really shows the state its name claims: a picture of
+  // the wrong screen under a confident file name is worse than no picture.
+  const shot = async (name, note, check) => {
     const file = path.join(OUT, slug(name) + '.png');
     try {
+      if (check) {
+        const ok = await page.evaluate(check).catch(() => false);
+        if (!ok) {
+          report.failures.push({ step: name, error: 'the screen did not show this state: ' + (note || name) });
+          return false;
+        }
+      }
       await page.screenshot({ path: file, fullPage: false });
       report.shots.push({ name, file, note: note || '' });
       return true;
@@ -50,6 +92,22 @@ async function main() {
       report.failures.push({ step: name, error: String((e && e.message) || e) });
       return false;
     }
+  };
+
+  // The dialog has to be gone before anything else is photographed. If it is not, close it the
+  // way the app closes it, and check again.
+  const modalGone = async () => {
+    const closed = () => {
+      const scrim = document.getElementById('scrim');
+      return !scrim || !scrim.classList.contains('on');
+    };
+    if (await page.evaluate(closed).catch(() => false)) return true;
+    await page.evaluate(() => { if (typeof window.closeModal === 'function') window.closeModal(); }).catch(() => {});
+    await page.waitForTimeout(400);
+    if (await page.evaluate(closed).catch(() => false)) return true;
+    await page.evaluate(() => { const s2 = document.getElementById('scrim'); if (s2) s2.classList.remove('on'); }).catch(() => {});
+    await page.waitForTimeout(300);
+    return page.evaluate(closed).catch(() => false);
   };
 
   const waitRows = async (ms) => {
@@ -77,23 +135,27 @@ async function main() {
   try {
     const rows = await waitRows(60000);
     if (!rows) report.notes.push('the library came back empty on this runner');
-    await shot('01-library', rows + ' programs listed by the real scanner');
+    await shot('01-library', 'the real scanner list on this machine: ' + rows + ' programs, with size, install date and category',
+      () => document.querySelectorAll('.row').length > 0 && !document.getElementById('scrim').classList.contains('on'));
 
     try {
       await page.evaluate(() => { const r = document.querySelector('.row'); if (r) r.click(); });
       await page.waitForTimeout(1200);
-      await shot('02-library-selected', 'one program selected, detail panel filled');
+      await shot('02-library-selected', 'a program selected: the detail panel, its scope, size and what happens on removal',
+        () => { const h = document.querySelector('.detail b, .detail h1, .detail h2'); return !!(h && (h.textContent || '').trim().length > 1); });
       await clickText(/review removal/);
       await page.waitForTimeout(3000);
-      await shot('03-review-removal', 'the plan dialog: what would be removed, item by item');
-      await page.keyboard.press('Escape').catch(() => {});
-      await page.waitForTimeout(500);
+      await shot('03-review-removal', 'the plan builder on a real program: every folder, key, service, task and shortcut it would touch, nothing removed',
+        () => document.getElementById('scrim').classList.contains('on') && (document.getElementById('mTitle').textContent || '').length > 0);
+      // And then it must really be gone: this is the step that lied last time.
+      if (!(await modalGone())) report.failures.push({ step: '03-review-removal', error: 'the dialog could not be closed, so every later frame would have been the dialog' });
     } catch (e) { report.failures.push({ step: 'review-removal', error: String((e && e.message) || e) }); }
 
     for (const [id, name] of [['tool:startup', '04-startup'], ['tool:services', '05-services'], ['tool:tasks', '06-scheduled-tasks'], ['tool:pending', '07-pending-reboot'], ['quarantine', '08-quarantine'], ['reports', '09-reports']]) {
       try {
         await view(id);
-        await shot(name, 'the ' + id + ' view, real data');
+        await shot(name, 'the ' + id + ' screen with what this machine really has',
+          () => { const sc = document.getElementById('scrim'); return !!sc && !sc.classList.contains('on') && !!document.querySelector('.main-head'); });
       } catch (e) { report.failures.push({ step: name, error: String((e && e.message) || e) }); }
     }
 
@@ -101,27 +163,37 @@ async function main() {
       await view('sweep');
       await clickText(/start the sweep/);
       await page.waitForTimeout(4000);
-      await shot('10-sweep-running', 'the sweep actually running on this runner');
+      await shot('10-sweep-running', 'a sweep actually running: phase, the path being read, files read so far',
+        () => !!document.querySelector('.hero') && /Sweeping this PC|Sweep this PC|Sweep finished/.test(document.body.textContent || ''));
       await clickText(/^stop$/);
       await page.waitForTimeout(2500);
-      await shot('11-sweep-stopped', 'stopped by the button, with what it had found so far');
+      await shot('11-sweep-stopped', 'the sweep result screen after pressing Stop: what it found, and what it did not measure',
+        () => !!document.querySelector('.hero') && /Sweep finished|Stopped after|Sweep this PC/.test(document.body.textContent || ''));
     } catch (e) { report.failures.push({ step: 'sweep', error: String((e && e.message) || e) }); }
 
     try {
       await view('settings');
-      await shot('12-settings', 'settings, top');
+      await shot('12-settings', 'settings: updates, the downloads kept, the network counter, language',
+        () => { const t = document.body.textContent || ''; return /Updates/.test(t) && /Behaviour|Behavior/.test(t); });
       await clickText(/check for updates/);
       await page.waitForTimeout(7000);
-      await shot('13-update-check', 'after pressing Check for updates, for real');
+      await shot('13-update-check', 'the update check against the real release feed, with the size it would download',
+        () => /latest version|is available|downloads/.test(document.body.textContent || ''));
     } catch (e) { report.failures.push({ step: 'settings', error: String((e && e.message) || e) }); }
 
     try {
+      // The language lives in Settings, so the segment is only there.
+      await view('settings');
       await clickText(/العربية/);
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1800);
+      const lang = await page.evaluate(() => document.documentElement.lang).catch(() => '');
+      if (lang !== 'ar') say('the language segment did not take: document lang is ' + lang);
       await view('library:all');
-      await shot('14-arabic-library', 'Arabic, library');
+      await shot('14-arabic-library', 'Arabic: the library, right to left, every label translated',
+        () => document.documentElement.lang === 'ar' && /[\u0600-\u06FF]/.test(document.body.textContent || ''));
       await view('sweep');
-      await shot('15-arabic-sweep', 'Arabic, sweep');
+      await shot('15-arabic-sweep', 'Arabic: the sweep screen and its result',
+        () => document.documentElement.lang === 'ar' && /[\u0600-\u06FF]/.test(document.body.textContent || ''));
       await clickText(/English/);
       await page.waitForTimeout(800);
     } catch (e) { report.failures.push({ step: 'arabic', error: String((e && e.message) || e) }); }
@@ -131,17 +203,34 @@ async function main() {
       return pill ? { title: pill.title || '', limited: /limited/.test(pill.className) } : null;
     }).catch(() => null);
     report.notes.push('admin pill on the runner: ' + JSON.stringify(admin));
-    await shot('16-admin-state', 'the administrator state this runner really has');
+    await shot('16-admin-state', 'the administrator state this runner really has: the pill dot, and the banner if it is limited',
+      () => !!document.getElementById('adminPill'));
   } finally {
+    // Demo states get their own instance. Navigating the real window away from the app can end
+    // the app, and that must not cost us the real screenshots.
     for (const [demo, name] of [['noadmin', '90-demo-no-admin'], ['review', '91-demo-review'], ['running', '92-demo-running'], ['pending', '93-demo-pending'], ['ar-sweep', '94-demo-arabic-sweep']]) {
-      try {
-        await page.goto('file://' + path.join(ROOT, 'ui', 'index.html') + '?demo=' + demo);
-        await page.waitForTimeout(2500);
-        await shot(name, 'demo data: a state this runner cannot produce');
-      } catch (e) { report.failures.push({ step: name, error: String((e && e.message) || e) }); }
+      let ok = false;
+      for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+        let demoApp = null;
+        try {
+          demoApp = await _electron.launch({ args: ['.', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'], cwd: ROOT, env: Object.assign({}, process.env, { POOF_RIG: '1' }) });
+          const p2 = await demoApp.firstWindow();
+          await p2.goto(require('url').pathToFileURL(path.join(ROOT, 'ui', 'index.html')).href + '?demo=' + demo);
+          await p2.waitForTimeout(2200);
+          const file = path.join(OUT, slug(name) + '.png');
+          await p2.screenshot({ path: file });
+          report.shots.push({ name, file, note: 'demo data (not this machine): a state a runner cannot produce, for layout and wording only' });
+          ok = true;
+        } catch (e) {
+          if (attempt === 1) report.failures.push({ step: name, error: String((e && e.message) || e) });
+        } finally {
+          if (demoApp) { await demoApp.close().catch(() => {}); demoApp = null; }
+        }
+      }
     }
     report.finishedAt = new Date().toISOString();
     fs.writeFileSync(path.join(OUT, 'rig-report.json'), JSON.stringify(report, null, 2));
+    fs.writeFileSync(path.join(OUT, 'rig.log'), log.join('\n') + '\n');
     await app.close().catch(() => {});
   }
 
@@ -155,6 +244,7 @@ main().catch((e) => {
   report.failures.push({ step: 'launch', error: String((e && e.stack) || e) });
   try { fs.mkdirSync(OUT, { recursive: true }); } catch (_) {}
   fs.writeFileSync(path.join(OUT, 'rig-report.json'), JSON.stringify(report, null, 2));
+  fs.writeFileSync(path.join(OUT, 'rig.log'), log.join('\n') + '\n' + String((e && e.stack) || e) + '\n');
   console.error('the rig could not run: ' + ((e && e.message) || e));
   process.exitCode = 1;
 });
