@@ -227,3 +227,39 @@ test('worker: cancel reaches a running executor and it unwinds', async () => {
   assert.strictEqual(r.result.blocked, 'uninstaller');
   assert.ok(took < 6000, 'stopped in ' + took + 'ms');
 });
+
+test('sweep: an installer file is recognised, a photo is not', () => {
+  const { looksLikeInstaller } = require('../core/sweep');
+  assert.strictEqual(looksLikeInstaller('GlassWire-setup-3.3.9.exe'), true);
+  assert.strictEqual(looksLikeInstaller('dotnet-sdk-8.0.204-win-x64.msi'), true);
+  assert.strictEqual(looksLikeInstaller('holiday.jpg'), false);
+  assert.strictEqual(looksLikeInstaller('notes.txt'), false);
+});
+
+test('sweep: only the folders it is allowed to touch are proposed', () => {
+  const { withinAllowedRoot } = require('../core/sweep');
+  assert.strictEqual(withinAllowedRoot('C:\\Program Files\\SomeApp'), true);
+  assert.strictEqual(withinAllowedRoot('C:\\ProgramData\\SomeApp'), true);
+  assert.strictEqual(withinAllowedRoot('C:\\Windows\\System32'), false);
+  assert.strictEqual(withinAllowedRoot('C:\\Windows\\WinSxS'), false);
+  assert.strictEqual(withinAllowedRoot('D:\\Games'), false);
+});
+
+test('sweep: a sweep finishes and reports its shape', async () => {
+  const { sweep } = require('../core/sweep');
+  const seen = [];
+  const res = await sweep({ apps: [] }, (p) => seen.push(p.phase), () => false);
+  assert.strictEqual(res.state, 'finished');
+  assert.ok(Array.isArray(res.items));
+  assert.ok(Array.isArray(res.skipped));
+  assert.ok(Array.isArray(res.errors));
+  assert.ok(seen.length > 0, 'progress was reported');
+  assert.ok(res.totals && typeof res.totals.items === 'number');
+});
+
+test('sweep: stopping returns what it had, and says it was stopped', async () => {
+  const { sweep } = require('../core/sweep');
+  const res = await sweep({ apps: [] }, () => {}, () => true);
+  assert.strictEqual(res.state, 'stopped');
+  assert.ok(Array.isArray(res.items));
+});

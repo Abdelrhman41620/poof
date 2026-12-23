@@ -46,6 +46,21 @@ parentPort.on('message', async (msg) => {
       const scan = await leftovers.scanAll(msg.app, (phase) => reply({ progress: { phase } }));
       return reply({ ok: true, result: scan });
     }
+    if (type === 'sweep') {
+      const { sweep } = require('./sweep');
+      const ctl = { aborted: false };
+      cancellable = ctl;
+      try {
+        const result = await sweep(
+          msg.opts || {},
+          (p) => reply({ sweepProgress: p }),
+          () => ctl.aborted
+        );
+        return reply({ ok: true, result });
+      } finally {
+        if (cancellable === ctl) cancellable = null;
+      }
+    }
     if (type === 'execute-plan') {
       const { executePlan } = require('./execute');
       const ctl = { aborted: false };

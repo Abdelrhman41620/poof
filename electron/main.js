@@ -45,6 +45,10 @@ function getWorker() {
     }
     const job = jobs.get(msg.id);
     if (!job) return;
+    if (msg.sweepProgress) {
+      if (win) win.webContents.send('plan:event', Object.assign({ kind: 'sweep-progress' }, msg.sweepProgress));
+      return;
+    }
     if (msg.progress) {
       if (win) win.webContents.send('plan:event', { kind: 'scan', phase: msg.progress.phase });
       return;
@@ -174,6 +178,14 @@ ipcMain.handle('apps:scan', async (_e, opts = {}) => {
 });
 
 ipcMain.handle('jobs:cancel', async () => { cancelWorker(); return { ok: true }; });
+
+/* Sweep runs in the same worker: a full disk read must never touch the process that owns
+ * the window, and Stop has to reach it the same way it reaches the executor. */
+ipcMain.handle('sweep:start', async (_e, opts = {}) => {
+  if (!isWin) return { state: 'finished', items: [], totals: { items: 0, bytes: 0, files: 0, byKind: {} }, skipped: [], errors: ['not windows'] };
+  return runJob('sweep', { opts: Object.assign({ selfDir: app.getAppPath(), quarantineDir: paths.quarantine }, opts) }, 3600000);
+});
+ipcMain.handle('sweep:cancel', async () => { requestCancel(); return { ok: true }; });
 
 ipcMain.handle('apps:icon', async (_e, p) => iconFor(p));
 
@@ -360,6 +372,15 @@ async function selftestChecks(out, push) {
     const msi = await ps('msi-info.ps1', ['-ProductCode', '{00000000-0000-0000-0000-000000000000}']);
     push('msi-lookup', !!(msi && msi.ok && typeof msi.packed === 'string' && msi.packed.length === 32), msi && (msi.packed || msi.error));
   } catch (e) { push('msi-lookup', false, e && e.message); }
+
+  // Sweep: the scanner runs on this machine, and every item it proposes can be explained.
+  try {
+    const { sweep } = require('../core/sweep');
+    const sw = await sweep({ apps: [] }, () => {}, () => false);
+    const bad = (sw.items || []).filter((i) => !i.reason || !i.risk || (i.risk !== 'ok' && i.selected));
+    push('sweep-scan', sw.state === 'finished' && bad.length === 0,
+      'items=' + (sw.items || []).length + ' unexplained=' + bad.length + ' bytes=' + sw.totals.bytes + ' ms=' + sw.durationMs);
+  } catch (e) { push('sweep-scan', false, e && e.message); }
 
   // 6: registry key with spaces in its name, backed up and then deleted.
   const keyRoot = 'HKCU\\Software\\POOF Selftest ' + Date.now();
