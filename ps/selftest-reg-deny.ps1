@@ -15,10 +15,10 @@ try {
     if (-not $c) { throw 'could not create the child key' }
     $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
     $sec = $c.GetAccessControl()
-    # RegistryInheritanceFlags has no ObjectInherit: ContainerInherit is the only flag that
-    # exists here. Passing ObjectInherit threw, which is why this check reported made=false
-    # and why the product's own takeover never ran.
-    $deny = New-Object System.Security.AccessControl.RegistryAccessRule($sid, 'FullControl', 'ContainerInherit', 'None', 'Deny')
+    # Deny Delete only. Denying FullControl also denies ReadKey, and then the check could not
+    # read its own ACE back: it blocked the proof along with the delete. Delete is the right
+    # that stops DeleteSubKeyTree, which is what the product has to get past.
+    $deny = New-Object System.Security.AccessControl.RegistryAccessRule($sid, 'Delete', 'ContainerInherit', 'None', 'Deny')
     $sec.AddAccessRule($deny)
     $c.SetAccessControl($sec)
     $c.Close()
@@ -28,11 +28,15 @@ try {
     $probe = $base.OpenSubKey($subChild)
     if (-not $probe) { throw 'the key cannot be opened after the Deny was applied' }
     $back = @($probe.GetAccessControl().GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) |
-        Where-Object { $_.AccessControlType -eq 'Deny' -and $_.IdentityReference.Value -eq $sid.Value })
+        Where-Object {
+            $_.AccessControlType -eq 'Deny' -and
+            $_.IdentityReference.Value -eq $sid.Value -and
+            (([int]$_.RegistryRights -band [int][System.Security.AccessControl.RegistryRights]::Delete) -ne 0)
+        })
     $probe.Close()
     $out.denyApplied = ($back.Count -gt 0)
     $out.ok = $out.denyApplied
-    if (-not $out.denyApplied) { $out.error = 'the Deny ACE is not on the key after SetAccessControl' }
+    if (-not $out.denyApplied) { $out.error = 'no Deny entry for Delete on the key after SetAccessControl' }
 } catch {
     $out.error = $_.Exception.Message
 } finally {

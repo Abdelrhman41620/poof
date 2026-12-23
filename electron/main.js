@@ -351,7 +351,7 @@ async function selftestChecks(out, push) {
     const still = await new Promise((res) => execFile('reg', ['query', child], (err) => res(!err)));
     // Every step is in the detail, so a failure says which one it was and why.
     push('registry-deny', applied && del.status === 'deleted' && !still,
-      'denyApplied=' + applied + (made && made.error ? ' (' + made.error + ')' : '') + ' delete=' + del.status + ' remains=' + still);
+      'denyApplied=' + applied + (made && made.error ? ' (' + made.error + ')' : '') + ' delete=' + del.status + ' states=' + (del.states || '') + ' remains=' + still);
     await new Promise((res) => execFile('reg', ['delete', denyRoot, '/f'], () => res()));
   } catch (e) { push('registry-deny', false, e && e.message); }
 

@@ -27,16 +27,27 @@ function Get-View([string]$v) {
     return [Microsoft.Win32.RegistryView]::Registry64
 }
 
-function Test-Exists([string]$v) {
+function Get-State([string]$v) {
+    # present | absent | unknown. Access denied is not absence, and it is not presence either:
+    # the key can be asked about through its parent, which is usually still readable.
     $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hiveMap[$hive], (Get-View $v))
     try {
-        $k = $base.OpenSubKey($sub, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadSubTree, [System.Security.AccessControl.RegistryRights]::ReadPermissions)
-        if ($k) { $k.Close(); return $true }
-        return $false
-    } catch {
-        # Access denied is not absence: the key is there and we cannot read it. Saying
-        # "gone" here is how a denied key used to be reported as deleted.
-        return $true
+        try {
+            $k = $base.OpenSubKey($sub, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadSubTree, [System.Security.AccessControl.RegistryRights]::ReadPermissions)
+            if ($k) { $k.Close(); return 'present' }
+            return 'absent'
+        } catch {
+            try {
+                $p = $base.OpenSubKey($parentPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadSubTree, [System.Security.AccessControl.RegistryRights]::EnumerateSubKeys)
+                if ($p) {
+                    $names = @($p.GetSubKeyNames())
+                    $p.Close()
+                    if ($names -contains $leaf) { return 'present' }
+                    return 'absent'
+                }
+            } catch { }
+            return 'unknown'
+        }
     } finally { $base.Close() }
 }
 
@@ -96,7 +107,7 @@ $views = if ($View -eq 'auto') { @('64','32') } else { @($View) }
 $deleted = $false
 
 foreach ($v in $views) {
-    if (-not (Test-Exists $v)) { continue }
+    if ((Get-State $v) -eq 'absent') { continue }
     if (Remove-Key $v) { $out.attempts += ($v + ':dotnet-delete:ok'); $deleted = $true; continue }
     $out.attempts += ($v + ':dotnet-delete:fail')
     if (Take-Ownership $v) {
@@ -108,9 +119,16 @@ foreach ($v in $views) {
     }
 }
 
-$stillThere = $false
-foreach ($v in $views) { if (Test-Exists $v) { $stillThere = $true } }
+$states = @()
+foreach ($v in $views) { $states += (Get-State $v) }
+$out.states = ($states -join ',')
+$stillThere = ($states -contains 'present') -or ($states -contains 'unknown')
 if (-not $stillThere) { $out.status = 'deleted' }
 elseif ($deleted) { $out.status = 'partial' }
 else { $out.status = 'denied' }
+if (($states -contains 'unknown') -and -not ($states -contains 'present')) {
+    # Neither the key nor its parent could be read, so the honest answer is "cannot confirm".
+    $out.status = 'unverified'
+    $out.error = ($out.error + ' the key could not be read to confirm it is gone').Trim()
+}
 $out | ConvertTo-Json -Compress -Depth 4
