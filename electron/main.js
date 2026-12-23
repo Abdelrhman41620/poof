@@ -19,6 +19,7 @@ const firmware = require('../core/firmware');
 const settings = require('../core/settings');
 const guard = require('../core/guard');
 const registry = require('../core/registry');
+const update = require('../core/update');
 
 const isWin = process.platform === 'win32';
 
