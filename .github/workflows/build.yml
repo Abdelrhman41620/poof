@@ -27,7 +27,7 @@ jobs:
       - name: Unit tests (pure core, no app, no admin)
         run: npm test
 
-      - name: End to end: a real plan and a real removal on a temp tree
+      - name: "End to end - a real plan and a real removal on a temp tree"
         run: node --test test/e2e-clean.test.js
 
       - name: Build the unpacked app
