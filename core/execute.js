@@ -1,6 +1,7 @@
 'use strict';
 const { spawn } = require('child_process');
 const path = require('path');
+const fs = require('fs');
 const files = require('./files');
 const locks = require('./locks');
 const registry = require('./registry');
@@ -9,6 +10,7 @@ const quarantine = require('./quarantine');
 const paths = require('./paths');
 const { runJson } = require('./ps');
 const verify = require('./verify');
+const safety = require('./safety');
 
 // Arguments are always passed as an array. Windows quoting is the child's problem, not
 // ours: a name with a space must reach the program as one argument, not as a literal quote.
@@ -28,6 +30,38 @@ function runExe(exe, args, opts = {}) {
     child.on('error', () => done(-1));
     child.on('close', (code) => done(code));
   });
+}
+
+/** A bare "msiexec.exe" has to become a real path before anything can run or sign-check it. */
+function resolveExe(exe) {
+  const name = String(exe || '');
+  if (!name || name.indexOf('\\') !== -1 || name.indexOf('/') !== -1) return name;
+  if (!/\.exe$/i.test(name)) return name;
+  const root = process.env.SystemRoot || 'C:\\Windows';
+  const full = path.join(root, 'System32', name);
+  try { if (fs.existsSync(full)) return full; } catch (_) {}
+  return name;
+}
+
+/**
+ * After an uninstaller runs, ask the machine whether the program is actually gone.
+ * The uninstall entry is the authority: an uninstaller that leaves a folder of empty
+ * folders behind has still removed the program, and re-running it would be wrong.
+ */
+async function stillInstalled(plan) {
+  const key = String(plan.app.keyPath || '').trim();
+  if (key) {
+    const res = await runJson('reg-exists.ps1', ['-Key', key], { timeout: 30000 });
+    if (res && res.exists) return { present: true, why: 'its uninstall entry is still registered' };
+  }
+  const loc = String(plan.app.installLocation || '').replace(/["']/g, '').trim();
+  if (loc && loc.length > 2 && files.exists(loc)) {
+    let names = [];
+    try { names = fs.readdirSync(loc); } catch (_) { names = []; }
+    const program = names.find((n) => /\.exe$/i.test(n));
+    if (program) return { present: true, why: 'an executable is still in ' + loc };
+  }
+  return { present: false, why: '' };
 }
 
 async function executeInner(plan, ctx = {}, onEvent = () => {}) {
@@ -112,7 +146,7 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
     }
   }
 
-  const unStep = stepOf('uninstaller', 'run-uninstaller');
+  const unStep = plan.steps.find((st) => st.kind === 'run-uninstaller' || st.kind === 'run-msi');
   if (selected(unStep)) {
     onEvent({ kind: 'phase', phase: 'stop-processes' });
     const loc = plan.app.installLocation;
@@ -126,26 +160,66 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
         push({ kind: 'process', pid: h.pid, name: h.name, stopped: r.stopped, reason: r.reason });
       }
     }
-    onEvent({ kind: 'phase', phase: 'uninstaller' });
-    push({ kind: 'uninstaller-start', exe: unStep.exe, args: unStep.args });
-    const run = await runExe(unStep.exe, unStep.args, { timeout: 900000, shouldAbort: aborted });
-    // msiexec reports 3010 (success, restart required) and 1641 (success, restarting).
-    // Both are a successful removal; treating them as failure would block every MSI.
-    const rebootCode = run.code === 3010 || run.code === 1641;
-    const okCode = run.code === 0 || rebootCode;
-    push({ kind: 'uninstaller', ok: okCode && !run.killed, code: run.code, killed: !!run.killed, reboot: rebootCode, output: String(run.out || '').slice(-4000) });
-    if (okCode && !run.killed && rebootCode) {
-      result.rebootRequired = true;
-      result.uninstallerReboot = true;
-      result.counts.uninstaller = 1;
-    }
-    if (run.killed || !okCode) {
-      result.blocked = 'uninstaller';
-      result.blockedReason = run.killed
-        ? 'The uninstaller was stopped, so nothing else was touched.'
-        : "The program's own uninstaller failed (exit code " + run.code + '), so POOF stopped instead of force-deleting underneath it.';
+
+    const exe = resolveExe(unStep.kind === 'run-msi' ? 'msiexec.exe' : unStep.exe);
+    // Before anything runs as administrator, ask what it is. A tampered binary stops the
+    // run; an unsigned one is reported and left to the decision he already made.
+    const sig = await runJson('signature.ps1', ['-Path', exe], { timeout: 30000 });
+    const sigStatus = (sig && sig.status) || 'Unknown';
+    push({ kind: 'signature', exe, status: sigStatus, signer: (sig && sig.signer) || '', issuer: (sig && sig.issuer) || '' });
+    if (sigStatus === 'Invalid' || sigStatus === 'HashMismatch') {
+      result.blocked = 'signature';
+      result.blockedReason = 'The uninstaller (' + exe + ') has an invalid signature, so POOF will not run it as administrator.';
       result.finishedAt = new Date().toISOString();
-      onEvent({ kind: 'blocked', reason: 'uninstaller', detail: { code: run.code, killed: !!run.killed } });
+      onEvent({ kind: 'blocked', reason: 'signature', detail: { exe, status: sigStatus } });
+      return result;
+    }
+
+    onEvent({ kind: 'phase', phase: 'uninstaller' });
+    const runOnce = async (args) => {
+      push({ kind: 'uninstaller-start', exe, args });
+      const run = await runExe(exe, args, { timeout: 900000, shouldAbort: aborted });
+      // msiexec reports 3010 (success, restart required) and 1641 (success, restarting).
+      const rebootCode = run.code === 3010 || run.code === 1641;
+      const okCode = run.code === 0 || rebootCode;
+      push({ kind: 'uninstaller', ok: okCode && !run.killed, code: run.code, killed: !!run.killed, reboot: rebootCode, output: String(run.out || '').slice(-4000) });
+      if (okCode && !run.killed && rebootCode) {
+        result.rebootRequired = true;
+        result.uninstallerReboot = true;
+        result.counts.uninstaller = 1;
+      }
+      return { ok: okCode && !run.killed, code: run.code, killed: !!run.killed };
+    };
+
+    const quietArgs = unStep.kind === 'run-msi' ? unStep.quietArgs : (Array.isArray(unStep.quiet) ? unStep.quiet : null);
+    const normalArgs = unStep.kind === 'run-msi' ? unStep.normalArgs : (unStep.args || []);
+    const attempts = [];
+    let attempt = null;
+    if (quietArgs) {
+      attempt = await runOnce(quietArgs);
+      attempts.push({ mode: 'quiet', ok: attempt.ok, code: attempt.code });
+    }
+    if (!attempt || !attempt.ok) {
+      attempt = await runOnce(normalArgs);
+      attempts.push({ mode: attempts.length ? 'normal-fallback' : 'normal', ok: attempt.ok, code: attempt.code });
+    } else {
+      // Quiet said yes. Prove it: a silent switch that is ignored still exits 0.
+      const after = await stillInstalled(plan);
+      if (after.present) {
+        push({ kind: 'uninstaller-verify', ok: false, message: 'quiet uninstall finished but ' + after.why });
+        attempt = await runOnce(normalArgs);
+        attempts.push({ mode: 'normal-fallback', ok: attempt.ok, code: attempt.code });
+      }
+    }
+    result.uninstallAttempts = attempts;
+
+    if (!attempt.ok) {
+      result.blocked = 'uninstaller';
+      result.blockedReason = attempt.killed
+        ? 'The uninstaller was stopped, so nothing else was touched.'
+        : "The program's own uninstaller failed (exit code " + attempt.code + '), so POOF stopped instead of force-deleting underneath it.';
+      result.finishedAt = new Date().toISOString();
+      onEvent({ kind: 'blocked', reason: 'uninstaller', detail: { code: attempt.code, killed: !!attempt.killed } });
       return result;
     }
     await new Promise((r) => setTimeout(r, 1200));
@@ -170,6 +244,19 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
       if (item.selected === false) continue;
       if (aborted()) { result.aborted = true; break; }
       if (!files.exists(item.path)) { push({ kind: 'path', path: item.path, status: 'missing' }); continue; }
+      // Another installed program living inside this folder makes it shared, not leftover.
+      const shared = (ctx.apps || []).find((a) => {
+        if (!a || !a.installLocation) return false;
+        if (a.name && plan.app && a.name === plan.app.name) return false;
+        const n = safety.norm(a.installLocation);
+        const target = safety.norm(item.path);
+        return n && target && (n === target || n.startsWith(target + '\\'));
+      });
+      if (shared) {
+        push({ kind: 'path', path: item.path, status: 'shared', reason: 'another program lives here: ' + shared.name });
+        result.counts.refused++;
+        continue;
+      }
       let done = false;
       if (useQuarantine) {
         const q = await quarantine.quarantineItem(item.path, result.quarantineBatch, plan.app.name);
@@ -200,6 +287,28 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
         else if (r.status === 'refused' || r.status === 'needs-confirmation' || r.status === 'invalid') result.counts.refused++;
         else result.counts.failed++;
         push({ kind: 'path', path: item.path, status: r.status, bytes: item.bytes, reason: r.reason || '', blocked: r.blockedProcesses || [] });
+      }
+    }
+  }
+
+  // A vendor folder that held only this program is a leftover too, and it is invisible in
+  // the review because it was not empty when the plan was built.
+  if (selected(pathStep)) {
+    const emptied = new Set();
+    for (const entry of result.steps) {
+      if (entry.kind !== 'path' || entry.status !== 'deleted' || !entry.path) continue;
+      let parent = path.dirname(entry.path);
+      for (let up = 0; up < 2; up++) {
+        if (!parent || !files.exists(parent)) break;
+        const guard = safety.assessPath(parent, { selfDir: ctx.selfDir, quarantineDir: paths.quarantine });
+        if (guard.level !== 'ok') break;
+        let empty = false;
+        try { empty = fs.readdirSync(parent).length === 0; } catch (_) { break; }
+        if (!empty) break;
+        if (emptied.has(parent)) break;
+        const r = await files.removePath(parent, { selfDir: ctx.selfDir, deferToReboot: false, stopHolders: false });
+        if (r.status === 'deleted') { emptied.add(parent); push({ kind: 'vendor-folder', path: parent, ok: true }); result.counts.deleted++; }
+        parent = path.dirname(parent);
       }
     }
   }

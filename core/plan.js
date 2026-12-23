@@ -11,6 +11,17 @@ function splitArgs(text) {
   return out;
 }
 
+/** The ProductCode of an MSI product, from its uninstall key or its command line. */
+function msiProductCode(app) {
+  const key = String((app && app.keyPath) || '');
+  const fromKey = key.match(/\{([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})\}/);
+  if (fromKey) return '{' + fromKey[1].toUpperCase() + '}';
+  const line = String((app && app.uninstallString) || '') + ' ' + String((app && app.quietUninstallString) || '');
+  const m = line.match(/\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}/);
+  if (m && /msiexec/i.test(line)) return m[0].toUpperCase();
+  return '';
+}
+
 function parseUninstall(cmd) {
   const raw = String(cmd || '').trim();
   if (!raw) return null;
@@ -28,15 +39,34 @@ function buildPlan(app, scan, opts = {}) {
   const steps = [];
   const warnings = [];
 
-  const uninstall = parseUninstall(opts.useQuiet && app.quietUninstallString ? app.quietUninstallString : app.uninstallString);
-  if (uninstall) {
+  const productCode = msiProductCode(app);
+  const normal = parseUninstall(app.uninstallString);
+  const quiet = parseUninstall(app.quietUninstallString);
+  if (productCode) {
+    // An MSI is removed by the installer service, with the product code, not by guessing at
+    // a command line. /qn is quiet, /norestart leaves the restart to us.
+    steps.push({
+      id: 'uninstaller',
+      kind: 'run-msi',
+      label: 'Remove the MSI package',
+      detail: 'msiexec /x ' + productCode + ' /qn /norestart',
+      productCode,
+      exe: 'msiexec.exe',
+      quietArgs: ['/x', productCode, '/qn', '/norestart'],
+      // If the quiet pass fails, the fallback still shows progress but asks for nothing: basic UI.
+      normalArgs: ['/x', productCode, '/qb', '/norestart'],
+      selected: opts.runUninstaller !== false
+    });
+  } else if (normal) {
     steps.push({
       id: 'uninstaller',
       kind: 'run-uninstaller',
       label: 'Run the program\'s own uninstaller',
-      detail: uninstall.exe + (uninstall.args.length ? ' ' + uninstall.args.join(' ') : ''),
-      exe: uninstall.exe,
-      args: uninstall.args,
+      detail: normal.exe + (normal.args.length ? ' ' + normal.args.join(' ') : ''),
+      exe: normal.exe,
+      args: normal.args,
+      // A documented silent switch first, the normal uninstaller as the fallback.
+      quiet: quiet && quiet.exe.toLowerCase() === normal.exe.toLowerCase() ? quiet.args : null,
       selected: opts.runUninstaller !== false
     });
   }
@@ -176,4 +206,4 @@ function buildPlan(app, scan, opts = {}) {
   };
 }
 
-module.exports = { buildPlan, parseUninstall, splitArgs };
+module.exports = { buildPlan, parseUninstall, splitArgs, msiProductCode };

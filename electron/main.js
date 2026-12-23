@@ -11,15 +11,17 @@ const elevate = require('../core/elevate');
 const quarantine = require('../core/quarantine');
 const files = require('../core/files');
 const paths = require('../core/paths');
-const { writeReport } = require('../core/report');
+const report = require('../core/report');
+const { writeReport } = report;
 const restore = require('../core/restore');
+const pending = require('../core/pending');
 const { Worker } = require('worker_threads');
 const { runJson } = require('../core/ps');
 const firmware = require('../core/firmware');
 const settings = require('../core/settings');
 const guard = require('../core/guard');
-const registry = require('../core/registry');
 const update = require('../core/update');
+const registry = require('../core/registry');
 
 const isWin = process.platform === 'win32';
 
@@ -241,7 +243,12 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
     return { blocked: false, counts: { deleted: 0, quarantined: 0, failed: 0 }, bytesFreed: 0, skippedUninstall: uninstallItems.length, refusedDanger };
   }
   const elev = await elevate.detect();
-  const result = await runJob('execute-plan', { plan, selfDir: app.getAppPath(), isAdmin: !!(elev && elev.isAdmin) }, 3600000);
+  const result = await runJob('execute-plan', {
+    plan,
+    selfDir: app.getAppPath(),
+    isAdmin: !!(elev && elev.isAdmin),
+    apps: appListForGuard()
+  }, 3600000);
   const rep = writeReport(result, plan);
   result.report = rep;
   result.skippedUninstall = uninstallItems.length;
@@ -327,11 +334,25 @@ ipcMain.handle('plan:execute', async (_e, payload = {}) => {
   // The executor runs in the worker thread. This call returns when it is finished, but
   // it does not block the window: the main process is free while it waits.
   const elev = await elevate.detect();
-  const result = await runJob('execute-plan', { plan, selfDir: app.getAppPath(), isAdmin: !!(elev && elev.isAdmin) }, 3600000);
+  const result = await runJob('execute-plan', {
+    plan,
+    selfDir: app.getAppPath(),
+    isAdmin: !!(elev && elev.isAdmin),
+    apps: appListForGuard()
+  }, 3600000);
   const rep = writeReport(result, plan);
   result.report = rep;
   return result;
 });
+
+/* The installed programs, as the executor needs them: a name and where it lives. */
+function appListForGuard() {
+  try {
+    const cached = scanner.cached();
+    const list = (cached && cached.apps) || [];
+    return list.map((a) => ({ name: a.name, installLocation: a.installLocation })).filter((a) => a.installLocation);
+  } catch (_) { return []; }
+}
 
 ipcMain.handle('plan:abort', async () => { requestCancel(); return { ok: true }; });
 
@@ -401,6 +422,24 @@ ipcMain.handle('tools:open-path', async (_e, p) => {
   const target = fs.existsSync(p) ? p : path.dirname(p);
   shell.showItemInFolder(target);
   return { ok: true };
+});
+
+ipcMain.handle('tools:pending', async () => (isWin ? pending.list() : { count: 0, items: [], error: 'not windows' }));
+ipcMain.handle('tools:pending-clear', async (_e, paths0) => (isWin ? pending.clear(paths0 || []) : { ok: false, error: 'not windows' }));
+
+ipcMain.handle('restore:points', async () => (isWin ? restore.points() : { points: [], error: 'not windows' }));
+ipcMain.handle('restore:remove', async (_e, seq) => (isWin ? restore.remove(seq) : { ok: false, error: 'not windows' }));
+ipcMain.handle('restore:remove-all', async () => (isWin ? restore.removeAll() : { ok: false, error: 'not windows' }));
+
+ipcMain.handle('tools:export-csv', async (_e, payload = {}) => {
+  const result = payload.result;
+  if (!result) return { ok: false, error: 'nothing to export' };
+  try {
+    const out = report.exportCsv(result, payload.plan || null);
+    return { ok: true, path: out.csv };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
 });
 
 ipcMain.handle('tools:report', async (_e, p) => {
@@ -638,7 +677,11 @@ async function selftestChecks(out, push) {
   } catch (e) { push('firmware-read', false, (e && e.message) || e); }
 }
 
-if (process.argv.includes('--apply-update')) {
+const cli = require('./cli');
+
+if (cli.maybeRun(process.argv)) {
+  // Headless: no window, no tray, no window event wiring. The CLI runs the same engine.
+} else if (process.argv.includes('--apply-update')) {
   const idx = process.argv.indexOf('--apply-update');
   const file = process.argv[idx + 1];
   app.whenReady().then(async () => {

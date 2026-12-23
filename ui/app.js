@@ -43,7 +43,7 @@ const L = {
     programs: 'Programs', tools: 'Tools', safety: 'Safety',
     all: 'All programs', apps: 'Your apps', windows: 'Windows', store: 'Store',
     leftovers: 'Leftovers', startup: 'Startup', services: 'Services', tasks: 'Scheduled tasks', sweep: 'Sweep',
-    quarantine: 'Quarantine', reports: 'Reports', settings: 'Settings',
+    quarantine: 'Quarantine', reports: 'Reports', settings: 'Settings', pending: 'Pending reboot',
     search: 'Search installed programs', remove: 'Remove', review: 'Review removal',
     admin: 'Administrator', limited: 'Running without admin — click to restart'
   },
@@ -51,7 +51,7 @@ const L = {
     programs: 'البرامج', tools: 'الأدوات', safety: 'الأمان',
     all: 'كل البرامج', apps: 'برامجك', windows: 'ويندوز', store: 'المتجر',
     leftovers: 'البقايا', startup: 'بدء التشغيل', services: 'الخدمات', tasks: 'المهام المجدولة', sweep: 'البواقي',
-    quarantine: 'الحجر', reports: 'التقارير', settings: 'الإعدادات',
+    quarantine: 'الحجر', reports: 'التقارير', settings: 'الإعدادات', pending: 'بانتظار إعادة التشغيل',
     search: 'ابحث في البرامج المثبتة', remove: 'إزالة', review: 'مراجعة الإزالة',
     admin: 'مسؤول', limited: 'بدون صلاحيات — اضغط لإعادة التشغيل'
   }
@@ -101,6 +101,7 @@ const RAIL = [
     { id: 'tool:startup', icon: 'i-bolt', key: 'startup' },
     { id: 'tool:services', icon: 'i-wrench', key: 'services' },
     { id: 'tool:tasks', icon: 'i-clock', key: 'tasks' },
+    { id: 'tool:pending', icon: 'i-refresh', key: 'pending' },
     { id: 'tool:leftovers', icon: 'i-spark', key: 'leftovers' }
   ] },
   { group: 'safety', items: [
@@ -143,6 +144,7 @@ function countFor(id) {
     return S.apps.filter((a) => a.category === cat).length;
   }
   if (id === 'quarantine' && S.tools.quarantine) return S.tools.quarantine.length;
+  if (id === 'tool:pending' && S.tools.pending) return S.tools.pending.length || null;
   return null;
 }
 
@@ -153,7 +155,7 @@ function setView(id) {
   renderRail();
   renderMain();
   renderDetail();
-  if (id === 'tool:startup' || id === 'tool:services' || id === 'tool:tasks' || id === 'quarantine') loadTool(id);
+  if (id === 'tool:startup' || id === 'tool:services' || id === 'tool:tasks' || id === 'tool:pending' || id === 'quarantine') loadTool(id);
 }
 
 /* ---------------- main ---------------- */
@@ -389,16 +391,112 @@ function renderSideInfo(d) {
   d.appendChild(card);
 }
 
+/* ---------------- pending reboot ---------------- */
+function renderPending(main) {
+  const items = S.tools.pending || [];
+  const actions = [];
+
+  const refresh = el('button', 'btn');
+  refresh.appendChild(icon('i-refresh'));
+  refresh.appendChild(el('span', '', 'Refresh'));
+  refresh.onclick = () => loadTool('tool:pending');
+  actions.push(refresh);
+
+  if (items.length && !S.tools.pendingError) {
+    const clear = el('button', 'btn');
+    clear.appendChild(icon('i-trash'));
+    clear.appendChild(el('span', '', 'Clear queue'));
+    clear.onclick = () => confirmClearPending(items);
+    actions.push(clear);
+  }
+
+  main.appendChild(head(
+    'Pending reboot',
+    items.length
+      ? items.length + (items.length === 1 ? ' entry Windows will act on' : ' entries Windows will act on') + ' at the next restart. Clearing the queue leaves the files where they are.'
+      : 'Windows holds these until the next restart. Nothing here is guesswork: this is the real queue.',
+    actions
+  ));
+
+  const rows = el('div', 'tool-rows');
+  if (S.tools.pendingError) {
+    rows.appendChild(el('div', 'empty', S.tools.pendingError));
+    main.appendChild(rows);
+    return;
+  }
+  if (!items.length) {
+    rows.appendChild(el('div', 'empty', 'Nothing is waiting for a restart. When POOF has to leave a file for Windows to delete, it shows up here.'));
+    main.appendChild(rows);
+    return;
+  }
+
+  items.forEach((it) => {
+    const r = el('div', 'trow');
+    const txt = el('div', 'txt');
+    txt.appendChild(el('b', '', it.path));
+    txt.appendChild(el('small', '', it.source === 'run-once' ? 'POOF runs this once, at the next sign-in' : 'queued by an uninstaller, or by POOF'));
+    r.appendChild(txt);
+    r.appendChild(el('div', 'state warn', it.operation || 'queued'));
+    rows.appendChild(r);
+  });
+  main.appendChild(rows);
+}
+
+function confirmClearPending(items) {
+  openModal('Clear the pending queue?', 'The queue goes away. The files it was going to delete stay on disk, where you can still see them.');
+  const body = $('#mBody');
+  const list = el('div', 'verify');
+  items.forEach((it) => {
+    const row = el('div', 'item');
+    row.appendChild(el('span', 'state off', it.operation || 'queued'));
+    row.appendChild(el('div', 'txt', it.path));
+    list.appendChild(row);
+  });
+  body.appendChild(list);
+
+  const f = $('#mFoot');
+  f.innerHTML = '';
+  const cancel = el('button', 'btn', 'Leave it');
+  cancel.onclick = closeModal;
+  const go = el('button', 'btn danger', 'Clear');
+  go.onclick = async () => {
+    go.disabled = true;
+    go.textContent = 'Clearing…';
+    const r = await api.tools.pendingClear([]);
+    if (!r || !r.ok) {
+      go.disabled = false;
+      go.textContent = 'Clear';
+      toast((r && r.error) || 'Could not clear the queue');
+      return;
+    }
+    toast('Cleared ' + (r.removed || 0) + (r.removed === 1 ? ' entry' : ' entries'));
+    closeModal();
+    S.tools.pending = null;
+    loadTool('tool:pending');
+  };
+  f.appendChild(el('div', 'safe', ''));
+  f.appendChild(cancel);
+  f.appendChild(go);
+}
+
 /* ---------------- tools ---------------- */
 async function loadTool(id) {
   const kind = id.split(':')[1];
   if (kind === 'startup' && !S.tools.startup) { S.tools.startup = await api.tools.startup(); renderMain(); }
   if (kind === 'services' && !S.tools.services) { S.tools.services = await api.tools.services(); renderMain(); }
   if (kind === 'tasks' && !S.tools.tasks) { S.tools.tasks = await api.tools.tasks(); renderMain(); }
+  if (kind === 'pending') {
+    const r = await api.tools.pending();
+    S.tools.pending = (r && r.items) || [];
+    S.tools.pendingError = (r && r.error) || '';
+    renderMain();
+    renderRail();
+  }
   if (id === 'quarantine') { S.tools.quarantine = await api.quarantine.list(); renderMain(); renderRail(); }
 }
 
 function renderTool(main, kind) {
+  if (kind === 'pending') return renderPending(main);
   const map = {
     startup: { title: 'Startup', sub: 'Turn an entry off without deleting it — it can always be turned back on.', data: S.tools.startup },
     services: { title: 'Services', sub: 'Background services registered on this machine.', data: S.tools.services },
@@ -1214,7 +1312,68 @@ function renderSettings(main) {
 
   section('Where things live', [row('Quarantine folder', 'Where removed files wait for you', pathWrap)]);
 
+  const manage = el('button', 'btn');
+  manage.appendChild(icon('i-shield'));
+  manage.appendChild(el('span', '', 'Manage'));
+  manage.onclick = openRestorePoints;
+  section('Restore points', [
+    row('Points POOF made', 'Only the ones POOF created, never yours', manage)
+  ]);
+
   main.appendChild(wrap);
+}
+
+/* The points POOF made, listed from Windows, deleted one at a time. */
+async function openRestorePoints() {
+  openModal('Restore points POOF made', 'Deleting one only frees space. Windows keeps making its own.');
+  const body = $('#mBody');
+  body.appendChild(el('div', 'plog', 'reading the list from Windows…'));
+  const r = await api.restore.points();
+  body.innerHTML = '';
+  const list = el('div', 'verify');
+
+  if (!r || !r.points || !r.points.length) {
+    body.appendChild(el('div', 'empty', (r && r.error) || 'POOF has not made any restore points yet.'));
+  } else {
+    r.points.forEach((pt) => {
+      const row = el('div', 'trow');
+      const txt = el('div', 'txt');
+      txt.appendChild(el('b', '', pt.description || 'POOF'));
+      txt.appendChild(el('small', '', 'made ' + String(pt.created || '').slice(0, 19).replace('T', ' ')));
+      row.appendChild(txt);
+      const del = el('button', 'btn small', 'Delete');
+      del.onclick = async () => {
+        del.disabled = true;
+        del.textContent = 'Deleting…';
+        const out = await api.restore.remove(pt.sequence);
+        if (out && out.ok) { toast('Deleted'); row.remove(); }
+        else { del.disabled = false; del.textContent = 'Delete'; toast((out && out.error) || 'Could not delete it'); }
+      };
+      row.appendChild(del);
+      list.appendChild(row);
+    });
+    body.appendChild(list);
+  }
+
+  const f = $('#mFoot');
+  f.innerHTML = '';
+  if (r && r.points && r.points.length > 1) {
+    const all = el('button', 'btn danger', 'Delete all');
+    all.onclick = async () => {
+      all.disabled = true;
+      all.textContent = 'Deleting…';
+      const out = await api.restore.removeAll();
+      toast((out && out.deleted ? 'Deleted ' + out.deleted : 'Nothing deleted') + (out && out.error ? ' · ' + out.error : ''));
+      closeModal();
+    };
+    f.appendChild(el('div', 'safe', ''));
+    f.appendChild(all);
+  } else {
+    f.appendChild(el('div', 'safe', ''));
+  }
+  const done = el('button', 'btn primary', 'Done');
+  done.onclick = closeModal;
+  f.appendChild(done);
 }
 
 async function saveSettings() {
@@ -1537,9 +1696,20 @@ function renderResult(results, opts) {
   open.appendChild(icon('i-doc'));
   open.appendChild(el('span', '', 'Open report'));
   open.onclick = () => { const r = results[0] && results[0].report; if (r) api.tools.report(r.html); };
+  const csv = el('button', 'btn');
+  csv.appendChild(icon('i-download'));
+  csv.appendChild(el('span', '', 'Export CSV'));
+  csv.onclick = async () => {
+    const r = results[0];
+    if (!r) return;
+    const out = await api.tools.exportCsv(r, S.lastPlan || null);
+    if (out && out.ok) toast('Saved to ' + out.path);
+    else toast((out && out.error) || 'Could not export');
+  };
   const done = el('button', 'btn primary', 'Done');
   done.onclick = () => { closeModal(); loadApps(true); };
   foot.appendChild(el('div', 'safe', ''));
+  foot.appendChild(csv);
   foot.appendChild(open);
   foot.appendChild(done);
 }

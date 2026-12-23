@@ -11,7 +11,7 @@ const path = require('path');
 
 const { planDelete, STEP } = require('../core/delete-plan');
 const safety = require('../core/safety');
-const { parseUninstall, buildPlan } = require('../core/plan');
+const { parseUninstall, buildPlan, msiProductCode } = require('../core/plan');
 const verify = require('../core/verify');
 
 const ids = (p) => p.steps.map((s) => s.id);
@@ -249,10 +249,9 @@ test('sweep: a sweep finishes and reports its shape', async () => {
   const { sweep } = require('../core/sweep');
   const seen = [];
   const res = await sweep({ apps: [], deadlineMs: 1500 }, (p) => seen.push(p.phase), () => false);
-  // A bounded sweep either finishes or stops when the deadline lands; both
-  // must come back with the same shape. The Windows runner scans more than
-  // a Linux box, so asserting 'finished' here was asserting the machine.
-  assert.ok(['finished', 'stopped'].includes(res.state), 'bounded sweep state: ' + res.state);
+  // On a runner that has more to read than this machine, the deadline can stop it: both
+  // answers are correct as long as the shape is right.
+  assert.ok(res.state === 'finished' || res.state === 'stopped', 'state was ' + res.state);
   assert.ok(Array.isArray(res.items));
   assert.ok(Array.isArray(res.skipped));
   assert.ok(Array.isArray(res.errors));
@@ -284,4 +283,99 @@ test('update: a sums file with no entry can never install', () => {
   const map = parseSums('Windows Registry Editor\n');
   assert.strictEqual(map.size, 0);
   assert.strictEqual(map.get('poof-setup-4.2.0.exe'), undefined);
+});
+
+/* ---------------- Phase B: MSI, quiet fallback, sizes, dead entries, the CLI ---------------- */
+
+test('msi: the product code is read from the uninstall string, and only when there is one', () => {
+  const code = '{1A2B3C4D-1111-2222-3333-444455556666}';
+  assert.equal(msiProductCode({ uninstallString: 'MsiExec.exe /I' + code }), code);
+  assert.equal(msiProductCode({ uninstallString: 'MsiExec.exe /X' + code }), code);
+  assert.equal(msiProductCode({ uninstallString: 'msiexec /x ' + code.toLowerCase() }), code);
+  assert.equal(msiProductCode({ uninstallString: 'C:\\Program Files\\App\\uninst.exe' }), '');
+  assert.equal(msiProductCode({}), '');
+});
+
+test('msi: an MSI is removed by the installer service, quietly, with the code', () => {
+  const code = '{1A2B3C4D-1111-2222-3333-444455556666}';
+  const plan = buildPlan({ name: 'Thing', uninstallString: 'MsiExec.exe /I' + code, quietUninstallString: '' }, {}, {});
+  const step = plan.steps.find((x) => x.kind === 'run-msi');
+  assert.ok(step, 'an MSI gets its own step kind');
+  assert.equal(step.productCode, code);
+  assert.match(step.quietArgs.join(' '), /\/qn/);
+  assert.match(step.quietArgs.join(' '), /\/norestart/);
+  assert.ok(step.normalArgs.join(' ').indexOf('/qb') !== -1 || step.normalArgs.join(' ').indexOf('/qf') !== -1);
+});
+
+test('uninstaller: the quiet command is offered first, the normal one is kept as the fallback', () => {
+  const app = {
+    name: 'Thing',
+    uninstallString: 'C:\\Program Files\\Thing\\uninst.exe /gui',
+    quietUninstallString: 'C:\\Program Files\\Thing\\uninst.exe /S'
+  };
+  const plan = buildPlan(app, {}, {});
+  const step = plan.steps.find((x) => x.kind === 'run-uninstaller');
+  assert.ok(step, 'a plain uninstaller still gets a step');
+  assert.equal(step.exe, 'C:\\Program Files\\Thing\\uninst.exe');
+  assert.deepEqual(step.quiet, ['/S'], 'the quiet arguments are what the vendor declared');
+  assert.ok(step.args.join(' ').indexOf('/gui') !== -1, 'the normal command line is still there to fall back to');
+});
+
+test('sizes: the cache key ignores case and a trailing separator', () => {
+  const sizes = require('../core/sizecache');
+  assert.equal(sizes.key('C:\\Program Files\\App\\'), sizes.key('c:\\program files\\app'));
+  assert.equal(sizes.key(''), '');
+});
+
+test('sizes: a measured size is preferred, and a walk counts what is there', () => {
+  const sizes = require('../core/sizecache');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-size-'));
+  fs.mkdirSync(path.join(dir, 'sub'));
+  fs.writeFileSync(path.join(dir, 'a.bin'), Buffer.alloc(1024));
+  fs.writeFileSync(path.join(dir, 'sub', 'b.bin'), Buffer.alloc(2048));
+  const m = sizes.walk(dir, Date.now() + 5000);
+  assert.equal(m.bytes, 3072);
+  assert.equal(m.files, 2);
+  assert.equal(m.truncated, false);
+});
+
+test('dead entries: an uninstall entry with no folder and no uninstaller is offered, a live one is not', async () => {
+  const leftovers = require('../core/leftovers');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-dead-'));
+  const live = path.join(dir, 'live');
+  fs.mkdirSync(live);
+  const exe = path.join(live, 'uninst.exe');
+  fs.writeFileSync(exe, 'x');
+  const scanner = require('../core/scanner');
+  const original = scanner.cached;
+  scanner.cached = () => ({
+    apps: [
+      { name: 'Gone', keyPath: 'HKLM\\...\\Gone', installLocation: path.join(dir, 'gone'), uninstallString: '"' + path.join(dir, 'gone', 'uninst.exe') + '"' },
+      { name: 'Live', keyPath: 'HKLM\\...\\Live', installLocation: live, uninstallString: '"' + exe + '"' }
+    ]
+  });
+  try {
+    const dead = await leftovers.scanDeadEntries();
+    assert.equal(dead.length, 1);
+    assert.equal(dead[0].name, 'Gone');
+    assert.match(dead[0].reason, /does not exist/);
+  } finally {
+    scanner.cached = original;
+  }
+});
+
+test('cli: a name matches exactly first, then by prefix, then by substring', () => {
+  const { findApps } = require('../electron/cli');
+  const apps = [{ name: 'Glass' }, { name: 'GlassWire' }, { name: 'Looking Glass' }];
+  assert.deepEqual(findApps(apps, 'glass').map((a) => a.name), ['Glass'], 'the exact name wins');
+  assert.deepEqual(findApps(apps, 'glassw').map((a) => a.name), ['GlassWire'], 'then a prefix');
+  assert.deepEqual(findApps(apps, 'looking').map((a) => a.name), ['Looking Glass'], 'then anywhere in the name');
+  assert.deepEqual(findApps(apps, '').map((a) => a.name), [], 'an empty query matches nothing');
+});
+
+test('the scripts the new paths call are all present', () => {
+  const root = path.join(__dirname, '..', 'ps');
+  for (const f of ['signature.ps1', 'pending-list.ps1', 'pending-clear.ps1', 'restore-points.ps1']) {
+    assert.ok(fs.existsSync(path.join(root, f)), f + ' must exist');
+  }
 });

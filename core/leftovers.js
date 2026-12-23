@@ -4,6 +4,10 @@ const path = require('path');
 const { runJson } = require('./ps');
 const safety = require('./safety');
 
+function exists(p) {
+  try { return fs.existsSync(p); } catch (_) { return false; }
+}
+
 function norm(s) {
   return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
@@ -226,6 +230,30 @@ async function scanMsi(app) {
   return { paths, keys, patches: res.patches || [], productCode: code };
 }
 
+/**
+ * Uninstall entries that point at nothing: the program was deleted by hand, or by a tool
+ * that took the folder and left the entry behind. These are safe to offer because the
+ * folder AND the uninstaller are both gone.
+ */
+async function scanDeadEntries() {
+  const scanner = require('./scanner');
+  const apps = (scanner.cached() || {}).apps || [];
+  const out = [];
+  for (const a of apps) {
+    const loc = String(a.installLocation || '').replace(/["']/g, '').trim();
+    if (loc.length < 3) continue;
+    if (exists(loc)) continue;
+    let un = String(a.uninstallString || '').replace(/^"|"$/g, '').trim();
+    const exe = (un.match(/^"?([^"]+?\.exe)"?/i) || [])[1] || '';
+    let exePath = exe;
+    const base = path.basename(exe).toLowerCase();
+    if (base === 'msiexec.exe' || base === 'rundll32.exe') exePath = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', path.basename(exe));
+    if (exePath && exists(exePath)) continue;
+    out.push({ key: a.keyPath, reason: 'the program is gone: ' + loc + ' does not exist', name: a.name });
+  }
+  return out;
+}
+
 async function scanAll(app, onProgress) {
   const report = (k) => { if (onProgress) onProgress(k); };
   report('folders');
@@ -238,12 +266,14 @@ async function scanAll(app, onProgress) {
   const st = await scanServicesAndTasks(app);
   report('startup');
   const startup = await scanStartup(app);
+  report('dead-entries');
+  const dead = await scanDeadEntries();
   report('msi');
   const msi = await scanMsi(app);
   return {
     tokens: folders.tokens,
     paths: folders.paths.concat(msi.paths),
-    keys: reg.concat(msi.keys),
+    keys: reg.concat(msi.keys).concat(dead.map((d) => ({ key: d.key, reason: d.reason, weak: false, dead: true }))),
     msi,
     shortcuts,
     services: st.services,
@@ -252,4 +282,4 @@ async function scanAll(app, onProgress) {
   };
 }
 
-module.exports = { scanAll, scanMsi, tokensFor, score, norm };
+module.exports = { scanAll, scanMsi, scanDeadEntries, tokensFor, score, norm };

@@ -18,7 +18,14 @@ contextBridge.exposeInMainWorld('poof', {
     cancelJobs: () => ipcRenderer.invoke('jobs:cancel')
   },
   guard: { check: (force) => ipcRenderer.invoke('guard:check', force) },
-  restore: { status: () => ipcRenderer.invoke('restore:status'), enable: () => ipcRenderer.invoke('restore:enable'), finish: () => ipcRenderer.invoke('restore:finish') },
+  restore: {
+    status: () => ipcRenderer.invoke('restore:status'),
+    enable: () => ipcRenderer.invoke('restore:enable'),
+    finish: () => ipcRenderer.invoke('restore:finish'),
+    points: () => ipcRenderer.invoke('restore:points'),
+    remove: (seq) => ipcRenderer.invoke('restore:remove', seq),
+    removeAll: () => ipcRenderer.invoke('restore:remove-all')
+  },
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),
     set: (patch) => ipcRenderer.invoke('settings:set', patch)
@@ -40,7 +47,10 @@ contextBridge.exposeInMainWorld('poof', {
     forceDelete: (p) => ipcRenderer.invoke('tools:force-delete', p),
     setStartup: (item, on) => ipcRenderer.invoke('tools:set-startup', { item, on }),
     openPath: (p) => ipcRenderer.invoke('tools:open-path', p),
-    report: (r) => ipcRenderer.invoke('tools:report', r)
+    report: (r) => ipcRenderer.invoke('tools:report', r),
+    pending: () => ipcRenderer.invoke('tools:pending'),
+    pendingClear: (paths) => ipcRenderer.invoke('tools:pending-clear', paths),
+    exportCsv: (result, plan) => ipcRenderer.invoke('tools:export-csv', { result, plan })
   },
   sweep: {
     start: (opts) => ipcRenderer.invoke('sweep:start', opts),

@@ -75,4 +75,37 @@ td.s.after\ restart{color:#8a6d00}
   return { json: base + '.json', html: base + '.html', id };
 }
 
-module.exports = { writeReport, fmtBytes };
+/**
+ * The same rows as the report, as data: a CSV next to the JSON, for a spreadsheet or a
+ * support ticket. Written from the result, not from a second opinion about it.
+ */
+function csvCell(v) {
+  const s = String(v == null ? '' : v);
+  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+function exportCsv(result, plan) {
+  paths.ensure();
+  const id = path.basename(String(Date.now()));
+  const base = path.join(paths.reports, id);
+  const lines = [];
+  lines.push(['kind', 'item', 'result', 'detail'].join(','));
+  for (const st of result.steps || []) {
+    const label = st.kind + (st.path ? ': ' + st.path : st.key ? ': ' + st.key : st.name ? ': ' + st.name : '');
+    const state = st.status || (st.ok === true ? 'ok' : st.ok === false ? 'failed' : st.stopped === true ? 'stopped' : st.stopped === false ? 'kept' : 'info');
+    lines.push(['step', label, state, st.reason || st.message || st.error || ''].map(csvCell).join(','));
+  }
+  for (const v of result.verification || []) {
+    lines.push(['check', v.target, v.state, v.kind || ''].map(csvCell).join(','));
+  }
+  lines.push('');
+  lines.push(['summary', 'app', result.app && result.app.name, '']);
+  lines.push(['summary', 'bytes freed', String(result.bytesFreed || 0), '']);
+  const c = result.counts || {};
+  for (const k of Object.keys(c)) lines.push(['summary', k, String(c[k]), '']);
+  const csv = lines.join('\r\n');
+  fs.writeFileSync(base + '.csv', csv, 'utf8');
+  return { csv: base + '.csv', id };
+}
+
+module.exports = { writeReport, exportCsv, fmtBytes };

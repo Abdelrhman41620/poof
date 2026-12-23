@@ -130,7 +130,24 @@ const MOCK = {
     tasks: async () => TASKS,
     setStartup: async () => ({ ok: true }),
     openPath: async () => ({ ok: true }),
-    report: async () => ({ ok: true })
+    report: async () => ({ ok: true }),
+    pending: async () => ({ count: 2, items: [
+      { path: 'C:\\Program Files\\GlassWire\\GlassWire.exe', raw: '\\??\\C:\\Program Files\\GlassWire\\GlassWire.exe', operation: 'delete at reboot', source: 'pending-file-rename' },
+      { path: 'C:\\ProgramData\\GlassWire\\gw.db', raw: '\\??\\C:\\ProgramData\\GlassWire\\gw.db', operation: 'delete at reboot', source: 'pending-file-rename' }
+    ], error: '' }),
+    pendingClear: async () => ({ ok: true, removed: 2, kept: 0, error: '' }),
+    exportCsv: async () => ({ ok: true, path: 'C:\\Users\\Abdelrhman\\AppData\\Local\\POOF\\reports\\1700000000000.csv' })
+  },
+  restore: {
+    status: async () => ({ protectionEnabled: true, points: 4, latest: 'POOF - before removal' }),
+    enable: async () => ({ ok: true, protectionEnabled: true }),
+    finish: async () => ({ ok: true }),
+    points: async () => ({ ok: true, points: [
+      { sequence: 412, description: 'POOF - before removal', created: '2026-12-22T21:14:07', type: '0' },
+      { sequence: 407, description: 'POOF - before removal', created: '2026-12-19T10:02:44', type: '0' }
+    ], error: '' }),
+    remove: async () => ({ ok: true, deleted: 1, error: '' }),
+    removeAll: async () => ({ ok: true, deleted: 2, error: '' })
   },
   quarantine: { list: async () => QUAR, restore: async () => ({ ok: true }), purge: async () => ({ ok: true }) },
   on: (channel, cb) => { (listeners[channel] = listeners[channel] || []).push(cb); return () => { listeners[channel] = listeners[channel].filter((f) => f !== cb); }; }
@@ -182,6 +199,16 @@ window.addEventListener('load', () => {
       const navs = Array.from(document.querySelectorAll('.rail .nav'));
       const n = navs.find((x) => x.textContent.trim().startsWith('Startup'));
       if (n) n.click();
+    } else if (demo === 'pending') {
+      const navs = Array.from(document.querySelectorAll('.rail .nav'));
+      const n = navs.find((x) => x.textContent.trim().startsWith('Pending'));
+      if (n) n.click();
+    } else if (demo === 'restore-points') {
+      document.querySelectorAll('.rail .nav')[document.querySelectorAll('.rail .nav').length - 1].click();
+      setTimeout(() => {
+        const btn = Array.from(document.querySelectorAll('.set-card .btn')).find((b) => b.textContent.trim() === 'Manage');
+        if (btn) btn.click();
+      }, 350);
     } else if (demo === 'sweep') {
       const navs = Array.from(document.querySelectorAll('.rail .nav'));
       const n = navs.find((x) => x.textContent.trim().startsWith('Sweep'));

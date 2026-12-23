@@ -51,4 +51,23 @@ async function restoreFrequency() {
   return normalise(await runJson('restore-point.ps1', ['-Action', 'restore-frequency'], { timeout: 45000 }), 'could not restore the frequency setting');
 }
 
-module.exports = { status, enable, create, restoreFrequency };
+/**
+ * The points POOF itself made, and taking them back. Only descriptions starting with POOF
+ * are listed or touched, so a point the user made by hand can never be deleted from here.
+ */
+async function points() {
+  const r = normalise(await runJson('restore-points.ps1', ['-Action', 'list'], { timeout: 90000 }), 'could not list restore points');
+  return { ok: r.ok !== false, points: r.points || [], error: r.error || '' };
+}
+
+async function remove(sequence) {
+  const r = normalise(await runJson('restore-points.ps1', ['-Action', 'delete', '-Sequence', String(sequence)], { timeout: 120000 }), 'could not delete the restore point');
+  return { ok: r.ok !== false && (r.deleted || 0) > 0, deleted: r.deleted || 0, error: r.error || '' };
+}
+
+async function removeAll() {
+  const r = normalise(await runJson('restore-points.ps1', ['-Action', 'delete-all'], { timeout: 300000 }), 'could not delete the restore points');
+  return { ok: !r.error, deleted: r.deleted || 0, error: r.error || '' };
+}
+
+module.exports = { status, enable, create, restoreFrequency, points, remove, removeAll };

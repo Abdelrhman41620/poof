@@ -68,7 +68,7 @@ parentPort.on('message', async (msg) => {
       try {
         const result = await executePlan(
           msg.plan,
-          { selfDir: msg.selfDir, isAdmin: msg.isAdmin !== false, shouldAbort: () => ctl.aborted },
+          { selfDir: msg.selfDir, isAdmin: msg.isAdmin !== false, apps: msg.apps || [], shouldAbort: () => ctl.aborted },
           (event) => reply({ event })
         );
         return reply({ ok: true, result });
