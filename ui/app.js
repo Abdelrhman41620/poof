@@ -30,14 +30,19 @@ const S = {
   running: false,
   admin: false,
   settings: { language: 'en', animations: true, deleteMode: 'quarantine7', restorePoint: true, registryBackup: true, confirmRisky: true, startWithWindows: false, tray: true, quarantineDir: '' },
-  tools: { startup: null, services: null, tasks: null, quarantine: null }
+  tools: { startup: null, services: null, tasks: null, quarantine: null },
+  sweep: {
+    state: 'idle', items: [], sel: new Set(), result: null, refs: null, shown: { bytes: 0, items: 0 },
+    progress: { pct: 0, phase: '', items: 0, bytes: 0, files: 0, current: '', elapsed: 0 }
+  },
+  update: { dot: 'none', state: null, checking: false, downloading: false, progress: { received: 0, total: 0 } }
 };
 
 const L = {
   en: {
     programs: 'Programs', tools: 'Tools', safety: 'Safety',
     all: 'All programs', apps: 'Your apps', windows: 'Windows', store: 'Store',
-    leftovers: 'Leftovers', startup: 'Startup', services: 'Services', tasks: 'Scheduled tasks',
+    leftovers: 'Leftovers', startup: 'Startup', services: 'Services', tasks: 'Scheduled tasks', sweep: 'Sweep',
     quarantine: 'Quarantine', reports: 'Reports', settings: 'Settings',
     search: 'Search installed programs', remove: 'Remove', review: 'Review removal',
     admin: 'Administrator', limited: 'Running without admin — click to restart'
@@ -45,7 +50,7 @@ const L = {
   ar: {
     programs: 'البرامج', tools: 'الأدوات', safety: 'الأمان',
     all: 'كل البرامج', apps: 'برامجك', windows: 'ويندوز', store: 'المتجر',
-    leftovers: 'البقايا', startup: 'بدء التشغيل', services: 'الخدمات', tasks: 'المهام المجدولة',
+    leftovers: 'البقايا', startup: 'بدء التشغيل', services: 'الخدمات', tasks: 'المهام المجدولة', sweep: 'البواقي',
     quarantine: 'الحجر', reports: 'التقارير', settings: 'الإعدادات',
     search: 'ابحث في البرامج المثبتة', remove: 'إزالة', review: 'مراجعة الإزالة',
     admin: 'مسؤول', limited: 'بدون صلاحيات — اضغط لإعادة التشغيل'
@@ -92,6 +97,7 @@ const RAIL = [
     { id: 'library:store', icon: 'i-store', key: 'store' }
   ] },
   { group: 'tools', items: [
+    { id: 'sweep', icon: 'i-broom', key: 'sweep' },
     { id: 'tool:startup', icon: 'i-bolt', key: 'startup' },
     { id: 'tool:services', icon: 'i-wrench', key: 'services' },
     { id: 'tool:tasks', icon: 'i-clock', key: 'tasks' },
@@ -123,6 +129,7 @@ function renderRail() {
   const st = el('button', 'nav');
   st.appendChild(icon('i-gear'));
   st.appendChild(el('span', '', t('settings')));
+  if (S.update.dot === 'green' || S.update.dot === 'red') st.appendChild(el('span', 'nd ' + S.update.dot));
   if (S.view === 'settings') st.classList.add('on');
   st.onclick = () => setView('settings');
   rail.appendChild(st);
@@ -171,6 +178,7 @@ function renderMain() {
   if (S.view.startsWith('tool:')) return renderTool(main, S.view.split(':')[1]);
   if (S.view === 'quarantine') return renderQuarantine(main);
   if (S.view === 'reports') return renderReports(main);
+  if (S.view === 'sweep') return renderSweep(main);
   if (S.view === 'settings') return renderSettings(main);
 }
 
@@ -305,6 +313,7 @@ function appRow(app, i) {
 function renderDetail() {
   const d = $('#detail');
   d.innerHTML = '';
+  if (S.view === 'sweep') return renderSweepSide(d);
   if (S.view !== 'library:all' && !S.view.startsWith('library:')) return renderSideInfo(d);
   const app = S.selected;
   if (!app) {
@@ -466,6 +475,499 @@ function renderReports(main) {
 }
 
 /* ---------------- settings ---------------- */
+/* ---------------- update ---------------- */
+async function initUpdate() {
+  if (!api || !api.update) return;
+  if (api.info) { try { const i = await api.info(); S.version = i.version || ''; } catch (_) {} }
+  if (api.on) {
+    api.on('update:event', (e) => {
+      if (!e) return;
+      if (e.type === 'checking') { S.update.checking = true; }
+      if (e.type === 'state') {
+        S.update.checking = false;
+        S.update.dot = e.dot || 'none';
+        S.update.state = e.state || S.update.state;
+        renderRail();
+        if (S.view === 'settings') renderMain();
+      }
+      if (e.type === 'progress') {
+        S.update.progress = { received: e.received || 0, total: e.total || 0 };
+        paintDownload();
+      }
+      if (e.type === 'downloaded') {
+        if (e.result && !e.result.ok) { toast(e.result.error || 'the download failed'); closeDownload(); }
+      }
+    });
+  }
+  try {
+    const st = await api.update.state();
+    S.update.dot = st.dot || 'none';
+    S.update.state = st.state || null;
+    S.version = st.version || S.version;
+    renderRail();
+  } catch (_) {}
+}
+
+async function checkUpdates() {
+  if (!api || !api.update) return;
+  S.update.checking = true;
+  if (S.view === 'settings') renderMain();
+  try {
+    const r = await api.update.check();
+    S.update.checking = false;
+    S.update.dot = r.dot || 'none';
+    S.update.state = Object.assign({}, S.update.state || {}, r, { lastCheckedAt: new Date().toISOString(), latestVersion: r.latest, assetSize: r.asset ? r.asset.size : 0 });
+    if (!r.ok) toast(r.error || 'could not reach the release page');
+    else if (!r.newer) toast('You are on the latest version');
+    else if (r.error) toast(r.error);
+    renderRail();
+    if (S.view === 'settings') renderMain();
+  } catch (e) {
+    S.update.checking = false;
+    toast('The check failed: ' + ((e && e.message) || e));
+    if (S.view === 'settings') renderMain();
+  }
+}
+
+function downloadWindow() {
+  const w = el('div', 'dl-win');
+  w.id = 'dlWin';
+  const h = el('header');
+  const img = el('img');
+  img.src = 'icon.png';
+  h.appendChild(img);
+  const box = el('div');
+  box.appendChild(el('b', '', 'Updating POOF'));
+  box.appendChild(el('span', '', (S.version || '') + ' → ' + ((S.update.state && S.update.state.latestVersion) || '')));
+  h.appendChild(box);
+  w.appendChild(h);
+  const bd = el('div', 'bd');
+  bd.appendChild(el('div', 'line', 'Downloading the new version. POOF closes and comes back on its own.'));
+  const pb = el('div', 'pb');
+  const fill = el('i');
+  pb.appendChild(fill);
+  bd.appendChild(pb);
+  const meta = el('div', 'meta');
+  const left = el('span', '', '0 B');
+  const right = el('span', '', '0%');
+  meta.appendChild(left);
+  meta.appendChild(right);
+  bd.appendChild(meta);
+  w.appendChild(bd);
+  const ft = el('div', 'ft');
+  const cancel = el('button', 'btn', 'Cancel');
+  cancel.onclick = async () => { if (api && api.update) await api.update.cancel(); closeDownload(); };
+  const go = el('button', 'btn primary', 'Install and restart');
+  go.disabled = true;
+  go.onclick = async () => {
+    go.disabled = true;
+    const r = await api.update.install();
+    if (!r || !r.ok) { toast((r && r.error) || 'the installer did not start'); go.disabled = false; }
+  };
+  ft.appendChild(cancel);
+  ft.appendChild(go);
+  w.appendChild(ft);
+  document.body.appendChild(w);
+  S.update.refs = { fill, left, right, go };
+  return w;
+}
+
+function paintDownload() {
+  const r = S.update.refs;
+  if (!r) return;
+  const { received, total } = S.update.progress;
+  const pct = total ? Math.min(100, Math.round((received / total) * 100)) : 0;
+  r.fill.style.width = pct + '%';
+  r.left.textContent = fmtBytes(received) + (total ? ' of ' + fmtBytes(total) : '');
+  r.right.textContent = pct + '%';
+  if (total && received >= total) { r.go.disabled = false; r.right.textContent = 'verifying…'; }
+}
+
+function closeDownload() {
+  const w = $('#dlWin');
+  if (w) w.remove();
+  S.update.refs = null;
+}
+
+async function updateInstall() {
+  if (!api || !api.update) return;
+  S.update.progress = { received: 0, total: 0 };
+  downloadWindow();
+  try {
+    const r = await api.update.download();
+    if (!r || !r.ok) {
+      closeDownload();
+      toast((r && r.error) || 'the download failed');
+      return;
+    }
+    if (S.update.refs) S.update.refs.go.disabled = false;
+    paintDownload();
+  } catch (e) {
+    closeDownload();
+    toast('The download failed: ' + ((e && e.message) || e));
+  }
+}
+
+/* ---------------- sweep ---------------- */
+const SWEEP_KINDS = [
+  { kind: 'cache', icon: 'i-broom', label: 'Caches' },
+  { kind: 'installer', icon: 'i-disk', label: 'Old installers' },
+  { kind: 'empty-folder', icon: 'i-folder', label: 'Empty folders' },
+  { kind: 'orphan', icon: 'i-trash', label: 'Orphaned files' },
+  { kind: 'registry', icon: 'i-shield', label: 'Dead registry' },
+  { kind: 'unused-app', icon: 'i-clock', label: 'Unused apps' },
+  { kind: 'startup', icon: 'i-bolt', label: 'Dead startup entries' }
+];
+const SWEEP_PHASE_PCT = { caches: 14, installers: 28, empty: 46, orphans: 62, registry: 78, unused: 92, finished: 100 };
+const RING_C = 364.42;
+
+function sweepSelected() {
+  const st = S.sweep;
+  return (st.items || []).filter((i) => st.sel.has(i.id));
+}
+function sumBytes(list) { return list.reduce((a, i) => a + (i.bytes || 0), 0); }
+
+function ringBox() {
+  const w = el('div', 'ring');
+  w.innerHTML = '<svg width="140" height="140" viewBox="0 0 140 140"><defs><linearGradient id="sweepGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffc4ad"/><stop offset="1" stop-color="#f0967f"/></linearGradient></defs><circle class="track" cx="70" cy="70" r="58" fill="none" stroke-width="9"/><circle class="bar" cx="70" cy="70" r="58" fill="none" stroke-width="9" stroke-dasharray="' + RING_C + '" stroke-dashoffset="' + RING_C + '"/></svg>';
+  const mid = el('div', 'mid');
+  const big = el('b', '', '0%');
+  const small = el('span', '', 'scanned');
+  mid.appendChild(big);
+  mid.appendChild(small);
+  w.appendChild(mid);
+  return { box: w, bar: w.querySelector('.bar'), big, small };
+}
+
+function renderSweep(main) {
+  const st = S.sweep;
+  const wrap = el('div', 'sweep-wrap');
+  const ring = ringBox();
+
+  const hero = el('div', 'hero');
+  hero.appendChild(ring.box);
+  const txt = el('div');
+  const title = el('h2', '', st.state === 'scanning' ? 'Sweeping this PC' : st.state === 'done' ? 'Sweep finished' : 'Sweep this PC');
+  const sub = el('p', '', st.state === 'scanning'
+    ? 'Reading the whole machine, one place at a time. Everything found is listed as it appears.'
+    : st.state === 'done'
+      ? 'Nothing has been removed. Tick what you want gone, then press the button.'
+      : 'Looks through caches, old installers, empty folders, orphaned files, dead registry entries and apps you stopped using.');
+  const live = el('div', 'live');
+  const pathEl = el('span', 'path', st.progress.current || '');
+  const pulse = el('div', 'pulse');
+  const pulseBar = el('i');
+  if (st.state === 'scanning') {
+    live.appendChild(el('span', 'dot'));
+    live.appendChild(pathEl);
+    pulse.appendChild(pulseBar);
+    txt.appendChild(title);
+    txt.appendChild(sub);
+    txt.appendChild(live);
+    txt.appendChild(pulse);
+  } else if (st.state === 'done' || st.state === 'stopped') {
+    const tick = icon('i-check');
+    tick.style.stroke = 'var(--ok)';
+    live.appendChild(tick);
+    const secs = Math.max(1, Math.round((st.progress.elapsed || 0) / 1000));
+    live.appendChild(el('span', '', (st.state === 'stopped' ? 'Stopped after ' : 'Finished in ') + Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0') + ' · ' + (st.progress.files || 0).toLocaleString() + ' files read'));
+    txt.appendChild(title);
+    txt.appendChild(sub);
+    txt.appendChild(live);
+  } else {
+    txt.appendChild(title);
+    txt.appendChild(sub);
+    txt.appendChild(live);
+    txt.appendChild(pulse);
+  }
+  hero.appendChild(txt);
+
+  const act = el('div');
+  act.style.cssText = 'position:absolute;right:20px;top:18px;display:flex;gap:8px';
+  if (st.state === 'scanning') {
+    const stop = el('button', 'btn');
+    stop.appendChild(el('span', '', 'Stop'));
+    stop.onclick = stopSweep;
+    act.appendChild(stop);
+  } else {
+    const go = el('button', 'btn primary');
+    go.appendChild(icon('i-broom'));
+    go.appendChild(el('span', '', st.state === 'done' ? 'Sweep again' : 'Start the sweep'));
+    go.onclick = startSweep;
+    act.appendChild(go);
+  }
+  hero.appendChild(act);
+  wrap.appendChild(hero);
+
+  const tiles = el('div', 'tiles');
+  const tileRefs = {};
+  const byKind = (st.result && st.result.totals && st.result.totals.byKind) || {};
+  const maxKind = Math.max(1, ...Object.values(byKind).map((k) => k.bytes || 0));
+  for (const k of SWEEP_KINDS.slice(0, 6)) {
+    const t = el('div', 'tile');
+    const top = el('div', 'top');
+    top.appendChild(icon(k.icon));
+    top.appendChild(el('b', '', k.label));
+    const found = byKind[k.kind] || { items: 0, bytes: 0, files: 0 };
+    const em = el('em', '', found.bytes ? fmtBytes(found.bytes) : '');
+    top.appendChild(em);
+    t.appendChild(top);
+    const line = el('div', 'sub', found.items ? found.items.toLocaleString() + ' found' : 'nothing found yet');
+    t.appendChild(line);
+    const bar = el('div', 'bar');
+    const fill = el('i');
+    fill.style.width = Math.round(((found.bytes || 0) / maxKind) * 100) + '%';
+    bar.appendChild(fill);
+    t.appendChild(bar);
+    tileRefs[k.kind] = { em, line, fill };
+    tiles.appendChild(t);
+  }
+  wrap.appendChild(tiles);
+
+  const headRow = el('div', 'sw-sect');
+  headRow.appendChild(el('span', '', st.state === 'done' ? 'Everything found' : 'Found so far'));
+  headRow.appendChild(el('span', '', (st.items.length ? st.items.length.toLocaleString() + ' items' : '')));
+  wrap.appendChild(headRow);
+
+  const list = el('div', 'sweep-list');
+  if (!st.items.length) {
+    list.appendChild(el('div', 'empty', st.state === 'scanning'
+      ? 'Reading the machine. The first results appear here.'
+      : 'Nothing yet. Press Start the sweep.'));
+  } else {
+    for (const k of SWEEP_KINDS) {
+      const group = st.items.filter((i) => i.kind === k.kind);
+      if (!group.length) continue;
+      const sec = el('div', 'sw-sect');
+      sec.appendChild(el('span', '', k.label + ' · ' + group.length));
+      sec.appendChild(el('span', '', fmtBytes(sumBytes(group))));
+      list.appendChild(sec);
+      for (const it of group) list.appendChild(sweepRow(it));
+    }
+  }
+  wrap.appendChild(list);
+  main.appendChild(wrap);
+
+  S.sweep.refs = { ring, pathEl, pulseBar, tileRefs, title, sub };
+  paintSweep();
+}
+
+function sweepRow(it) {
+  const st = S.sweep;
+  const row = el('div', 'sw-row');
+  const box = el('div', 'box' + (st.sel.has(it.id) ? ' on' : '') + (it.risk === 'danger' ? ' danger' : ''));
+  box.onclick = () => {
+    if (st.sel.has(it.id)) st.sel.delete(it.id); else st.sel.add(it.id);
+    box.classList.toggle('on', st.sel.has(it.id));
+    paintSweep();
+  };
+  row.appendChild(box);
+  const t = el('div', 't', it.name || it.path || it.key || '');
+  t.appendChild(el('small', '', it.reason || ''));
+  row.appendChild(t);
+  if (it.risk !== 'ok' && it.riskReason) row.appendChild(el('span', 'why', it.riskReason));
+  row.appendChild(el('div', 'v', it.bytes ? fmtBytes(it.bytes) : '—'));
+  return row;
+}
+
+function renderSweepSide(d) {
+  const st = S.sweep;
+  const sel = sweepSelected();
+  const card = el('div', 'sw-total');
+  card.appendChild(el('div', 'k', 'Found'));
+  const found = el('div', 'v', fmtBytes(st.progress.bytes || sumBytes(st.items)));
+  card.appendChild(found);
+  card.appendChild(el('div', 'u', (st.items.length || 0).toLocaleString() + ' items · ' + (sel.length ? sel.length.toLocaleString() + ' ticked' : 'nothing ticked')));
+  d.appendChild(card);
+
+  const list = el('div');
+  const kinds = {};
+  for (const it of st.items) kinds[it.kind] = (kinds[it.kind] || 0) + (it.bytes || 0);
+  for (const k of SWEEP_KINDS) {
+    if (!kinds[k.kind]) continue;
+    const row = el('div', 'kv');
+    row.appendChild(el('span', '', k.label));
+    row.appendChild(el('b', '', fmtBytes(kinds[k.kind])));
+    list.appendChild(row);
+  }
+  d.appendChild(list);
+
+  const clean = el('button', 'btn primary');
+  clean.style.width = '100%';
+  clean.appendChild(icon('i-trash'));
+  clean.appendChild(el('span', '', 'Clean ' + (sel.length ? fmtBytes(sumBytes(sel)) : '0 B')));
+  clean.disabled = !sel.length || st.state === 'scanning';
+  clean.onclick = cleanSweep;
+  d.appendChild(clean);
+
+  if (st.state === 'scanning') {
+    const stop = el('button', 'btn');
+    stop.style.width = '100%';
+    stop.appendChild(el('span', '', 'Stop the sweep'));
+    stop.onclick = stopSweep;
+    d.appendChild(stop);
+  }
+  d.appendChild(el('div', 'safe', 'Nothing is deleted until you press the button'));
+
+  const counters = el('div');
+  counters.style.cssText = 'margin-top:auto;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);border-radius:13px;padding:12px 13px';
+  counters.appendChild(el('div', 'k', st.state === 'scanning' ? 'Live' : 'This sweep'));
+  const kv = (label, value) => {
+    const r = el('div', 'kv');
+    r.style.border = '0';
+    r.style.padding = '4px 0';
+    r.appendChild(el('span', '', label));
+    const b = el('b', '', value);
+    r.appendChild(b);
+    counters.appendChild(r);
+    return b;
+  };
+  kv('Files read', (st.progress.files || 0).toLocaleString());
+  kv('Items found', (st.progress.items || 0).toLocaleString());
+  kv('Elapsed', Math.floor((st.progress.elapsed || 0) / 1000) + 's');
+  d.appendChild(counters);
+}
+
+function paintSweep() {
+  const st = S.sweep;
+  const refs = st.refs;
+  if (!refs) return;
+  const pct = Math.max(0, Math.min(100, st.progress.pct || 0));
+  refs.ring.bar.setAttribute('stroke-dashoffset', String(RING_C * (1 - pct / 100)));
+  if (st.state === 'done') {
+    refs.ring.big.textContent = fmtBytes(st.progress.bytes || sumBytes(st.items));
+    refs.ring.small.textContent = 'found';
+  } else {
+    refs.ring.big.textContent = Math.round(pct) + '%';
+    refs.ring.small.textContent = st.state === 'scanning' ? 'scanned' : 'ready';
+  }
+  refs.pulseBar.style.width = pct + '%';
+  if (st.progress.current) refs.pathEl.textContent = st.progress.current;
+  const byKind = (st.result && st.result.totals && st.result.totals.byKind) || {};
+  for (const k of SWEEP_KINDS) {
+    const r = refs.tileRefs[k.kind];
+    if (!r) continue;
+    const f = byKind[k.kind];
+    if (!f) continue;
+    r.em.textContent = f.bytes ? fmtBytes(f.bytes) : '';
+    r.line.textContent = f.items.toLocaleString() + ' found';
+  }
+}
+
+async function startSweep() {
+  const st = S.sweep;
+  if (st.state === 'scanning') return;
+  st.state = 'scanning';
+  st.items = [];
+  st.sel = new Set();
+  st.result = null;
+  st.progress = { pct: 0, phase: '', items: 0, bytes: 0, files: 0, current: '', elapsed: 0 };
+  renderMain();
+  renderDetail();
+  if (!api || !api.sweep) { toast('The scanner is not available'); st.state = 'idle'; renderMain(); return; }
+  const off = api.on ? api.on('plan:event', (e) => {
+    if (e.kind !== 'sweep-progress') return;
+    if (e.item) {
+      st.items.push(e.item);
+      if (e.item.selected) st.sel.add(e.item.id);
+      if (S.view === 'sweep') { renderMain(); renderDetail(); }
+      return;
+    }
+    st.progress.pct = Math.max(st.progress.pct, SWEEP_PHASE_PCT[e.phase] || st.progress.pct);
+    st.progress.items = e.items || st.progress.items;
+    st.progress.bytes = e.bytes || st.progress.bytes;
+    st.progress.files = e.files || st.progress.files;
+    st.progress.current = e.current || st.progress.current;
+    st.progress.elapsed = e.elapsed || st.progress.elapsed;
+    if (S.view === 'sweep') paintSweep();
+  }) : () => {};
+  try {
+    const res = await api.sweep.start({});
+    st.result = res || null;
+    st.items = (res && res.items) || [];
+    st.sel = new Set(st.items.filter((i) => i.selected).map((i) => i.id));
+    st.progress.bytes = (res && res.totals && res.totals.bytes) || sumBytes(st.items);
+    st.progress.items = st.items.length;
+    st.progress.pct = 100;
+    st.state = res && res.state === 'stopped' ? 'stopped' : 'done';
+    if (res && res.errors && res.errors.length) toast(res.errors[0]);
+  } catch (e) {
+    st.state = 'idle';
+    toast('The sweep failed: ' + ((e && e.message) || e));
+  }
+  off();
+  if (S.view === 'sweep') { renderMain(); renderDetail(); }
+}
+
+async function stopSweep() {
+  if (api && api.sweep) await api.sweep.cancel();
+}
+
+async function cleanSweep() {
+  const st = S.sweep;
+  const items = sweepSelected();
+  if (!items.length) return toast('Nothing is ticked');
+  const danger = items.filter((i) => i.risk === 'danger');
+  if (danger.length) {
+    const ok = await askDanger(danger);
+    if (!ok) return;
+  }
+  openModal('Cleaning…', items.length + ' items, ' + fmtBytes(sumBytes(items)));
+  const body = $('#mBody');
+  const log = el('div', 'plog');
+  body.appendChild(log);
+  const off = api.on ? api.on('plan:event', (e) => {
+    if (e.kind === 'phase') log.appendChild(line('', '— ' + String(e.phase).replace(/-/g, ' ')));
+    else if (e.kind === 'step') {
+      const s = e.entry;
+      const bad = s.ok === false || ['failed', 'denied', 'locked', 'still-present'].includes(s.status);
+      const good = s.ok === true || ['deleted', 'quarantined', 'removed'].includes(s.status);
+      log.appendChild(line(bad ? 'r' : good ? 'g' : '', (s.status || s.kind) + '  ' + (s.path || s.key || s.name || s.message || '')));
+    }
+    log.scrollTop = log.scrollHeight;
+  }) : () => {};
+  try {
+    const r = await api.sweep.clean(items, { restorePoint: S.settings.restorePoint });
+    off();
+    const done = new Set(items.map((i) => i.id));
+    st.items = st.items.filter((i) => !done.has(i.id));
+    st.sel = new Set();
+    if (st.result) st.result.totals.bytes = sumBytes(st.items);
+    openModal('Cleaned', (r && r.counts ? (r.counts.deleted + r.counts.quarantined) : items.length) + ' items removed');
+    const b = $('#mBody');
+    b.appendChild(el('div', 'plog', (r && r.bytesFreed ? fmtBytes(r.bytesFreed) + ' freed' : 'Nothing could be measured') + (r && r.counts && r.counts.failed ? ' · ' + r.counts.failed + ' left behind' : '')));
+    const f = $('#mFoot');
+    f.innerHTML = '';
+    const ok = el('button', 'btn primary', 'Done');
+    ok.onclick = () => { closeModal(); renderMain(); renderDetail(); };
+    f.appendChild(el('div', 'safe', ''));
+    f.appendChild(ok);
+  } catch (e) {
+    off();
+    closeModal();
+    toast('Cleaning failed: ' + ((e && e.message) || e));
+  }
+}
+
+function askDanger(items) {
+  return new Promise((resolve) => {
+    openModal('This one is dangerous', items.length + ' of the ticked items are marked dangerous. Read them before you agree.');
+    const b = $('#mBody');
+    const list = el('div', 'plog r');
+    items.slice(0, 12).forEach((i) => list.appendChild(line('r', (i.path || i.key || i.name) + ' — ' + (i.riskReason || ''))));
+    b.appendChild(list);
+    const f = $('#mFoot');
+    f.innerHTML = '';
+    const cancel = el('button', 'btn', 'Cancel');
+    cancel.onclick = () => { closeModal(); resolve(false); };
+    const go = el('button', 'btn danger', 'I know what this does');
+    go.onclick = () => { closeModal(); resolve(true); };
+    f.appendChild(el('div', 'safe', ''));
+    f.appendChild(cancel);
+    f.appendChild(go);
+  });
+}
+
 function renderSettings(main) {
   main.appendChild(head(t('settings'), 'These change how POOF behaves, not how it looks.'));
   const wrap = el('div', 'settings');
@@ -509,6 +1011,36 @@ function renderSettings(main) {
     });
     return s;
   };
+
+  // Updates: the dot, the row, the small window.
+  const upd = S.update.state || {};
+  const dot = S.update.dot || 'none';
+  const hasUpdate = dot === 'green' || dot === 'red';
+  const updTitle = el('h3', '', 'Updates');
+  if (hasUpdate) updTitle.appendChild(el('span', 'upd-dot ' + dot));
+  wrap.appendChild(updTitle);
+  const updCard = el('div', 'set-card' + (hasUpdate ? ' upd-row' : ''));
+  const checkBtn = el('button', 'btn');
+  checkBtn.appendChild(icon('i-refresh'));
+  checkBtn.appendChild(el('span', '', S.update.checking ? 'Checking…' : 'Check for updates'));
+  checkBtn.disabled = !!S.update.checking;
+  checkBtn.onclick = checkUpdates;
+  if (hasUpdate) {
+    const install = el('button', 'btn primary');
+    install.appendChild(icon('i-download'));
+    install.appendChild(el('span', '', 'Install and restart'));
+    install.onclick = updateInstall;
+    updCard.appendChild(row('POOF ' + (upd.latestVersion || '') + ' is available', 'you have ' + (S.version || '') + (upd.assetSize ? ' · ' + fmtBytes(upd.assetSize) : ''), install));
+  } else {
+    updCard.appendChild(row('You are on the latest version', upd.lastCheckedAt ? 'last checked ' + new Date(upd.lastCheckedAt).toLocaleTimeString() : 'not checked yet', checkBtn));
+  }
+  const updLine = el('div', 'upd-line');
+  updLine.appendChild(icon(hasUpdate ? 'i-download' : 'i-check'));
+  updLine.appendChild(el('span', '', hasUpdate
+    ? (dot === 'red' ? 'This has been waiting more than a week.' : 'POOF checks once when it opens, and only when you ask.')
+    : 'POOF is offline. It reaches the network to check, and to download, and nothing else.'));
+  updCard.appendChild(updLine);
+  wrap.appendChild(updCard);
 
   section('Behaviour', [
     row('Language', 'Interface language', seg('language', [['en', 'English'], ['ar', 'العربية']])),
@@ -932,6 +1464,7 @@ async function boot() {
   const a = api.admin ? await api.admin.check(true) : { isAdmin: true };
   setAdmin(!!a.isAdmin);
   $('#search').oninput = (e) => { S.q = e.target.value; if (S.view.startsWith('library:')) renderMain(); };
+  initUpdate();
   $('#mClose').onclick = closeModal;
   $('#scrim').onclick = (e) => { if (e.target.id === 'scrim') closeModal(); };
   renderRail();

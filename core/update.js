@@ -1,0 +1,258 @@
+'use strict';
+/**
+ * The updater. POOF is offline except for two moments: checking for a release, and
+ * downloading one. There is no timer, no background poll and no request while the window is
+ * closed. Nothing here runs on the process that owns the window except the state file read.
+ *
+ * A downloaded installer is only run if its SHA-256 matches the SHA256SUMS.txt published
+ * beside it. A mismatch is a hard stop, not a warning.
+ */
+const fs = require('fs');
+const path = require('path');
+const https = require('https');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const paths = require('./paths');
+
+const REPO = 'Abdelrhman41620/poof';
+const API = 'https://api.github.com/repos/' + REPO + '/releases/latest';
+const UA = 'POOF-updater';
+const WEEK = 7 * 86400000;
+
+function stateFile() {
+  return path.join(paths.base, 'update-state.json');
+}
+
+function readState() {
+  try { return JSON.parse(fs.readFileSync(stateFile(), 'utf8')) || {}; } catch (_) { return {}; }
+}
+
+function writeState(patch) {
+  paths.ensure();
+  const next = Object.assign(readState(), patch);
+  try { fs.writeFileSync(stateFile(), JSON.stringify(next, null, 2), 'utf8'); } catch (_) {}
+  return next;
+}
+
+function parts(v) {
+  return String(v || '').replace(/^v/i, '').split(/[.+-]/).map((x) => parseInt(x, 10) || 0);
+}
+
+function isNewer(latest, current) {
+  const a = parts(latest);
+  const b = parts(current);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] || 0;
+    const y = b[i] || 0;
+    if (x > y) return true;
+    if (x < y) return false;
+  }
+  return false;
+}
+
+/** One request, following redirects, with a hard timeout. */
+function get(url, opts = {}) {
+  const depth = opts.depth || 0;
+  return new Promise((resolve, reject) => {
+    if (depth > 5) return reject(new Error('too many redirects'));
+    const req = https.get(url, {
+      headers: Object.assign({ 'User-Agent': UA, Accept: 'application/vnd.github+json' }, opts.headers || {}),
+      timeout: opts.timeout || 20000
+    }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return resolve(get(res.headers.location, Object.assign({}, opts, { depth: depth + 1 })));
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error('HTTP ' + res.statusCode + ' from ' + url));
+      }
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ headers: res.headers, body: Buffer.concat(chunks) }));
+      res.on('error', reject);
+    });
+    req.on('timeout', () => { req.destroy(new Error('the request timed out')); });
+    req.on('error', reject);
+  });
+}
+
+function parseSums(text) {
+  const map = new Map();
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = line.trim().match(/^([0-9a-f]{64})\s+\*?(.+)$/i);
+    if (m) map.set(m[2].trim().toLowerCase(), m[1].toLowerCase());
+  }
+  return map;
+}
+
+/**
+ * Ask GitHub for the latest release. Nothing is downloaded here.
+ * @returns {Promise<{ok:boolean, current:string, latest:string, newer:boolean, asset?:object, sums?:object, error?:string}>}
+ */
+async function check(currentVersion) {
+  const current = String(currentVersion || '0.0.0');
+  let res;
+  try {
+    res = await get(API);
+  } catch (e) {
+    const st = writeState({ lastCheckedAt: new Date().toISOString(), lastError: String((e && e.message) || e) });
+    return { ok: false, current, latest: st.latestVersion || '', newer: false, error: st.lastError };
+  }
+  let release;
+  try { release = JSON.parse(res.body.toString('utf8')); } catch (_) {
+    return { ok: false, current, latest: '', newer: false, error: 'the release list could not be read' };
+  }
+  const tag = String(release.tag_name || release.name || '');
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  const setup = assets.find((a) => /^POOF-Setup-.*\.exe$/i.test(a.name));
+  const sums = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a.name));
+  const newer = isNewer(tag, current);
+
+  const now = new Date().toISOString();
+  const prev = readState();
+  const patch = {
+    lastCheckedAt: now,
+    lastError: '',
+    latestVersion: tag.replace(/^v/i, ''),
+    releaseUrl: release.html_url || '',
+    releaseName: release.name || '',
+    releaseNotes: String(release.body || '').slice(0, 2000),
+    assetName: setup ? setup.name : '',
+    assetUrl: setup ? setup.browser_download_url : '',
+    assetSize: setup ? setup.size : 0,
+    sumsUrl: sums ? sums.browser_download_url : ''
+  };
+  // firstSeenAt is when he first saw this version offered, and it is what turns the dot red.
+  if (newer && prev.latestVersion !== patch.latestVersion) patch.firstSeenAt = now;
+  if (!newer) patch.firstSeenAt = '';
+  const st = writeState(patch);
+
+  return {
+    ok: true,
+    current,
+    latest: patch.latestVersion,
+    newer,
+    firstSeenAt: st.firstSeenAt || '',
+    asset: setup ? { name: setup.name, url: setup.browser_download_url, size: setup.size } : null,
+    sums: sums ? { name: sums.name, url: sums.browser_download_url } : null,
+    notes: patch.releaseNotes,
+    releaseUrl: patch.releaseUrl,
+    error: newer && !setup ? 'the release has no installer attached' : ''
+  };
+}
+
+/** green while it is fresh, red once a week has gone by, none when there is nothing to install. */
+function dot(currentVersion) {
+  const st = readState();
+  if (!st.latestVersion || !isNewer(st.latestVersion, currentVersion)) return { dot: 'none', state: st };
+  const seen = Date.parse(st.firstSeenAt || st.lastCheckedAt || '') || Date.now();
+  return { dot: Date.now() - seen > WEEK ? 'red' : 'green', state: st };
+}
+
+/**
+ * Download the installer and prove it before anyone runs it.
+ * @param {(p:{received:number,total:number})=>void} onProgress
+ */
+async function download(currentVersion, onProgress = () => {}, shouldAbort = () => false) {
+  const st = readState();
+  if (!st.assetUrl || !st.assetName) return { ok: false, error: 'no installer to download' };
+  const dir = path.join(paths.base, 'Updates');
+  paths.ensure();
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (_) {}
+  const dest = path.join(dir, st.assetName);
+  const tmp = dest + '.part';
+  const hash = crypto.createHash('sha256');
+  let received = 0;
+
+  try {
+    await new Promise((resolve, reject) => {
+      const req = https.get(st.assetUrl, { headers: { 'User-Agent': UA }, timeout: 30000 }, (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          res.resume();
+          // One redirect: GitHub always sends the asset to its CDN.
+          return https.get(res.headers.location, { headers: { 'User-Agent': UA }, timeout: 30000 }, handle).on('error', reject);
+        }
+        handle(res);
+      });
+      function handle(res) {
+        if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode + ' for the installer')); }
+        const total = Number(res.headers['content-length'] || st.assetSize || 0);
+        const out = fs.createWriteStream(tmp);
+        res.on('data', (c) => {
+          if (shouldAbort()) { req.destroy(new Error('cancelled')); return; }
+          received += c.length;
+          hash.update(c);
+          onProgress({ received, total });
+        });
+        res.pipe(out);
+        out.on('finish', () => out.close(() => resolve()));
+        out.on('error', reject);
+        res.on('error', reject);
+      }
+      req.on('timeout', () => req.destroy(new Error('the download timed out')));
+      req.on('error', reject);
+    });
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+
+  const actual = hash.digest('hex');
+
+  // The published sums file is the only thing that decides whether this file is the one
+  // that was built. No sums file, no install.
+  let expected = '';
+  if (st.sumsUrl) {
+    try {
+      const sums = await get(st.sumsUrl, { headers: { Accept: 'text/plain' } });
+      const map = parseSums(sums.body.toString('utf8'));
+      expected = map.get(String(st.assetName).toLowerCase()) || '';
+    } catch (e) {
+      try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+      return { ok: false, error: 'the hash file could not be read: ' + ((e && e.message) || e) };
+    }
+  }
+  if (!expected) {
+    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+    return { ok: false, error: 'the release has no SHA256SUMS.txt entry for ' + st.assetName };
+  }
+  if (expected !== actual) {
+    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+    return { ok: false, error: 'the downloaded file does not match its published hash', expected, actual };
+  }
+  try { fs.renameSync(tmp, dest); } catch (e) { return { ok: false, error: 'could not keep the download: ' + e.message }; }
+  writeState({ downloadedAt: new Date().toISOString(), downloadedFile: dest, downloadedSha256: actual });
+  return { ok: true, file: dest, bytes: received, sha256: actual };
+}
+
+/**
+ * Run the verified installer silently. The caller restarts POOF afterwards.
+ * The hash is checked again here, from the file on disk, so a swapped file cannot slip in
+ * between the download and the run.
+ */
+function install(file) {
+  const st = readState();
+  if (!file || !fs.existsSync(file)) return { ok: false, error: 'the installer is not on disk' };
+  if (!st.downloadedSha256) return { ok: false, error: 'this file was never verified' };
+  const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  if (hash !== st.downloadedSha256) return { ok: false, error: 'the installer changed on disk after it was verified' };
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(file, ['/S'], { detached: false, stdio: 'ignore', windowsHide: true });
+    } catch (e) {
+      return resolve({ ok: false, error: String((e && e.message) || e) });
+    }
+    const timer = setTimeout(() => resolve({ ok: true, stillRunning: true }), 120000);
+    child.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, error: String((e && e.message) || e) }); });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ ok: code === 0, code, error: code === 0 ? '' : 'the installer exited with ' + code }); });
+  });
+}
+
+function cancel() {
+  // The download loop watches shouldAbort; this is the flag the IPC flips.
+  cancel.flag = true;
+}
+
+module.exports = { check, dot, download, install, readState, writeState, isNewer, parseSums, stateFile, REPO, cancel };

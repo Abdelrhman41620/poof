@@ -182,6 +182,17 @@ window.addEventListener('load', () => {
       const navs = Array.from(document.querySelectorAll('.rail .nav'));
       const n = navs.find((x) => x.textContent.trim().startsWith('Startup'));
       if (n) n.click();
+    } else if (demo === 'sweep') {
+      const navs = Array.from(document.querySelectorAll('.rail .nav'));
+      const n = navs.find((x) => x.textContent.trim().startsWith('Sweep'));
+      if (n) n.click();
+      setTimeout(() => { const go = document.querySelector('.hero .btn.primary'); if (go) go.click(); }, 400);
+    } else if (demo === 'updating') {
+      document.querySelectorAll('.rail .nav')[document.querySelectorAll('.rail .nav').length - 1].click();
+      setTimeout(() => {
+        const btns = Array.from(document.querySelectorAll('.set-card .btn.primary'));
+        if (btns[0]) btns[0].click();
+      }, 300);
     } else if (demo === 'review' || demo === 'running') {
       const row = document.querySelector('.row');
       if (row) row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
@@ -191,3 +202,53 @@ window.addEventListener('load', () => {
     }
   }, 500);
 });
+
+/* ---------------- sweep demo data ---------------- */
+const SWEEP_ITEMS = [
+  { id: 'sw-1', kind: 'cache', action: 'delete-path', name: 'NVIDIA shader cache', path: 'C:\\Users\\Abdelrhman\\AppData\\Local\\NVIDIA\\DXCache', bytes: 2040109466, files: 8421, risk: 'ok', selected: true, reason: 'NVIDIA shader cache · 8,421 files · compiled shaders; rebuilt on demand' },
+  { id: 'sw-2', kind: 'cache', action: 'delete-path', name: 'Chrome cache', path: 'C:\\Users\\Abdelrhman\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache', bytes: 642000000, files: 3120, risk: 'ok', selected: true, reason: 'Chrome cache · 3,120 files · browser data kept for speed, rebuilt when you browse again' },
+  { id: 'sw-3', kind: 'cache', action: 'delete-path', name: 'Temporary files', path: 'C:\\Users\\Abdelrhman\\AppData\\Local\\Temp', bytes: 1289000000, files: 2044, risk: 'ok', selected: true, reason: 'Temporary files · 2,044 files · the folder Windows and every installer writes scratch files into' },
+  { id: 'sw-4', kind: 'installer', action: 'delete-path', name: 'GlassWire-setup-3.3.9.exe', path: 'C:\\Users\\Abdelrhman\\Downloads\\GlassWire-setup-3.3.9.exe', bytes: 1288490188, files: 1, risk: 'ok', selected: true, reason: 'installer · last changed 14 months ago · no installed program matches its name' },
+  { id: 'sw-5', kind: 'installer', action: 'delete-path', name: 'dotnet-sdk-8.0.204-win-x64.exe', path: 'C:\\Users\\Abdelrhman\\Downloads\\dotnet-sdk-8.0.204-win-x64.exe', bytes: 671000000, files: 1, risk: 'caution', selected: false, riskReason: 'its name matches a program that is installed; you may want to keep it', reason: 'installer · last changed 8 months ago · a program with this name is installed' },
+  { id: 'sw-6', kind: 'empty-folder', action: 'delete-path', name: 'logs', path: 'C:\\ProgramData\\GlassWire\\logs', bytes: 0, files: 0, risk: 'ok', selected: true, reason: 'empty folder · nothing written since 2 years ago' },
+  { id: 'sw-7', kind: 'orphan', action: 'delete-path', name: 'BlueStacks_nxt', path: 'C:\\ProgramData\\BlueStacks_nxt', bytes: 3100000000, files: 640, risk: 'caution', selected: false, riskReason: 'no installed program matches this folder', reason: 'no installed program matches this folder · nothing written since 7 months ago' },
+  { id: 'sw-8', kind: 'registry', action: 'delete-key', name: 'GlassWire 3.9', key: 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GlassWire 3.9', bytes: 0, files: 0, risk: 'ok', selected: true, reason: 'the uninstall entry points at C:\\Program Files\\GlassWire, which does not exist' },
+  { id: 'sw-9', kind: 'unused-app', action: 'uninstall', name: 'Adobe Creative Cloud', path: 'C:\\Program Files\\Adobe\\Adobe Creative Cloud', bytes: 2580000000, files: 4102, risk: 'caution', selected: false, riskReason: 'nothing written inside this program since 8 months ago', reason: 'nothing written inside this program since 8 months ago · removing it is a full uninstall, clearing its cache is not' },
+  { id: 'sw-10', kind: 'startup', action: 'delete-startup-value', name: 'GameSirConnect', key: 'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run', valueName: 'GameSirConnect', bytes: 0, files: 0, risk: 'ok', selected: true, reason: 'it starts C:\\Program Files\\GameSir\\connect.exe, which does not exist' }
+];
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+MOCK.sweep = {
+  start: async () => {
+    let items = 0;
+    let bytes = 0;
+    for (const it of SWEEP_ITEMS) {
+      items++; bytes += it.bytes || 0;
+      emit({ kind: 'sweep-progress', phase: 'found', item: it, items, bytes, files: 24000, elapsed: 30000 + items * 4000 });
+      await sleep(10);
+    }
+    const byKind = {};
+    for (const it of SWEEP_ITEMS) {
+      const k = byKind[it.kind] || (byKind[it.kind] = { items: 0, bytes: 0, files: 0 });
+      k.items++; k.bytes += it.bytes || 0; k.files += it.files || 0;
+    }
+    const total = SWEEP_ITEMS.reduce((a, i) => a + (i.bytes || 0), 0);
+    emit({ kind: 'sweep-progress', phase: 'finished', items: SWEEP_ITEMS.length, bytes: total, files: 24188, elapsed: 84000, done: true });
+    return { state: 'finished', items: SWEEP_ITEMS, totals: { items: SWEEP_ITEMS.length, bytes: total, files: 24188, byKind }, skipped: [], errors: [], durationMs: 84000 };
+  },
+  cancel: async () => ({ ok: true }),
+  clean: async () => ({ counts: { deleted: 6, quarantined: 0, failed: 0 }, bytesFreed: 5900000000 })
+};
+
+MOCK.update = {
+  state: async () => ({ version: '4.1.0', dot: 'green', state: { latestVersion: '4.2.0', firstSeenAt: new Date(Date.now() - 3600e3).toISOString(), lastCheckedAt: new Date(Date.now() - 600e3).toISOString(), assetSize: 11600000, assetName: 'POOF-Setup-4.2.0.exe' } }),
+  check: async () => ({ ok: true, current: '4.1.0', latest: '4.2.0', newer: true, dot: 'green', asset: { name: 'POOF-Setup-4.2.0.exe', size: 11600000 }, firstSeenAt: new Date(Date.now() - 3600e3).toISOString() }),
+  download: async () => {
+    for (let i = 1; i <= 20; i++) { emit({ type: 'progress', received: Math.round(11600000 * i / 20), total: 11600000 }); await sleep(15); }
+    return { ok: true, file: 'C:\\x', bytes: 11600000 };
+  },
+  cancel: async () => ({ ok: true }),
+  install: async () => ({ ok: true })
+};
+MOCK.on = MOCK.on || ((channel, cb) => { (listeners[channel] = listeners[channel] || []).push(cb); return () => { listeners[channel] = (listeners[channel] || []).filter((f) => f !== cb); }; });

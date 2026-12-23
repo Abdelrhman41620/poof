@@ -42,8 +42,20 @@ contextBridge.exposeInMainWorld('poof', {
     openPath: (p) => ipcRenderer.invoke('tools:open-path', p),
     report: (r) => ipcRenderer.invoke('tools:report', r)
   },
+  sweep: {
+    start: (opts) => ipcRenderer.invoke('sweep:start', opts),
+    cancel: () => ipcRenderer.invoke('sweep:cancel'),
+    clean: (items, options) => ipcRenderer.invoke('sweep:clean', { items, options })
+  },
+  update: {
+    state: () => ipcRenderer.invoke('update:state'),
+    check: () => ipcRenderer.invoke('update:check'),
+    download: () => ipcRenderer.invoke('update:download'),
+    cancel: () => ipcRenderer.invoke('update:cancel'),
+    install: () => ipcRenderer.invoke('update:install')
+  },
   on: (channel, cb) => {
-    const allowed = ['plan:event', 'admin:changed'];
+    const allowed = ['plan:event', 'admin:changed', 'update:event'];
     if (!allowed.includes(channel)) return () => {};
     const fn = (_e, payload) => cb(payload);
     ipcRenderer.on(channel, fn);

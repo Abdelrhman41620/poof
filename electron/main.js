@@ -187,6 +187,91 @@ ipcMain.handle('sweep:start', async (_e, opts = {}) => {
 });
 ipcMain.handle('sweep:cancel', async () => { requestCancel(); return { ok: true }; });
 
+/* Cleaning what he ticked goes through the same executor as a removal: same restore point,
+ * same verification, same report. Sweep only chooses the items. */
+ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
+  if (!isWin) throw new Error('not windows');
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  const g = await guard.check(true);
+  if (g.running) return { blocked: true, reason: guard.blockedMessage(g), guard: g };
+  const pathItems = items.filter((i) => i.action === 'delete-path' && i.path);
+  const keyItems = items.filter((i) => i.action === 'delete-key' && i.key);
+  const startItems = items.filter((i) => i.action === 'delete-startup-value');
+  const plan = {
+    app: { id: 'sweep', name: 'Sweep', version: '', installLocation: '', keyPath: '' },
+    createdAt: new Date().toISOString(),
+    steps: [],
+    totals: { bytes: pathItems.reduce((a, i) => a + (i.bytes || 0), 0) },
+    warnings: [],
+    options: {
+      restorePoint: payload.options && payload.options.restorePoint === false ? false : true,
+      registryBackup: true,
+      // Sweep deletes: he asked for permanent. The confirmation screen is the safety net.
+      quarantine: false,
+      stopProcesses: true,
+      deferToReboot: true,
+      runUninstaller: false,
+      confirmRisky: true
+    }
+  };
+  if (pathItems.length) {
+    plan.steps.push({
+      id: 'paths', kind: 'delete-path', label: 'Sweep', selected: true,
+      items: pathItems.map((i) => ({ path: i.path, bytes: i.bytes || 0, files: i.files || 0, exists: true, risk: 'ok', selected: true }))
+    });
+  }
+  if (keyItems.length) {
+    plan.steps.push({ id: 'registry', kind: 'delete-registry', label: 'Sweep', selected: true, items: keyItems.map((i) => ({ key: i.key, view: 'auto', selected: true, risk: 'ok' })) });
+  }
+  if (startItems.length) {
+    plan.steps.push({ id: 'startup', kind: 'delete-startup', label: 'Sweep', selected: true, items: startItems.map((i) => ({ kind: 'run', key: i.key, name: i.valueName || i.name, selected: true })) });
+  }
+  if (!plan.steps.length) return { blocked: false, counts: { deleted: 0, quarantined: 0, failed: 0 }, bytesFreed: 0 };
+  const elev = await elevate.detect();
+  const result = await runJob('execute-plan', { plan, selfDir: app.getAppPath(), isAdmin: !!(elev && elev.isAdmin) }, 3600000);
+  const rep = writeReport(result, plan);
+  result.report = rep;
+  return result;
+});
+
+/* ---------------- update ---------------- */
+function pushUpdate(payload) {
+  if (win) win.webContents.send('update:event', payload);
+}
+
+ipcMain.handle('update:state', async () => {
+  const d = update.dot(app.getVersion());
+  return { version: app.getVersion(), dot: d.dot, state: d.state };
+});
+
+ipcMain.handle('update:check', async () => {
+  pushUpdate({ type: 'checking' });
+  const r = await update.check(app.getVersion());
+  const d = update.dot(app.getVersion());
+  pushUpdate({ type: 'state', dot: d.dot, result: r, state: d.state });
+  return Object.assign({}, r, { dot: d.dot });
+});
+
+let updateAbort = false;
+ipcMain.handle('update:download', async () => {
+  updateAbort = false;
+  const r = await update.download(app.getVersion(), (p) => pushUpdate({ type: 'progress', received: p.received, total: p.total }), () => updateAbort);
+  pushUpdate({ type: 'downloaded', result: r });
+  return r;
+});
+
+ipcMain.handle('update:cancel', async () => { updateAbort = true; return { ok: true }; });
+
+ipcMain.handle('update:install', async () => {
+  const st = update.readState();
+  const r = await update.install(st.downloadedFile);
+  if (r && r.ok) {
+    pushUpdate({ type: 'installing' });
+    setTimeout(() => { try { app.relaunch(); } catch (_) {} app.exit(0); }, 1500);
+  }
+  return r;
+});
+
 ipcMain.handle('apps:icon', async (_e, p) => iconFor(p));
 
 ipcMain.handle('plan:build', async (_e, payload = {}) => {
@@ -515,6 +600,12 @@ if (process.argv.includes('--selftest')) {
         try { quarantine.expireOld(settings.get().purgeAfterDays); } catch (_) {}
       }
       createWindow();
+      // One check when he opens POOF. No timer, no polling, nothing while the window is shut.
+      setTimeout(() => {
+        update.check(app.getVersion())
+          .then((r) => pushUpdate({ type: 'state', dot: update.dot(app.getVersion()).dot, result: r }))
+          .catch(() => {});
+      }, 4000);
     });
     app.on('window-all-closed', () => app.quit());
     app.on('will-quit', async () => { try { await restore.restoreFrequency(); } catch (_) {} });

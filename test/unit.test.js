@@ -263,3 +263,22 @@ test('sweep: stopping returns what it had, and says it was stopped', async () =>
   assert.strictEqual(res.state, 'stopped');
   assert.ok(Array.isArray(res.items));
 });
+
+test('update: version comparison and the sums file', () => {
+  const { isNewer, parseSums } = require('../core/update');
+  assert.strictEqual(isNewer('v4.2.0', '4.1.0'), true);
+  assert.strictEqual(isNewer('4.1.0', '4.1.0'), false);
+  assert.strictEqual(isNewer('4.0.9', '4.1.0'), false);
+  assert.strictEqual(isNewer('5.0.0', '4.99.99'), true);
+  const map = parseSums('abc\n' + 'a'.repeat(64) + '  POOF-Setup-4.2.0.exe\n' + 'b'.repeat(64) + ' *other.txt\n');
+  assert.strictEqual(map.get('poof-setup-4.2.0.exe'), 'a'.repeat(64));
+  assert.strictEqual(map.get('other.txt'), 'b'.repeat(64));
+  assert.strictEqual(map.size, 2);
+});
+
+test('update: a sums file with no entry can never install', () => {
+  const { parseSums } = require('../core/update');
+  const map = parseSums('Windows Registry Editor\n');
+  assert.strictEqual(map.size, 0);
+  assert.strictEqual(map.get('poof-setup-4.2.0.exe'), undefined);
+});
