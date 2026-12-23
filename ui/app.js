@@ -1122,6 +1122,9 @@ function sweepRow(it) {
     if (st.sel.has(it.id)) st.sel.delete(it.id); else st.sel.add(it.id);
     box.classList.toggle('on', st.sel.has(it.id));
     paintSweep();
+    // Ticking changes what the Clean button would remove, so the button and the counts have
+    // to move with it. They live in the side panel, which paintSweep does not touch.
+    renderDetail();
   };
   row.appendChild(box);
   const title = el('div', 't', it.name || it.path || it.key || '');
@@ -1177,11 +1180,18 @@ function renderSweepSide(d) {
   clean.style.width = '100%';
   clean.appendChild(icon('i-trash'));
   const hidden = sweepHiddenTicked();
-  clean.appendChild(el('span', '', t('Clean ') + (sel.length ? fmtBytes(sumBytes(sel)) : '0 B')
-    + (hidden ? ' · ' + hidden + ' ' + t('hidden by the filter') : '')));
+  // With nothing ticked the button used to read "Clean 0 B" and sit greyed out, which tells
+  // him nothing. Say what to do instead.
+  clean.appendChild(el('span', '', sel.length
+    ? t('Clean ') + fmtBytes(sumBytes(sel)) + (hidden ? ' · ' + hidden + ' ' + t('hidden by the filter') : '')
+    : t('Clean')));
   clean.disabled = !sel.length || st.state === 'scanning';
   clean.onclick = cleanSweep;
   d.appendChild(clean);
+
+  if (!sel.length) {
+    d.appendChild(el('div', 'safe', t('Tick what you want gone, then press Clean')));
+  }
 
   if (st.state === 'scanning') {
     const stop = el('button', 'btn');

@@ -143,6 +143,8 @@ window.POOF_AR = {
   'Stopped after ': 'توقف بعد ',
   'files read': 'ملف تمت قراءته',
   'items': 'عنصر',
+  'Clean': 'نظف',
+  'Tick what you want gone, then press Clean': 'علّم على اللي عايزه يمشي، وبعدين اضغط نظف',
   'found': 'موجود',
   'nothing found yet': 'لا شيء بعد',
   'This sweep': 'هذه الجولة',
@@ -290,9 +292,9 @@ window.POOF_AR = {
   'Failed': 'فشل',
 
   /* ---- update sizes ---- */
-  'MB': 'م.ب',
-  'KB': 'ك.ب',
-  'GB': 'ج.ب',
+  'MB': 'ميجا',
+  'KB': 'كيلو',
+  'GB': 'جيجا',
   'today': 'اليوم',
   'yesterday': 'أمس',
   'days ago': 'أيام مضت',
