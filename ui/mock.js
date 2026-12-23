@@ -31,7 +31,7 @@ const PLAN_STEPS = [
     { key: 'HKCU\\SOFTWARE\\GlassWire', risk: 'ok', selected: true }
   ] },
   { id: 'services', kind: 'delete-service', label: 'Remove background services', selected: true, items: [
-    { name: 'GlassWire Control Service', state: 'Running', risk: 'ok', selected: true }
+    { name: 'GlassWire Control Service', state: 'Running', risk: 'caution', riskReason: 'a service that names this program; check it is not shared', selected: false }
   ] },
   { id: 'startup', kind: 'delete-startup', label: 'Remove startup entries', selected: true, items: [
     { name: 'GlassWire', command: 'C:\\Program Files\\GlassWire\\GlassWire.exe -hide', risk: 'ok', selected: true }

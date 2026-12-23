@@ -25,7 +25,10 @@ parentPort.on('message', async (msg) => {
 
   if (type === 'cancel') {
     if (cancellable) cancellable.aborted = true;
-    return reply({ ok: true, cancelled: !!cancellable });
+    // Kill the PowerShell children first: an aborted thread would leave them running,
+    // and on Windows a child outlives the thread that spawned it.
+    const killed = require('./ps').killAll();
+    return reply({ ok: true, cancelled: !!cancellable, killed });
   }
 
   try {
@@ -50,7 +53,7 @@ parentPort.on('message', async (msg) => {
       try {
         const result = await executePlan(
           msg.plan,
-          { selfDir: msg.selfDir, shouldAbort: () => ctl.aborted },
+          { selfDir: msg.selfDir, isAdmin: msg.isAdmin !== false, shouldAbort: () => ctl.aborted },
           (event) => reply({ event })
         );
         return reply({ ok: true, result });

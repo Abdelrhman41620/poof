@@ -115,7 +115,10 @@ const CRITICAL_KEYS = [
   { k: 'hklm\\software\\microsoft\\windows nt', label: 'the Windows NT keys' },
   { k: 'hkcu', label: 'the whole user registry' },
   { k: 'hkcu\\software', label: 'HKCU\\SOFTWARE' },
-  { k: 'hkcu\\software\\microsoft', label: 'the user Microsoft key' }
+  { k: 'hkcu\\software\\microsoft', label: 'the user Microsoft key' },
+  { k: 'hkcr', label: 'the merged file association database' },
+  { k: 'hkcr\\clsid', label: 'the COM registration database' },
+  { k: 'hkcr\\installer', label: 'the Windows Installer registrations' }
 ];
 
 function assessRegKey(key) {
@@ -123,7 +126,7 @@ function assessRegKey(key) {
   const out = { level: 'ok', reason: '', key: raw };
   if (!raw) return { ...out, level: 'invalid', reason: 'nothing to remove' };
   const n = raw.toLowerCase().replace(/^hkey_local_machine/, 'hklm').replace(/^hkey_current_user/, 'hkcu');
-  if (!/^(hklm|hkcu)\\/.test(n)) return { ...out, level: 'invalid', reason: 'only HKLM and HKCU keys can be removed' };
+  if (!/^(hklm|hkcu|hkcr)(\\|$)/.test(n)) return { ...out, level: 'invalid', reason: 'only HKLM, HKCU and HKCR keys can be removed' };
 
   for (const c of CRITICAL_KEYS) {
     if (n === c.k) return { ...out, level: 'danger', reason: 'This is ' + c.label + '.' };

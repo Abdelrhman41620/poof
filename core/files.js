@@ -84,6 +84,7 @@ async function removePath(target, opts = {}) {
     exists: true,
     risk: guard.level,
     confirmed: !!opts.confirmed,
+    // The real answer comes from the executor, which got it from the elevation check.
     isAdmin: opts.isAdmin !== false,
     hasHolders: holders.length > 0,
     isDir: isDir(target)
@@ -164,6 +165,27 @@ async function removePath(target, opts = {}) {
       const check = verify.checkPath(target);
       if (check.state === 'removed') return done('deleted');
       return done('locked', { failures: (last && last.failures) || [] });
+    }
+  }
+
+  // The ladder only carries a close-holders step when the caller already knew a process was
+  // holding the path. When it did not, the holder is found here, once, after the cheap
+  // attempts failed. Without this, "close the app that is holding it" had left the product.
+  if (opts.stopHolders !== false && verify.checkPath(target).state !== 'removed') {
+    const found = await locks.findHolders(target);
+    const stoppable = found.filter((h) => locks.isStoppable(h).ok);
+    if (stoppable.length) {
+      events({ kind: 'file-locked', path: target, holders: found, stoppable: stoppable.length });
+      for (const h of stoppable) {
+        const r = await locks.stopHolder(h, { force: opts.forceKill !== false });
+        events({ kind: 'process-stop', pid: h.pid, name: h.name, stopped: r.stopped, reason: r.reason });
+      }
+      await new Promise((r) => setTimeout(r, 500));
+      last = await deleteOnce(target, true);
+      if (verify.checkPath(target).state === 'removed') {
+        events({ kind: 'file-done', path: target, status: 'deleted', bytes: size.bytes, method: 'stopped-holders' });
+        return done('deleted', { escalations: ['stopped-holders'], method: 'stopped-holders' });
+      }
     }
   }
 

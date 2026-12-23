@@ -2,15 +2,26 @@
 const { measure, exists } = require('./files');
 const safety = require('./safety');
 
+/** Split a Windows command line into arguments, honouring quotes. */
+function splitArgs(text) {
+  const out = [];
+  const re = /"([^"]*)"|(\S+)/g;
+  let m;
+  while ((m = re.exec(String(text || '')))) out.push(m[1] != null ? m[1] : m[2]);
+  return out;
+}
+
 function parseUninstall(cmd) {
   const raw = String(cmd || '').trim();
   if (!raw) return null;
+  // Arguments are always an array. A string would reach the child as one token, which is
+  // how "/SILENT /SUPPRESSMSGBOXES" became a single argument the uninstaller ignored.
   const quoted = raw.match(/^\s*"([^"]+)"\s*(.*)$/);
-  if (quoted) return { exe: quoted[1], args: quoted[2].trim() };
+  if (quoted) return { exe: quoted[1], args: splitArgs(quoted[2]) };
   const idx = raw.toLowerCase().indexOf('.exe');
-  if (idx > 0) return { exe: raw.slice(0, idx + 4).trim(), args: raw.slice(idx + 4).trim() };
-  const sp = raw.split(/\s+/);
-  return { exe: sp[0], args: sp.slice(1).join(' ') };
+  if (idx > 0) return { exe: raw.slice(0, idx + 4).trim(), args: splitArgs(raw.slice(idx + 4)) };
+  const sp = splitArgs(raw);
+  return { exe: sp[0], args: sp.slice(1) };
 }
 
 function buildPlan(app, scan, opts = {}) {
@@ -23,7 +34,7 @@ function buildPlan(app, scan, opts = {}) {
       id: 'uninstaller',
       kind: 'run-uninstaller',
       label: 'Run the program\'s own uninstaller',
-      detail: uninstall.exe + (uninstall.args ? ' ' + uninstall.args : ''),
+      detail: uninstall.exe + (uninstall.args.length ? ' ' + uninstall.args.join(' ') : ''),
       exe: uninstall.exe,
       args: uninstall.args,
       selected: opts.runUninstaller !== false
@@ -95,7 +106,20 @@ function buildPlan(app, scan, opts = {}) {
   }
 
   if (scan && scan.services && scan.services.length) {
-    steps.push({ id: 'services', kind: 'delete-service', label: 'Remove background services', items: scan.services.map((s) => ({ ...s, risk: 'caution', riskReason: 'a service the program installed', selected: true })), selected: true });
+    // A service is never pre-ticked: sc delete takes the whole service, and a display-name
+    // match can point at a driver or a shared component that is not this program's.
+    steps.push({
+      id: 'services',
+      kind: 'delete-service',
+      label: 'Remove background services',
+      items: scan.services.map((s) => ({
+        ...s,
+        risk: 'caution',
+        riskReason: s.why || 'a service that names this program; check it is not shared',
+        selected: false
+      })),
+      selected: true
+    });
   }
   if (scan && scan.tasks && scan.tasks.length) {
     steps.push({ id: 'tasks', kind: 'delete-task', label: 'Remove scheduled tasks', items: scan.tasks.map((t) => ({ ...t, selected: true })), selected: true });
@@ -104,7 +128,18 @@ function buildPlan(app, scan, opts = {}) {
     steps.push({ id: 'startup', kind: 'delete-startup', label: 'Remove startup entries', items: scan.startup.map((s) => ({ ...s, selected: true })), selected: true });
   }
   if (scan && scan.shortcuts && scan.shortcuts.length) {
-    steps.push({ id: 'shortcuts', kind: 'delete-shortcut', label: 'Remove shortcuts', items: scan.shortcuts.map((s) => ({ ...s, selected: true })), selected: true });
+    steps.push({
+      id: 'shortcuts',
+      kind: 'delete-shortcut',
+      label: 'Remove shortcuts',
+      items: scan.shortcuts.map((s) => ({
+        ...s,
+        risk: s.weak ? 'caution' : 'ok',
+        riskReason: s.weak ? 'matched the publisher, not this program' : 'points at this program',
+        selected: !s.weak
+      })),
+      selected: true
+    });
   }
 
   const risky = pathItems.filter((i) => i.risk === 'danger').length + keyItems.filter((i) => i.risk === 'danger').length;
@@ -141,4 +176,4 @@ function buildPlan(app, scan, opts = {}) {
   };
 }
 
-module.exports = { buildPlan, parseUninstall };
+module.exports = { buildPlan, parseUninstall, splitArgs };

@@ -217,7 +217,9 @@ function renderLibrary(main) {
 
   const rows = el('div', 'rows');
   if (!items.length) {
-    rows.appendChild(el('div', 'empty', S.apps.length ? 'Nothing matches that search.' : 'Reading the program list…'));
+    rows.appendChild(el('div', 'empty', S.scanError
+      ? 'Could not read the program list: ' + S.scanError
+      : (S.apps.length ? 'Nothing matches that search.' : 'Reading the program list…')));
     main.appendChild(rows);
     return;
   }
@@ -599,7 +601,12 @@ function renderReview(plans) {
       body.appendChild(h);
     }
     p.steps.forEach((step) => {
-      const items = step.items || (step.kind === 'run-uninstaller' ? [{ path: step.detail }] : []);
+      let items = step.items || (step.kind === 'run-uninstaller' ? [{ path: step.detail }] : []);
+      // A Store removal has no items, and it used to be skipped here entirely: the package
+      // was removed without ever appearing on the screen that says what will be touched.
+      if (!items.length && step.kind === 'remove-appx') {
+        items = [{ path: 'Store package  ' + step.detail, selected: step.selected !== false, risk: 'ok', step }];
+      }
       if (!items.length) return;
       const sec = el('div', 'sec');
       const h = el('h4');
@@ -610,11 +617,18 @@ function renderReview(plans) {
         const row = el('div', 'item' + (it.risk === 'danger' ? ' risk' : ''));
         const box = el('div', 'box' + (it.selected !== false ? ' on' : '') + (it.risk === 'danger' ? ' danger' : ''));
         box.onclick = () => {
-          it.selected = !(it.selected !== false);
+          if (it.step) {
+            it.step.selected = !(it.step.selected !== false);
+            it.selected = it.step.selected;
+          } else {
+            it.selected = !(it.selected !== false);
+          }
           box.classList.toggle('on', it.selected);
         };
         row.appendChild(box);
-        row.appendChild(el('div', 'txt', it.path || it.key || it.name || step.detail));
+        const txt = el('div', 'txt', it.path || it.key || it.name || step.detail);
+        if (it.selected === false && it.riskReason) txt.appendChild(el('span', 'why', it.riskReason));
+        row.appendChild(txt);
         row.appendChild(el('div', 'tag', it.bytes ? fmtBytes(it.bytes) : (it.risk === 'danger' ? 'danger' : '')));
         sec.appendChild(row);
       });
@@ -765,7 +779,9 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
         const f = $('#mFoot');
         f.innerHTML = '';
         const ok = el('button', 'btn primary', 'I understand');
-        ok.onclick = closeModal;
+        // Closing this used to leave the window on a dead modal, with the report POOF had
+        // just written unreachable. The partial result is shown instead.
+        ok.onclick = () => { closeModal(); results.push(r); renderResult(results, opts); };
         f.appendChild(el('div', 'safe', ''));
         f.appendChild(ok);
         return;
@@ -808,6 +824,20 @@ function renderResult(results, opts) {
     tot.appendChild(d);
   });
   body.appendChild(tot);
+
+  const notes = results.map((r) => r.pendingNote).filter(Boolean);
+  if (notes.length) {
+    const n = el('div', 'sec');
+    const nh = el('h4');
+    nh.appendChild(el('span', '', 'Could not queue everything'));
+    n.appendChild(nh);
+    notes.forEach((t) => {
+      const row = el('div', 'item');
+      row.appendChild(el('div', 'txt', t));
+      n.appendChild(row);
+    });
+    body.appendChild(n);
+  }
 
   const sec = el('div', 'sec');
   const h = el('h4');
@@ -853,7 +883,25 @@ function closeModal() {
 
 /* ---------------- boot ---------------- */
 async function loadApps(force) {
-  const res = await api.apps.scan({ includeStore: true });
+  let res;
+  try {
+    res = await api.apps.scan({ includeStore: true });
+  } catch (e) {
+    S.apps = [];
+    S.scanError = (e && e.message) || 'the scan failed';
+    renderMain();
+    renderDetail();
+    toast('Could not read the program list: ' + S.scanError);
+    return;
+  }
+  if (res && res.error && !(res.apps || []).length) {
+    S.apps = [];
+    S.scanError = res.error;
+    renderMain();
+    renderDetail();
+    return;
+  }
+  S.scanError = '';
   S.apps = (res.apps || []).map((a, i) => Object.assign({}, a, { color: tile(i) }));
   S.checked.clear();
   if (!S.selected && S.apps.length) S.selected = S.apps[0];

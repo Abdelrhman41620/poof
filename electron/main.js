@@ -92,9 +92,15 @@ function requestCancel(graceMs = 20000) {
   if (timer.unref) timer.unref();
 }
 
-function cancelWorker() {
+function cancelWorker(graceMs = 1200) {
   if (!worker) return;
-  try { worker.terminate(); } catch (_) {}
+  const w = worker;
+  // Ask the worker to kill its PowerShell children before the thread goes. Terminating the
+  // thread alone leaves them running on Windows, which is why a cancelled scan kept its
+  // powershell.exe processes alive.
+  try { w.postMessage({ type: 'cancel' }); } catch (_) {}
+  const timer = setTimeout(() => { try { w.terminate(); } catch (_) {} }, graceMs);
+  if (timer.unref) timer.unref();
   worker = null;
   for (const [, job] of jobs) job.reject(new Error('cancelled'));
   jobs.clear();
@@ -200,7 +206,8 @@ ipcMain.handle('plan:execute', async (_e, payload = {}) => {
   plan.options.confirmRisky = options.confirmRisky === true;
   // The executor runs in the worker thread. This call returns when it is finished, but
   // it does not block the window: the main process is free while it waits.
-  const result = await runJob('execute-plan', { plan, selfDir: app.getAppPath() }, 3600000);
+  const elev = await elevate.detect();
+  const result = await runJob('execute-plan', { plan, selfDir: app.getAppPath(), isAdmin: !!(elev && elev.isAdmin) }, 3600000);
   const rep = writeReport(result, plan);
   result.report = rep;
   return result;
@@ -309,6 +316,35 @@ async function runSelftest() {
     const r4 = await files.removePath(spaced, { deferToReboot: false });
     push('force-delete-spaces', !fs.existsSync(spaced), r4.status);
   } catch (e) { push('force-delete-spaces', false, e && e.message); }
+
+  // Hidden and System: the attributes that make a file invisible also block its deletion.
+  try {
+    const hiddenDir = path.join(dir, 'hidden and system');
+    fs.mkdirSync(hiddenDir, { recursive: true });
+    const hf = path.join(hiddenDir, 'invisible.dat');
+    fs.writeFileSync(hf, 'poof');
+    await new Promise((res) => execFile('attrib', ['+H', '+S', hf], () => res()));
+    await new Promise((res) => execFile('attrib', ['+H', '+S', hiddenDir], () => res()));
+    const rh = await files.removePath(hiddenDir, { deferToReboot: false });
+    push('force-delete-hidden', !fs.existsSync(hiddenDir), rh.status);
+  } catch (e) { push('force-delete-hidden', false, e && e.message); }
+
+  // A registry key carrying an explicit Deny ACE: the takeover has to replace the DACL.
+  try {
+    const denyRoot = 'HKCU\\Software\\POOF Selftest Deny ' + Date.now();
+    const made = await ps('selftest-reg-deny.ps1', ['-Root', denyRoot]);
+    const child = denyRoot + '\\Denied';
+    const del = await registry.deleteKey(child, 'auto', { confirmed: true });
+    const still = await new Promise((res) => execFile('reg', ['query', child], (err) => res(!err)));
+    push('registry-deny', !!(made && made.ok) && del.status === 'deleted' && !still, 'made=' + !!(made && made.ok) + ' delete=' + del.status + ' remains=' + still);
+    await new Promise((res) => execFile('reg', ['delete', denyRoot, '/f'], () => res()));
+  } catch (e) { push('registry-deny', false, e && e.message); }
+
+  // The Windows Installer cache lookup answers for a product code, even one that is not here.
+  try {
+    const msi = await ps('msi-info.ps1', ['-ProductCode', '{00000000-0000-0000-0000-000000000000}']);
+    push('msi-lookup', !!(msi && msi.ok && typeof msi.packed === 'string' && msi.packed.length === 32), msi && (msi.packed || msi.error));
+  } catch (e) { push('msi-lookup', false, e && e.message); }
 
   // 6: registry key with spaces in its name, backed up and then deleted.
   const keyRoot = 'HKCU\\Software\\POOF Selftest ' + Date.now();

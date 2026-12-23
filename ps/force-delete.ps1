@@ -12,20 +12,49 @@ function To-LongPath([string]$p) {
     return '\\?\' + $p
 }
 
-# Ownership and permissions are changed through .NET, not through takeown/icacls.
-# Those are native programs, and PowerShell hands a path with a space to a native program
-# in a way that depends on the argument shape. .NET takes the path as a string, always.
+# Strip the \\?\ prefix: the ACL cmdlets do not accept it. Passing it in meant Get-Acl and
+# Set-Acl threw, the failure was swallowed, and escalation quietly did nothing.
+function Get-Plain([string]$p) {
+    if ($p.StartsWith('\\?\UNC\')) { return '\\' + $p.Substring(8) }
+    if ($p.StartsWith('\\?\')) { return $p.Substring(4) }
+    return $p
+}
+
+# Ownership and permissions are changed through .NET. The DACL is REPLACED rather than added
+# to: AddAccessRule cannot override an explicit deny, which is why a folder carrying a deny
+# ACE stayed undeletable after the old takeover. If the managed path refuses, the native
+# tools are the fallback, passed as an argument array so a path with a space stays one
+# argument. The caller's delete attempt is what proves it worked.
 function Grant-FullControl([string]$p) {
+    $plain = Get-Plain $p
     try {
+        $item = Get-Item -LiteralPath $plain -Force -ErrorAction Stop
+        # Get-Acl follows a junction and would change the permissions of its target. A
+        # reparse point is deleted as a link, and its own ACL is left alone.
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
         $admins = New-Object System.Security.Principal.NTAccount('BUILTIN\Administrators')
-        $acl = Get-Acl -LiteralPath $p -ErrorAction Stop
+        $system = New-Object System.Security.Principal.NTAccount('NT AUTHORITY\SYSTEM')
+        $inherit = 'None'
+        if ($item.PSIsContainer) {
+            $inherit = 'ContainerInherit,ObjectInherit'
+            $acl = New-Object System.Security.AccessControl.DirectorySecurity
+        } else {
+            $acl = New-Object System.Security.AccessControl.FileSecurity
+        }
         $acl.SetOwner($admins)
-        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-            $admins, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
-        $acl.AddAccessRule($rule) | Out-Null
-        Set-Acl -LiteralPath $p -AclObject $acl -ErrorAction Stop
+        $acl.SetAccessRuleProtection($false, $false)
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($admins, 'FullControl', $inherit, 'None', 'Allow')))
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($system, 'FullControl', $inherit, 'None', 'Allow')))
+        Set-Acl -LiteralPath $plain -AclObject $acl -ErrorAction Stop
         return $true
-    } catch { return $false }
+    } catch {
+        try {
+            & takeown.exe @('/F', $plain, '/A', '/D', 'Y') 2>&1 | Out-Null
+            & icacls.exe @($plain, '/reset', '/Q', '/C') 2>&1 | Out-Null
+            $probe = Get-Acl -LiteralPath $plain -ErrorAction Stop
+            return $probe -ne $null
+        } catch { return $false }
+    }
 }
 
 $log = New-Object System.Collections.ArrayList
@@ -75,15 +104,9 @@ function Invoke-Pass([string]$rootLp, [bool]$escalate) {
                 if ($isDir) { [System.IO.Directory]::Delete($cur, $false) } else { [System.IO.File]::Delete($cur) }
                 $ok++
             } catch {
-                if ($escalate -and (Grant-FullControl $cur)) {
-                    try {
-                        if ($isDir) { [System.IO.Directory]::Delete($cur, $false) } else { [System.IO.File]::Delete($cur) }
-                        $ok++
-                    } catch { $bad++; [void]$log.Add([ordered]@{ path = $cur; error = 'link: ' + $_.Exception.Message }) }
-                } else {
-                    $bad++
-                    [void]$log.Add([ordered]@{ path = $cur; error = 'link: ' + $_.Exception.Message })
-                }
+                # A reparse point is never escalated: taking its ACL changes the target's.
+                $bad++
+                [void]$log.Add([ordered]@{ path = $cur; error = 'link: ' + $_.Exception.Message })
             }
             continue
         }
@@ -130,10 +153,10 @@ function Invoke-Pass([string]$rootLp, [bool]$escalate) {
         $removed = $false
         for ($attempt = 0; $attempt -lt 2 -and -not $removed; $attempt++) {
             try {
+                # Read-only, hidden and system all block deletion, on folders as well as files.
                 $a = [System.IO.File]::GetAttributes($d)
-                if (($a -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
-                    [System.IO.File]::SetAttributes($d, ($a -bxor [System.IO.FileAttributes]::ReadOnly))
-                }
+                $block = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System
+                if (($a -band $block) -ne 0) { [System.IO.File]::SetAttributes($d, ($a -band (-bnot $block))) }
                 [System.IO.Directory]::Delete($d, $false)
                 $removed = $true
                 $ok++

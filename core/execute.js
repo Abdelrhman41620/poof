@@ -30,7 +30,7 @@ function runExe(exe, args, opts = {}) {
   });
 }
 
-async function executePlan(plan, ctx = {}, onEvent = () => {}) {
+async function executeInner(plan, ctx = {}, onEvent = () => {}) {
   const started = Date.now();
   const result = {
     app: plan.app,
@@ -129,8 +129,17 @@ async function executePlan(plan, ctx = {}, onEvent = () => {}) {
     onEvent({ kind: 'phase', phase: 'uninstaller' });
     push({ kind: 'uninstaller-start', exe: unStep.exe, args: unStep.args });
     const run = await runExe(unStep.exe, unStep.args, { timeout: 900000, shouldAbort: aborted });
-    push({ kind: 'uninstaller', ok: run.code === 0 && !run.killed, code: run.code, killed: !!run.killed, output: String(run.out || '').slice(-4000) });
-    if (run.killed || run.code !== 0) {
+    // msiexec reports 3010 (success, restart required) and 1641 (success, restarting).
+    // Both are a successful removal; treating them as failure would block every MSI.
+    const rebootCode = run.code === 3010 || run.code === 1641;
+    const okCode = run.code === 0 || rebootCode;
+    push({ kind: 'uninstaller', ok: okCode && !run.killed, code: run.code, killed: !!run.killed, reboot: rebootCode, output: String(run.out || '').slice(-4000) });
+    if (okCode && !run.killed && rebootCode) {
+      result.rebootRequired = true;
+      result.uninstallerReboot = true;
+      result.counts.uninstaller = 1;
+    }
+    if (run.killed || !okCode) {
       result.blocked = 'uninstaller';
       result.blockedReason = run.killed
         ? 'The uninstaller was stopped, so nothing else was touched.'
@@ -178,6 +187,12 @@ async function executePlan(plan, ctx = {}, onEvent = () => {}) {
           confirmed: plan.options.confirmRisky === true,
           stopHolders: plan.options.stopProcesses !== false,
           deferToReboot: plan.options.deferToReboot !== false,
+          // The plan measured these; the executor must not walk the tree again.
+          bytesHint: item.bytes || 0,
+          filesHint: item.files || 0,
+          isAdmin: ctx.isAdmin !== false,
+          hasHolders: item.hasHolders === true,
+          shouldAbort: aborted,
           onEvent
         });
         if (r.status === 'deleted') { result.counts.deleted++; result.bytesFreed += item.bytes || 0; }
@@ -269,8 +284,19 @@ async function executePlan(plan, ctx = {}, onEvent = () => {}) {
     const manifestFile = path.join(paths.base, 'pending-' + quarantine.newBatchId() + '.json');
     const runOnce = `"${process.execPath}" --cleanup-pending "${manifestFile}"`;
     require('fs').writeFileSync(manifestFile, JSON.stringify({ files: result.pendingReboot, runOnce }, null, 2), 'utf8');
+    const asked = result.pendingReboot.length;
     const res = await runJson('pending-delete.ps1', ['-ManifestPath', manifestFile], { timeout: 60000 });
-    push({ kind: 'pending', registered: (res && res.registered) || 0, runOnce: !!(res && res.runOnce), error: (res && res.error) || '' });
+    const registered = Math.max(0, Number((res && res.registered) || 0));
+    // The count comes from the queue the script actually wrote, never from what we asked it
+    // to write. Anything it could not queue is reported as failed, not as "after restart".
+    result.counts.pending = registered;
+    if (registered < asked) {
+      result.counts.failed += (asked - registered);
+      result.pendingNote = 'Only ' + registered + ' of ' + asked + ' files could be queued for the next restart'
+        + ((res && res.error) ? ': ' + res.error : '.');
+      result.pendingReboot = result.pendingReboot.slice(0, registered);
+    }
+    push({ kind: 'pending', asked, registered, runOnce: !!(res && res.runOnce), error: (res && res.error) || '' });
   }
 
   onEvent({ kind: 'phase', phase: 'verify' });
@@ -286,14 +312,25 @@ async function executePlan(plan, ctx = {}, onEvent = () => {}) {
     push({ kind: 'verify', ok: false, message: stillThere + ' item(s) are still present after removal' });
   }
 
-  if (plan.options.restorePoint && !plan.options.skipRestorePoint) {
-    await restore.restoreFrequency();
-  }
-
   result.finishedAt = new Date().toISOString();
   result.durationMs = Date.now() - started;
   onEvent({ kind: 'done', result });
   return result;
+}
+
+/**
+ * The executor always leaves the machine's restore-point frequency as it found it, however
+ * it ends: finished, blocked by the uninstaller, stopped by the user, or thrown. The early
+ * returns used to skip this, which left the 24-hour limit at 0 after a blocked run.
+ */
+async function executePlan(plan, ctx = {}, onEvent = () => {}) {
+  try {
+    return await executeInner(plan, ctx, onEvent);
+  } finally {
+    if (plan && plan.options && plan.options.restorePoint && !plan.options.skipRestorePoint) {
+      try { await restore.restoreFrequency(); } catch (_) {}
+    }
+  }
 }
 
 module.exports = { executePlan, runExe };

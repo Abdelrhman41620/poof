@@ -108,6 +108,23 @@ async function scanRegistry(app) {
       }
     }
   }
+  // HKCR is a merged view: what matters for an app is its registration under Applications,
+  // and that exists in the 64-bit tree, the WOW6432Node tree and the per-user classes tree.
+  const appRoots = [
+    { reg: 'HKCR\\Applications', ps: 'Registry::HKEY_CLASSES_ROOT\\Applications' },
+    { reg: 'HKCU\\SOFTWARE\\Classes\\Applications', ps: 'HKCU:\\SOFTWARE\\Classes\\Applications' },
+    { reg: 'HKLM\\SOFTWARE\\Classes\\Applications', ps: 'HKLM:\\SOFTWARE\\Classes\\Applications' },
+    { reg: 'HKLM\\SOFTWARE\\WOW6432Node\\Classes\\Applications', ps: 'HKLM:\\SOFTWARE\\WOW6432Node\\Classes\\Applications' }
+  ];
+  for (const a of appRoots) {
+    const names = await list(a.ps);
+    for (const name of names) {
+      if (score(name, tokens) >= 80) {
+        out.push({ key: a.reg + '\\' + name, score: 100, reason: 'file association registration "' + name + '"' });
+      }
+    }
+  }
+
   const uninstallRoots = [
     { reg: 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall', ps: 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall' },
     { reg: 'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall', ps: 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall' },
@@ -190,6 +207,25 @@ async function scanStartup(app) {
   return out;
 }
 
+/**
+ * The Windows Installer's own leftovers for an MSI product: its registration keys, the cached
+ * .msi and the cached patches in C:\Windows\Installer. They are invisible in Explorer and a
+ * plain uninstall leaves them behind.
+ */
+async function scanMsi(app) {
+  const keyPath = String(app.keyPath || '');
+  const m = keyPath.match(/\{([0-9A-Fa-f-]{36})\}/) || keyPath.match(/([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})/);
+  const fromString = String(app.uninstallString || '') + ' ' + String(app.quietUninstallString || '');
+  const m2 = fromString.match(/\{([0-9A-Fa-f-]{36})\}/);
+  const code = (m && m[1]) || (m2 && m2[1]) || '';
+  if (!code) return { paths: [], keys: [], patches: [], productCode: '' };
+  const res = await runJson('msi-info.ps1', ['-ProductCode', '{' + code + '}'], { timeout: 45000 });
+  if (!res || res.__error || !res.ok) return { paths: [], keys: [], patches: [], productCode: code, error: (res && (res.__error || res.error)) || 'msi lookup failed' };
+  const paths = (res.cachedFiles || []).map((f) => ({ path: f, reason: 'MSI cache file for this product' }));
+  const keys = (res.keys || []).map((k) => ({ key: k, reason: 'Windows Installer registration for this product' }));
+  return { paths, keys, patches: res.patches || [], productCode: code };
+}
+
 async function scanAll(app, onProgress) {
   const report = (k) => { if (onProgress) onProgress(k); };
   report('folders');
@@ -202,10 +238,13 @@ async function scanAll(app, onProgress) {
   const st = await scanServicesAndTasks(app);
   report('startup');
   const startup = await scanStartup(app);
+  report('msi');
+  const msi = await scanMsi(app);
   return {
     tokens: folders.tokens,
-    paths: folders.paths,
-    keys: reg,
+    paths: folders.paths.concat(msi.paths),
+    keys: reg.concat(msi.keys),
+    msi,
     shortcuts,
     services: st.services,
     tasks: st.tasks,
@@ -213,4 +252,4 @@ async function scanAll(app, onProgress) {
   };
 }
 
-module.exports = { scanAll, tokensFor, score, norm };
+module.exports = { scanAll, scanMsi, tokensFor, score, norm };

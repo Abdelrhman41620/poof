@@ -13,8 +13,12 @@ if ($parts.Count -lt 2 -or -not $hiveMap.ContainsKey($parts[0].ToUpper())) {
 }
 $hive = $parts[0].ToUpper()
 $sub = $parts[1]
-$leaf = ($sub -split '\\')[-1]
-$parentPath = ($sub -split '\\')[0..(($sub -split '\\').Length - 2)] -join '\'
+$segs = $sub -split '\\'
+$leaf = $segs[-1]
+# A single-segment key (HKCU\Foo) has the hive root as its parent. The old range
+# 0..(0-1) yielded the key itself twice, so the delete never had a parent to work in.
+$parentPath = ''
+if ($segs.Length -gt 1) { $parentPath = ($segs[0..($segs.Length - 2)] -join '\') }
 
 # Everything goes through the .NET registry API. reg.exe is a native program and a key name
 # with a space in it is exactly where passing arguments to a native program gets fragile.
@@ -48,21 +52,33 @@ function Remove-Key([string]$v) {
 }
 
 function Take-Ownership([string]$v) {
-    try {
-        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hiveMap[$hive], (Get-View $v))
-        $k = $base.OpenSubKey($sub, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::TakeOwnership)
-        if ($k) {
-            $acl = $k.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
-            $admins = New-Object System.Security.Principal.NTAccount('BUILTIN\Administrators')
-            $acl.SetOwner($admins)
-            $rule = New-Object System.Security.AccessControl.RegistryAccessRule($admins, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
-            $acl.AddAccessRule($rule)
-            $k.SetAccessControl($acl)
-            $k.Close()
-            return $true
-        }
-        $base.Close()
-    } catch { $out.error = $_.Exception.Message }
+    # The right to delete a key comes from its parent's DELETE permission, so ownership is
+    # taken on the parent. A single-segment key has the hive root as parent, which cannot be
+    # rewritten, so the key itself is the fallback there.
+    $targets = @()
+    if ($parentPath -ne '') { $targets += $parentPath }
+    $targets += $sub
+    foreach ($t in $targets) {
+        try {
+            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hiveMap[$hive], (Get-View $v))
+            if (-not $base) { continue }
+            $k = $base.OpenSubKey($t, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]::TakeOwnership)
+            if ($k) {
+                # A fresh DACL, not the old one plus a rule: AddAccessRule cannot override an
+                # explicit Deny, which is exactly how a denied key survived the takeover.
+                $admins = New-Object System.Security.Principal.NTAccount('BUILTIN\Administrators')
+                $acl = New-Object System.Security.AccessControl.RegistrySecurity
+                $acl.SetOwner($admins)
+                $acl.SetAccessRuleProtection($false, $false)
+                $acl.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule($admins, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+                $k.SetAccessControl($acl)
+                $k.Close()
+                $base.Close()
+                return $true
+            }
+            $base.Close()
+        } catch { $out.error = $_.Exception.Message }
+    }
     return $false
 }
 

@@ -88,9 +88,44 @@ test('risk: registry roots are danger, a vendor key is not', () => {
 });
 
 test('uninstall strings parse in all three shapes', () => {
-  assert.deepStrictEqual(parseUninstall('"C:\\Program Files\\App\\uninstall.exe" /S'), { exe: 'C:\\Program Files\\App\\uninstall.exe', args: '/S' });
-  assert.deepStrictEqual(parseUninstall('MsiExec.exe /X{1234}'), { exe: 'MsiExec.exe', args: '/X{1234}' });
+  assert.deepStrictEqual(parseUninstall('"C:\\Program Files\\App\\uninstall.exe" /S'), { exe: 'C:\\Program Files\\App\\uninstall.exe', args: ['/S'] });
+  assert.deepStrictEqual(parseUninstall('MsiExec.exe /X{1234}'), { exe: 'MsiExec.exe', args: ['/X{1234}'] });
   assert.strictEqual(parseUninstall(''), null);
+});
+
+test('uninstall arguments stay separate tokens', () => {
+  // These used to arrive as ONE argument, so Inno and msiexec ignored every switch.
+  const inno = parseUninstall('"C:\\App\\unins000.exe" /SILENT /SUPPRESSMSGBOXES /NORESTART');
+  assert.deepStrictEqual(inno.args, ['/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART']);
+  const msi = parseUninstall('MsiExec.exe /X{1234-5678} /qn /norestart');
+  assert.deepStrictEqual(msi.args, ['/X{1234-5678}', '/qn', '/norestart']);
+});
+
+test('plan: a Store package plans an Appx removal and no WindowsApps folder delete', () => {
+  const storePath = 'C:\\Program Files\\WindowsApps\\Vendor.App_1.0.0.0_x64__abc';
+  const app = { id: 's', name: 'Vendor App', isStore: true, keyPath: 'Vendor.App_1.0.0.0_x64__abc', installLocation: storePath, uninstallString: '' };
+  const plan = buildPlan(app, { paths: [{ path: storePath, reason: 'install' }], keys: [], services: [], tasks: [], startup: [], shortcuts: [] }, {});
+  assert.ok(plan.steps.some((s) => s.kind === 'remove-appx' && s.package));
+  const items = plan.steps.flatMap((s) => s.items || []);
+  assert.strictEqual(items.filter((i) => /windowsapps/i.test(i.path || '')).length, 0);
+});
+
+test('plan: a service is never pre-ticked, and a sibling shortcut is not either', () => {
+  const app = { id: 'x', name: 'Demo', installLocation: '', keyPath: '' };
+  const scan = { paths: [], keys: [], services: [{ name: 'DemoSvc', display: 'Demo Service' }], tasks: [], startup: [], shortcuts: [{ path: 'C:\\x\\Demo.lnk', weak: true, reason: 'sibling' }] };
+  const p = buildPlan(app, scan, {});
+  const svc = p.steps.find((s) => s.kind === 'delete-service').items[0];
+  assert.strictEqual(svc.selected, false);
+  assert.strictEqual(svc.risk, 'caution');
+  const lnk = p.steps.find((s) => s.kind === 'delete-shortcut').items[0];
+  assert.strictEqual(lnk.selected, false);
+  assert.strictEqual(lnk.risk, 'caution');
+});
+
+test('safety: HKCR is allowed for an app registration and refused at the root', () => {
+  assert.strictEqual(safety.assessRegKey('HKCR\\Applications\\demo.exe').level, 'ok');
+  assert.strictEqual(safety.assessRegKey('HKCR\\CLSID').level, 'danger');
+  assert.strictEqual(safety.assessRegKey('HKCR').level, 'danger');
 });
 
 test('verify: a removed path reads removed, a surviving one does not', () => {

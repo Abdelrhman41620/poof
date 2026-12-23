@@ -28,6 +28,10 @@ function writeReport(result, plan) {
     return `<tr><td>${esc(label)}</td><td class="s ${esc(state)}">${esc(state)}</td><td>${esc(s.reason || s.message || s.error || '')}</td></tr>`;
   }).join('');
 
+  const verifyRows = (result.verification || []).map((v) => {
+    return `<tr><td>${esc(v.target)}</td><td class="s ${esc(v.state)}">${esc(v.state)}</td><td>${esc(v.kind || '')}</td></tr>`;
+  }).join('');
+
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>POOF report - ${esc(result.app.name)}</title>
 <style>
 body{font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:40px;background:#f7f7f5;color:#222}
@@ -43,6 +47,11 @@ td.s{font-weight:600;white-space:nowrap}
 td.s.deleted,td.s.ok,td.s.quarantined{color:#1a7f4b}
 td.s.failed,td.s.denied,td.s.locked{color:#b3261e}
 td.s.refused{color:#8a6d00}
+h2{font-size:16px;margin:28px 0 8px}
+td.s.removed{color:#1a7f4b}
+td.s.kept{color:#666}
+td.s.still\ present{color:#b3261e}
+td.s.after\ restart{color:#8a6d00}
 </style></head><body>
 <h1>${esc(result.app.name)} ${esc(result.app.version || '')}</h1>
 <div class="meta">${esc(result.startedAt)} · POOF ${esc(require('../package.json').version)}</div>
@@ -56,7 +65,11 @@ td.s.refused{color:#8a6d00}
 <div class="card"><b>${result.counts.tasks}</b>tasks</div>
 <div class="card"><b>${result.counts.failed + result.counts.refused}</b>left behind</div>
 </div>
+<h2>What POOF did</h2>
 <table><thead><tr><th>Item</th><th>Result</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table>
+<h2>What is actually there now</h2>
+<p class="meta">Every path and key the plan touched, checked again after the run. This is the proof, not the claim.</p>
+<table><thead><tr><th>Target</th><th>State</th><th>Kind</th></tr></thead><tbody>${verifyRows || '<tr><td colspan="3">Nothing was checked.</td></tr>'}</tbody></table>
 </body></html>`;
   fs.writeFileSync(base + '.html', html, 'utf8');
   return { json: base + '.json', html: base + '.html', id };

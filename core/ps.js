@@ -5,6 +5,19 @@ const fs = require('fs');
 
 let cachedDir = null;
 
+// Every PowerShell child we spawn is tracked, so a cancel can kill the ones that are
+// still running. Killing the worker thread does not kill its children on Windows.
+const live = new Set();
+
+function killAll() {
+  let n = 0;
+  for (const child of live) {
+    try { child.kill(); n++; } catch (_) {}
+  }
+  live.clear();
+  return n;
+}
+
 function psDir() {
   if (cachedDir) return cachedDir;
   const candidates = [];
@@ -50,6 +63,9 @@ function runRaw(script, args = [], opts = {}) {
     let err = '';
     let done = false;
     const child = spawn(exe, argv, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    live.add(child);
+    child.on('close', () => live.delete(child));
+    child.on('error', () => live.delete(child));
     const timer = setTimeout(() => {
       if (!done) { try { child.kill(); } catch (_) {} }
     }, opts.timeout || 120000);
@@ -92,4 +108,4 @@ async function runJson(script, args = [], opts = {}) {
   return data;
 }
 
-module.exports = { runRaw, runJson, parseJson, psDir };
+module.exports = { runRaw, runJson, parseJson, psDir, killAll };
