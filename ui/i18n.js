@@ -475,6 +475,7 @@ window.POOF_AR = {
   'POOF is available': 'متاح',
 
   /* the phases a run reports */
+  'phase.apps': 'البرامج',
   'phase.restore-point': 'نقطة استعادة',
   'phase.backup': 'نسخة احتياطية',
   'phase.registry': 'الريجستري',

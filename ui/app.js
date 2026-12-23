@@ -1581,7 +1581,12 @@ async function cleanSweep() {
   const bar = el('div', 'bar');
   const fill = el('i');
   bar.appendChild(fill);
+  // A pair of digits joined by a slash has no strong character to take its direction from, so
+  // in a right-to-left paragraph the numbers swap places. It is told: left to right, isolated.
   const count = el('div', 'clean-count', '0 / ' + items.length);
+  count.dir = 'ltr';
+  count.dataset.done = '0';
+  count.dataset.total = String(items.length);
   const totalBytes = sumBytes(items);
   const bytesEl = el('div', 'clean-bytes', fmtSize(0) + ' / ' + fmtSize(totalBytes));
   const now = el('div', 'clean-now', t('queued'));
@@ -1639,6 +1644,8 @@ async function cleanSweep() {
     if (code === 'gone' || code === 'failed') {
       st.cleanDone = Object.values(st.clean).filter((v) => v === 'gone' || v === 'failed').length;
       count.textContent = st.cleanDone + ' / ' + st.cleanTotal;
+      count.dataset.done = String(st.cleanDone);
+      count.dataset.total = String(st.cleanTotal);
       fill.style.width = Math.round((st.cleanDone / Math.max(1, st.cleanTotal)) * 100) + '%';
     }
     if (S.view === 'sweep') paintSweepList();
@@ -2263,6 +2270,9 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
   }
   const live = el('div', 'clean-top');
   const count = el('div', 'clean-count', '0 / ' + totalItems);
+  count.dir = 'ltr';
+  count.dataset.done = '0';
+  count.dataset.total = String(totalItems);
   const bytesEl = el('div', 'clean-bytes', fmtSize(0) + ' / ' + fmtSize(totalBytes));
   const now = el('div', 'clean-now', t('starting'));
   live.appendChild(count);
@@ -2279,6 +2289,8 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
     doneItems += 1;
     doneBytes += bytesByPath.get(key) || 0;
     count.textContent = doneItems + ' / ' + totalItems;
+    count.dataset.done = String(doneItems);
+    count.dataset.total = String(totalItems);
     bytesEl.textContent = fmtSize(doneBytes) + ' / ' + fmtSize(totalBytes);
     bar.style.width = Math.round((doneItems / Math.max(1, totalItems)) * 100) + '%';
   };

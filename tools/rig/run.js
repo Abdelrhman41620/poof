@@ -28,6 +28,40 @@ const W = Number(process.env.POOF_RIG_WIDTH || 1280);
 const H = Number(process.env.POOF_RIG_HEIGHT || 800);
 const report = { startedAt: new Date().toISOString(), shots: [], failures: [], notes: [] };
 
+/* The counter is two digits and a slash. It has to read "done / total" and it has to be drawn
+ * in that order even in a right-to-left paragraph, where a neutral character between two digits
+ * is what flips them. */
+function counterProblems(c) {
+  if (!c) return ['there is no counter on the screen'];
+  const bad = [];
+  if (!c.pos || c.pos.length !== 2) bad.push('the counter does not hold two numbers: ' + JSON.stringify(c.text || ''));
+  else {
+    if (String(c.pos[0].text) !== String(c.done)) bad.push('the first number is not the done count: drew ' + c.pos[0].text + ', state says ' + c.done);
+    if (String(c.pos[1].text) !== String(c.total)) bad.push('the second number is not the total: drew ' + c.pos[1].text + ', state says ' + c.total);
+    if (!(c.pos[0].left < c.pos[1].left)) bad.push('the done count is not drawn to the left of the total: ' + JSON.stringify(c.pos));
+  }
+  if (!(c.bidi === 'isolate' || c.dir === 'ltr')) bad.push('the counter takes its direction from the paragraph instead of being isolated: bidi ' + c.bidi + ', dir ' + c.dir);
+  return bad;
+}
+
+const READ_COUNTER = () => {
+  const el = document.querySelector('.clean-count');
+  if (!el) return null;
+  const node = Array.from(el.childNodes).find((n) => n.nodeType === 3 && (n.nodeValue || '').trim());
+  if (!node) return null;
+  const t = node.nodeValue;
+  const runs = [];
+  const re = /\d+/g;
+  let m;
+  while ((m = re.exec(t))) runs.push({ text: m[0], start: m.index, end: m.index + m[0].length });
+  const pos = runs.map((r) => {
+    const a = document.createRange(); a.setStart(node, r.start); a.setEnd(node, r.start + 1);
+    const b = document.createRange(); b.setStart(node, r.end - 1); b.setEnd(node, r.end);
+    return { text: r.text, left: a.getBoundingClientRect().left, right: b.getBoundingClientRect().right };
+  });
+  return { text: t.trim(), done: el.dataset.done, total: el.dataset.total, pos, bidi: getComputedStyle(el).unicodeBidi, dir: getComputedStyle(el).direction };
+};
+
 function slug(s) {
   return String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
@@ -780,6 +814,9 @@ async function main() {
           if (!mid.now) problems.push('no current item');
           if (!mid.foot.some((b) => /stop|إيقاف/i.test(b))) problems.push('no Stop');
           for (const pb of problems) report.failures.push({ step: '19-real-clean', error: 'the running removal does not show ' + pb });
+          const cnt = await page.evaluate(READ_COUNTER);
+          say('real clean counter: ' + JSON.stringify(cnt));
+          for (const pb of counterProblems(cnt)) report.failures.push({ step: '19-real-clean', error: pb });
           await shot('19-real-clean', 'a real removal on this machine, caught while it is removing something: the counter, the bytes so far, the item and Stop',
             () => !!document.querySelector('#scrim.on') && !!document.querySelector('.clean-count'));
         }
@@ -921,22 +958,45 @@ async function main() {
               return true;
             });
             if (demo === 'ar-running') {
-              // Every new string in this dialog has to be Arabic: a translated counter is how the
-              // 0 / N bug got in, and an English word in an Arabic dialog is the same fault.
+              // Every text node in the dialog, not four regions: a word in the log or in a phase
+              // line is on the same screen as the title.
               const latin = await p2.evaluate(() => {
-                const nodes = [document.querySelector('#mTitle'), document.querySelector('#mSub'), document.querySelector('#mFoot'), document.querySelector('.clean-top')];
+                const root = document.querySelector('#modal') || document.body;
+                const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
                 const bad = [];
-                for (const n of nodes) {
-                  if (!n) continue;
-                  const words = (n.textContent || '').split(/\s+/).filter((w) => /^[A-Za-z][A-Za-z]{2,}$/.test(w) && !/^[A-Za-z]:\\/.test(w));
-                  for (const w of words) bad.push(w);
+                let n;
+                while ((n = walker.nextNode())) {
+                  const text = (n.nodeValue || '').trim();
+                  if (!text) continue;
+                  for (const w of text.split(/\s+/)) {
+                    // A path or a registry key is Latin by nature; a word is not.
+                    if (/^[A-Za-z]{3,}$/.test(w) && !/[\\/]/.test(w)) bad.push(w);
+                  }
                 }
-                return bad;
+                return [...new Set(bad)];
               });
               say('arabic cleaning: latin words ' + JSON.stringify(latin));
               if (latin.length) report.failures.push({ step: '95-demo-arabic-running', error: 'the cleaning dialog shows English in Arabic: ' + JSON.stringify(latin) });
               const arabic = await p2.evaluate(() => /[\u0600-\u06FF]/.test((document.querySelector('#mTitle') || {}).textContent || ''));
               if (!arabic) report.failures.push({ step: '95-demo-arabic-running', error: 'the cleaning dialog title is not Arabic' });
+              // The counter: done first, total second, drawn in that order in a right-to-left row.
+              const cnt = await p2.evaluate(READ_COUNTER);
+              say('arabic cleaning counter: ' + JSON.stringify(cnt));
+              for (const pb of counterProblems(cnt)) report.failures.push({ step: '95-demo-arabic-running', error: pb });
+              // Break it on purpose: swap the two numbers and require the judge to notice.
+              const swapped = await p2.evaluate(() => {
+                const el = document.querySelector('.clean-count');
+                if (!el) return null;
+                el.dataset.rigText = el.textContent;
+                el.textContent = (el.dataset.total || '') + ' / ' + (el.dataset.done || '');
+                return el.textContent;
+              });
+              const afterSwap = await p2.evaluate(READ_COUNTER);
+              if (swapped) {
+                if (!counterProblems(afterSwap).length) report.failures.push({ step: '95-demo-arabic-running', error: 'the counter check does not notice the two numbers swapped, so its pass means nothing' });
+                await p2.evaluate(() => { const el = document.querySelector('.clean-count'); if (el && el.dataset.rigText) { el.textContent = el.dataset.rigText; delete el.dataset.rigText; } });
+                await p2.waitForTimeout(150);
+              }
             }
             if (!broke) report.failures.push({ step: '92-demo-running', error: 'there was no Stop to remove, so the cleaning check could not be made to fail on purpose' });
             else {

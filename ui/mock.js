@@ -93,7 +93,7 @@ const MOCK = {
       for (const stp of plan.steps || []) for (const it of stp.items || []) items.push(it);
       emit({ kind: 'phase', phase: 'restore-point' });
       await new Promise((r) => setTimeout(r, 300));
-      emit({ kind: 'phase', phase: 'registry-backup' });
+      emit({ kind: 'phase', phase: 'backup' });
       await new Promise((r) => setTimeout(r, 300));
       MOCK_ABORT = false;
       for (let i = 0; i < items.length; i++) {
