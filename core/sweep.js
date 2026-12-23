@@ -13,6 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const safety = require('./safety');
+const { cleanId } = require('./cleanid');
 const { runJson } = require('./ps');
 
 const DAY = 86400000;
@@ -331,6 +332,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     const risk = guard.level === 'ok' ? (item.risk || 'ok') : guard.level;
     const entry = Object.assign({
       id: 'sw-' + (items.length + 1),
+      cleanId: cleanId(item),
       risk,
       riskReason: guard.level === 'ok' ? (item.riskReason || '') : guard.reason,
       // The screen translates this; the English above is for the written report.

@@ -278,12 +278,13 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
     for (const item of pathStep.items) {
       if (item.selected === false) continue;
       if (aborted()) { result.aborted = true; break; }
-      if (!files.exists(item.path)) { push({ kind: 'path', path: item.path, status: 'missing' }); continue; }
+      if (!files.exists(item.path)) { push({ kind: 'path', cleanId: item.cleanId || '', path: item.path, status: 'missing' }); continue; }
       // Another installed program living inside this folder makes it shared, not leftover.
       const shared = sharedOwner(item.path, plan, ctx.apps);
       if (shared) {
         push({
           kind: 'path',
+          cleanId: item.cleanId || '',
           path: item.path,
           status: 'shared',
           reason: 'another program lives here: ' + shared.name
@@ -298,7 +299,7 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
         if (q.ok) {
           result.counts.quarantined++;
           result.bytesFreed += item.bytes || 0;
-          push({ kind: 'path', path: item.path, status: 'quarantined', bytes: item.bytes, dest: q.dest });
+          push({ kind: 'path', cleanId: item.cleanId || '', path: item.path, status: 'quarantined', bytes: item.bytes, dest: q.dest });
           done = true;
         }
       }
@@ -321,7 +322,7 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
         else if (r.status === 'pending-reboot') { result.counts.pending++; result.rebootRequired = true; result.pendingReboot.push(...(r.pendingFiles || [])); }
         else if (r.status === 'refused' || r.status === 'needs-confirmation' || r.status === 'invalid') result.counts.refused++;
         else result.counts.failed++;
-        push({ kind: 'path', path: item.path, status: r.status, bytes: item.bytes, reason: r.reason || '', blocked: r.blockedProcesses || [] });
+        push({ kind: 'path', cleanId: item.cleanId || '', path: item.path, status: r.status, bytes: item.bytes, reason: r.reason || '', blocked: r.blockedProcesses || [] });
       }
     }
   }
@@ -356,13 +357,13 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
       if (plan.options.registryBackup !== false) {
         const b = result.registryBackups.find((x) => x.key === item.key);
         if (!b || !b.ok) {
-          push({ kind: 'registry', key: item.key, status: 'kept-no-backup', reason: 'the .reg backup failed, so the key was left alone' });
+          push({ kind: 'registry', cleanId: item.cleanId || '', key: item.key, status: 'kept-no-backup', reason: 'the .reg backup failed, so the key was left alone' });
           continue;
         }
       }
       const r = await registry.deleteKey(item.key, item.view || 'auto', { confirmed: plan.options.confirmRisky === true });
       if (r.status === 'deleted') result.counts.keys++;
-      push({ kind: 'registry', key: item.key, status: r.status, reason: r.reason || r.error || '', attempts: r.attempts || [] });
+      push({ kind: 'registry', cleanId: item.cleanId || '', key: item.key, status: r.status, reason: r.reason || r.error || '', attempts: r.attempts || [] });
     }
   }
 
@@ -406,7 +407,7 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
         ok = del.code === 0;
       }
       if (ok) result.counts.startup++;
-      push({ kind: 'startup', name: s.name, ok });
+      push({ kind: 'startup', cleanId: s.cleanId || '', name: s.name, ok });
     }
   }
 

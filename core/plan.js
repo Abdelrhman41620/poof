@@ -1,6 +1,7 @@
 'use strict';
 const { measure, exists } = require('./files');
 const safety = require('./safety');
+const { cleanId } = require('./cleanid');
 
 /** Split a Windows command line into arguments, honouring quotes. */
 function splitArgs(text) {
@@ -104,6 +105,7 @@ function buildPlan(app, scan, opts = {}) {
     const m = measure(clean);
     const risk = weak && guard.level === 'ok' ? 'caution' : guard.level;
     pathItems.push({
+      cleanId: cleanId({ path: clean }),
       path: clean, reason, bytes: m.bytes, files: m.files, exists: true,
       risk, riskReason: weak ? 'matched the publisher, not this program' : guard.reason,
       selected: risk === 'ok'
@@ -128,6 +130,7 @@ function buildPlan(app, scan, opts = {}) {
     if (guard.level === 'invalid') { warnings.push({ target: k, reason: guard.reason }); return; }
     const risk = weak && guard.level === 'ok' ? 'caution' : guard.level;
     keyItems.push({
+      cleanId: cleanId({ key: k }),
       key: k, reason, view: k.toLowerCase().includes('wow6432node') ? '32' : 'auto',
       risk: forceUntick ? 'caution' : risk,
       riskReason: forceUntick
@@ -168,7 +171,13 @@ function buildPlan(app, scan, opts = {}) {
     steps.push({ id: 'tasks', kind: 'delete-task', label: 'Remove scheduled tasks', items: scan.tasks.map((t) => ({ ...t, selected: true })), selected: true });
   }
   if (scan && scan.startup && scan.startup.length) {
-    steps.push({ id: 'startup', kind: 'delete-startup', label: 'Remove startup entries', items: scan.startup.map((s) => ({ ...s, selected: true })), selected: true });
+    steps.push({
+      id: 'startup',
+      kind: 'delete-startup',
+      label: 'Remove startup entries',
+      items: scan.startup.map((s) => Object.assign({}, s, { cleanId: cleanId(s), selected: true })),
+      selected: true
+    });
   }
   if (scan && scan.shortcuts && scan.shortcuts.length) {
     steps.push({

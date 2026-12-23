@@ -121,7 +121,11 @@ async function check(currentVersion) {
   const current = String(currentVersion || '0.0.0');
   let res;
   try {
-    res = await get(API);
+    // The release metadata is asked for fresh every time: no local cache, no edge cache, and a
+    // different URL on each press so GitHub cannot hand back the manifest it served a minute ago.
+    res = await get(API + '?t=' + Date.now(), {
+      headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' }
+    });
   } catch (e) {
     const st = writeState({ lastCheckedAt: new Date().toISOString(), lastError: String((e && e.message) || e) });
     return { ok: false, current, latest: st.latestVersion || '', newer: false, error: st.lastError };
@@ -354,8 +358,11 @@ async function installApp(file, appDir) {
   try {
     const zip = require('./zip');
     const out = zip.extract(file, next);
-    // The unpacked tree has to be a POOF that can actually start.
-    for (const need of ['package.json', path.join('electron', 'main.js'), path.join('core', 'update.js'), path.join('ui', 'index.html')]) {
+    // The unpacked tree has to be a POOF that can actually start, which includes the
+    // PowerShell scripts every core module calls.
+    for (const need of ['package.json', path.join('electron', 'main.js'), path.join('core', 'update.js'),
+      path.join('core', 'ps.js'), path.join('ui', 'index.html'), path.join('ui', 'style.css'),
+      path.join('ps', 'admin.ps1'), path.join('ps', 'signature.ps1')]) {
       if (!fs.existsSync(path.join(next, need))) throw new Error('the update is missing ' + need);
     }
     cleanup(previous);
@@ -368,15 +375,35 @@ async function installApp(file, appDir) {
     try {
       fs.renameSync(next, appDir);
     } catch (e) {
-      // Put the old build back where it was. This is the step that keeps POOF working.
-      try { fs.renameSync(previous, appDir); } catch (_) {}
+      // Put the old build back where it was. This is the step that keeps POOF working, so it
+      // is tried three ways and its failure is reported, never swallowed.
+      const restore = restoreTree(previous, appDir);
       cleanup(next);
-      return { ok: false, error: 'the update could not be put in place: ' + ((e && e.message) || e), stage: 'swap' };
+      return {
+        ok: false,
+        error: 'the update could not be put in place: ' + ((e && e.message) || e) + (restore.ok ? '' : ' and the old build could not be restored: ' + restore.error),
+        stage: 'swap',
+        restored: restore.ok
+      };
     }
     return { ok: true, files: out.files.length, bytes: out.bytes, dir: appDir, previous };
   } catch (e) {
     cleanup(next);
     return { ok: false, error: 'the update could not be unpacked: ' + ((e && e.message) || e), stage: 'extract' };
+  }
+}
+
+/** Put the previous tree back, by rename, then by copy, and say whether it worked. */
+function restoreTree(previous, appDir) {
+  try { if (fs.existsSync(appDir)) fs.rmSync(appDir, { recursive: true, force: true }); } catch (_) {}
+  for (let i = 0; i < 3; i++) {
+    try { fs.renameSync(previous, appDir); return { ok: true, how: 'rename' }; } catch (_) {}
+  }
+  try {
+    fs.cpSync(previous, appDir, { recursive: true, force: true });
+    return { ok: true, how: 'copy' };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
   }
 }
 

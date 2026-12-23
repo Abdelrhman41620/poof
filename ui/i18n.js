@@ -11,9 +11,9 @@ window.POOF_AR = {
   /* ---- rail, titlebar ---- */
   'Programs': 'البرامج',
   'All programs': 'كل البرامج',
-  'Your apps': 'برامجك',
+  'Default apps': 'التطبيقات الافتراضية',
   'Windows': 'ويندوز',
-  'Store': 'المتجر',
+  'App Store': 'متجر التطبيقات',
   'Tools': 'الأدوات',
   'Safety': 'الأمان',
   'Sweep': 'البواقي',
@@ -167,7 +167,6 @@ window.POOF_AR = {
   'items removed': 'عنصر أُزيل',
   'folders': 'مجلدات',
   'keys': 'مفاتيح',
-  'programs on this machine': 'برنامجًا على هذا الجهاز',
   'scanning folders, registry, services, tasks, shortcuts…': 'جارٍ فحص المجلدات والريجستري والخدمات والمهام والاختصارات…',
   'Files read': 'ملفات تمت قراءتها',
   'scanned': 'تم فحصه',
@@ -214,6 +213,7 @@ window.POOF_AR = {
   'You are on the latest version': 'أنت على أحدث إصدار',
   'POOF checks once when it opens, and only when you ask.': 'POOF يفحص مرة عند الفتح، وعندما تطلب فقط.',
   'This has been waiting more than a week.': 'هذا ينتظر أكثر من أسبوع.',
+  'downloads ': 'تنزيل ',
   'is available': 'متاح',
   'you have ': 'لديك ',
   'last checked ': 'آخر فحص ',
@@ -422,4 +422,42 @@ window.POOF_AR = {
   'Teams cache': 'كاش تيمز',
   'Slack cache': 'كاش سلاك',
   'discord cache': 'كاش ديسكورد'
+  ,
+  'Cleared {n} entries': 'تم مسح {n} عنصر',
+  'Enabled {name}': 'تم تشغيل {name}',
+  'Disabled {name} — reversible': 'تم إيقاف {name} — قابل للرجوع',
+  'The check failed: {why}': 'فشل الفحص: {why}',
+  'The download failed: {why}': 'فشل التنزيل: {why}',
+  'The sweep failed: {why}': 'فشل البحث: {why}',
+  'Cleaning failed: {why}': 'فشل التنظيف: {why}',
+  '{n} unused app(s) are removed from the library, not here': '{n} برنامج غير مستخدم يُزال من قائمة البرامج، لا من هنا',
+  'Saved to {path}': 'حُفظ في {path}',
+  'Deleted {n}': 'حُذف {n}',
+  'could not reach the release page': 'تعذّر الوصول إلى صفحة الإصدار',
+  'the installer did not start': 'المثبت لم يبدأ',
+  'the download failed': 'فشل التنزيل',
+  'verifying…': 'جارٍ التحقق…',
+  'Removing…': 'جارٍ الإزالة…',
+  'Stopping…': 'جارٍ الإيقاف…',
+  'Cleared': 'تم المسح',
+  'Path copied': 'تم نسخ المسار',
+  'Could not copy': 'تعذّر النسخ'
+};
+
+/* Counts are not a suffix in either language. English switches at one. Arabic has its own
+ * forms - none, one, two, three to ten, eleven and up - and for one and two the number is a
+ * word rather than a digit, so the whole phrase is chosen by the number, never assembled. */
+window.POOF_COUNT = {
+  en: function (n) {
+    n = Number(n) || 0;
+    return n + (n === 1 ? ' program' : ' programs') + ' on this machine';
+  },
+  ar: function (n) {
+    n = Number(n) || 0;
+    if (n === 0) return 'لا برامج على هذا الجهاز';
+    if (n === 1) return 'برنامج واحد على هذا الجهاز';
+    if (n === 2) return 'برنامجان على هذا الجهاز';
+    if (n <= 10) return n + ' برامج على هذا الجهاز';
+    return n + ' برنامجًا على هذا الجهاز';
+  }
 };

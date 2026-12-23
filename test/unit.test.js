@@ -564,3 +564,96 @@ test('another drive only offers what is recognisably a leftover', () => {
   assert.ok(src.includes('LEFTOVER_NAME'), 'the leftover-name rule must exist');
   assert.ok(src.includes('leftoverShaped(name)'), 'and it must gate the other-drive folders');
 });
+
+test('clean id: a plan item and its executor entry build the same string', () => {
+  const { cleanId } = require('../core/cleanid');
+  assert.strictEqual(cleanId({ path: 'C:\\Apps\\Demo' }), 'p:C:\\Apps\\Demo');
+  assert.strictEqual(cleanId({ key: 'HKLM\\Software\\Demo' }), 'k:HKLM\\Software\\Demo|');
+  assert.strictEqual(cleanId({ key: 'HKLM\\Software\\Demo', valueName: 'Path' }), 'k:HKLM\\Software\\Demo|Path');
+  assert.strictEqual(cleanId({ id: 'x1' }), 'i:x1');
+  assert.strictEqual(cleanId(null), '');
+  // Whatever the item carries, recomputing from its own fields must give the stored id,
+  // otherwise the screen waits forever for a row the executor already reported.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-cleanid-'));
+  fs.mkdirSync(path.join(dir, 'Demo'), { recursive: true });
+  const folder = path.join(dir, 'Demo');
+  const app = { id: 'c', name: 'Demo', installLocation: folder, keyPath: 'HKLM\\Software\\DemoVendor' };
+  const scan = { paths: [{ path: folder, reason: 'install' }], keys: [{ key: 'HKLM\\Software\\DemoVendor' }], services: [], tasks: [], startup: [], shortcuts: [] };
+  const plan = buildPlan(app, scan, {});
+  const items = plan.steps.flatMap((s) => s.items || []).filter((i) => i.cleanId);
+  // The registry item always plans (a POSIX temp folder is not a valid Windows target, so the
+  // path step is left out here; on Windows both steps carry an id).
+  assert.ok(items.length >= 1, 'the plan carries clean ids');
+  for (const item of items) assert.strictEqual(item.cleanId, cleanId(item), 'clean id disagrees for ' + (item.path || item.key));
+});
+
+test('counts: each language counts in its own forms', () => {
+  const vm = require('vm');
+  const sandbox = { window: {} };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'ui', 'i18n.js'), 'utf8'), sandbox);
+  const c = sandbox.window.POOF_COUNT;
+  assert.ok(c && c.en && c.ar, 'both languages are there');
+  assert.strictEqual(c.en(0), '0 programs on this machine');
+  assert.strictEqual(c.en(1), '1 program on this machine');
+  assert.strictEqual(c.en(12), '12 programs on this machine');
+  assert.strictEqual(c.ar(0), 'لا برامج على هذا الجهاز');
+  assert.strictEqual(c.ar(1), 'برنامج واحد على هذا الجهاز');
+  assert.strictEqual(c.ar(2), 'برنامجان على هذا الجهاز');
+  assert.strictEqual(c.ar(3), '3 برامج على هذا الجهاز');
+  assert.strictEqual(c.ar(10), '10 برامج على هذا الجهاز');
+  assert.strictEqual(c.ar(11), '11 برنامجًا على هذا الجهاز');
+  assert.strictEqual(c.ar(12), '12 برنامجًا على هذا الجهاز');
+});
+
+test('classification: drivers, runtimes and updaters are Windows, not Default apps', () => {
+  const { classify } = require('../core/scanner');
+  const windows = [
+    { name: 'NVIDIA Graphics Driver 566.36', publisher: 'NVIDIA Corporation' },
+    { name: 'NVIDIA App', publisher: 'NVIDIA Corporation' },
+    { name: 'NVIDIA GeForce Experience', publisher: 'NVIDIA Corporation' },
+    { name: 'AMD Software: Adrenalin Edition', publisher: 'Advanced Micro Devices, Inc.' },
+    { name: 'Realtek High Definition Audio Driver', publisher: 'Realtek Semiconductor Corp.' },
+    { name: 'Intel(R) Wireless Bluetooth(R)', publisher: 'Intel Corporation' },
+    { name: 'Intel Graphics Command Center', publisher: 'Intel Corporation' },
+    { name: 'Qualcomm USB Driver', publisher: 'Qualcomm' },
+    { name: 'Broadcom Bluetooth Software', publisher: 'Broadcom' },
+    { name: 'MediaTek Wi-Fi Driver', publisher: 'MediaTek' },
+    { name: 'Java 8 Update 411', publisher: 'Oracle Corporation' },
+    { name: 'Microsoft Visual C++ 2015-2022 Redistributable (x64)', publisher: 'Microsoft Corporation' },
+    { name: 'Microsoft .NET Runtime - 8.0.11', publisher: 'Microsoft Corporation' },
+    { name: 'Dell SupportAssist', publisher: 'Dell Inc.' },
+    { name: 'HP Support Assistant', publisher: 'HP Inc.' },
+    { name: 'Lenovo Vantage Service', publisher: 'Lenovo' },
+    { name: 'Windows Driver Package', publisher: '' },
+    { name: 'Something Unnamed' }
+  ];
+  for (const a of windows) assert.strictEqual(classify(a), 'system', 'should be Windows: ' + a.name);
+
+  // A real program from the same publishers is his, not a Windows component.
+  const mine = [
+    { name: 'GeForce NOW', publisher: 'NVIDIA Corporation' },
+    { name: 'VirtualBox 7.0.12', publisher: 'Oracle Corporation' },
+    { name: 'Intel Unison', publisher: 'Intel Corporation' },
+    { name: 'Spotify', publisher: 'Spotify AB' },
+    { name: 'Battlefield 1', publisher: 'Electronic Arts, Inc.' },
+    { name: 'Node.js 22.12.0', publisher: 'OpenJS Foundation' },
+    { name: 'Minecraft Launcher', publisher: 'Mojang Studios' },
+    { name: 'GlassWire 3.9', publisher: 'GlassWire' },
+    { name: 'BlueStacks 5', publisher: 'now.gg, Inc.' },
+    { name: 'Vanguard', publisher: 'Riot Games, Inc.' }
+  ];
+  for (const a of mine) assert.strictEqual(classify(a), 'apps', 'should be a Default app: ' + a.name);
+
+  assert.strictEqual(classify({ isStore: true, name: 'WhatsApp', publisher: 'WhatsApp LLC' }), 'store');
+});
+
+test('order: names sort naturally, and a tie keeps a fixed order', () => {
+  const { sortByName } = require('../core/namesort');
+  const names = ['Node.js 9', 'node.js 22', 'Node.js 3', 'Alpha', 'Beta 10', 'Beta 2'];
+  const sorted = sortByName(names.map((n) => ({ id: n, name: n }))).map((x) => x.name);
+  assert.deepStrictEqual(sorted, ['Alpha', 'Beta 2', 'Beta 10', 'Node.js 3', 'Node.js 9', 'node.js 22']);
+  const tie = [{ id: 'b', name: 'Same' }, { id: 'a', name: 'Same' }];
+  assert.deepStrictEqual(sortByName(tie).map((x) => x.id), ['a', 'b']);
+  assert.deepStrictEqual(sortByName(tie).map((x) => x.id), sortByName(tie).map((x) => x.id));
+});

@@ -26,7 +26,8 @@ function psDir() {
   // has no app-local ps, and it can never win over a fresh one.
   candidates.push(path.join(__dirname, '..', 'ps'));
   if (process.resourcesPath) candidates.push(path.join(process.resourcesPath, 'ps'));
-  candidates.push(path.join(process.cwd(), 'ps'));
+  // No working-directory candidate on purpose: a ps folder picked up from wherever the
+  // process happens to start is what hides a package that never shipped its scripts.
   for (const c of candidates) {
     if (fs.existsSync(path.join(c, 'admin.ps1'))) { cachedDir = c; return c; }
   }

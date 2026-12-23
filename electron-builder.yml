@@ -11,6 +11,8 @@ files:
   - electron/**/*
   - core/**/*
   - ui/**/*
+  # Every core module shells out to one of these. Without them a fresh install has no engine.
+  - ps/**/*
   - package.json
 win:
   target:

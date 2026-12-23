@@ -100,10 +100,17 @@ body.no-anim *, body.no-anim *::before, body.no-anim *::after {
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
 /* ---------- shell ---------- */
+/* The window is a column: title bar, then the banner if there is one, then the shell.
+ * The shell takes what is left instead of assuming the title bar is the only thing above it. */
+html, body { height: 100%; }
+body { display: flex; flex-direction: column; overflow: hidden; }
+.titlebar { flex: 0 0 52px; }
+.banner { flex: 0 0 auto; }
 .shell {
   position: relative;
   z-index: 1;
-  height: calc(100% - 52px);
+  flex: 1 1 auto;
+  min-height: 0;
   display: grid;
   grid-template-columns: 226px 1fr 388px;
   gap: 14px;
@@ -425,6 +432,16 @@ body.no-anim *, body.no-anim *::before, body.no-anim *::after {
 .live .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px rgba(99,217,156,0.14); flex: 0 0 auto; }
 .live svg { width: 14px; height: 14px; flex: 0 0 auto; }
 .live .path { font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; color: #b9b2d4; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+/* The list painter rebuilds every visible row on each scroll frame. An entrance animation
+ * that starts at opacity 0 made the panel go blank while he scrolled, so animation is off
+ * for the duration of a scroll and the stagger stays where it belongs: the first paint. */
+body.scrolling .row,
+body.scrolling .trow,
+body.scrolling .sw-row,
+body.scrolling .detail .panel,
+body.scrolling .detail .card,
+body.scrolling .plog .l { animation: none !important; }
+
 .pulse { height: 3px; border-radius: 99px; background: rgba(255,255,255,0.07); overflow: hidden; margin-top: 11px; }
 .pulse i { display: block; height: 100%; width: 0%; border-radius: 99px; background: linear-gradient(90deg, var(--peach-a), var(--peach-b)); transition: width 0.35s var(--ease); }
 

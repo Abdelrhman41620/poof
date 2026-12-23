@@ -1,20 +1,75 @@
 'use strict';
 const { runJson } = require('./ps');
 const sizes = require('./sizecache');
+const { sortByName } = require('./namesort');
 
 let cache = { at: 0, apps: [] };
+
+/* ---- what kind of thing is this ----
+ * Store packages are their own category. Windows is Microsoft and the Windows components
+ * that name themselves, plus the drivers, runtimes, updaters and support tools every vendor
+ * ships: those are not programs a person installed to use, and mixing them in with his games
+ * and browsers is what he noticed. A real application from one of those vendors stays a
+ * Default app, so the application shapes are tested before the vendor shapes.
+ */
+const MS_PUBLISHERS = ['microsoft corporation', 'microsoft', 'windows'];
+const SYS_NAMES = ['microsoft visual c++', 'microsoft .net', 'windows sdk', 'windows software development kit',
+  'microsoft edge', 'microsoft update', 'windows driver', 'microsoft windows desktop runtime',
+  'microsoft asp.net', 'microsoft visual studio installer', 'windows app runtime'];
+
+/* Names that are unmistakably a program somebody opens, whoever publishes it. */
+const APP_SHAPES = [
+  /geforce now/, /virtualbox/, /\bsteam\b/, /epic games/,
+  /browser/, /chrome|firefox|opera|vivaldi|brave/,
+  /media player|\bvlc\b|spotify|itunes|winamp/,
+  /\boffice\b|libreoffice|word|excel|powerpoint/,
+  /discord|slack|teams|zoom/,
+  /photoshop|lightroom|acrobat/,
+  /antivirus|internet security|norton|mcafee|kaspersky|eset|bitdefender/,
+  /winrar|7-zip/,
+  /\bunison\b/
+];
+
+/* Runtimes, redistributables and updaters are the same thing whatever name is on them. */
+const COMMON_PLUMBING = [
+  /redistributable/, /visual c\+\+/, /\.net (framework|runtime|host)/,
+  /^java\b/, /\bjre\b/, /\bjdk\b/, /webview2/, /directx/, /vulkan/, /physx/,
+  /\bupdate\b|\bupdater\b|\bupgrade\b/,
+  /\b(installer|installation)\b/
+];
+
+/* Vendors whose installs are mostly drivers, control panels and support tools. */
+const VENDOR = /nvidia|advanced micro devices|\bamd\b|\bintel\b|realtek|qualcomm|broadcom|mediatek|\boracle\b|sun microsystems|\bdell\b|hewlett|\bhp\b|\blenovo\b|asustek|\basus\b|micro-star|\bmsi\b|gigabyte|\bacer\b|synaptics|conexant|cirrus logic|dolby|waves audio|\belan\b|\bvia\b|\bvmware\b/;
+
+/* The shapes those vendors ship: a driver, a control panel, a support tool, an updater. */
+const PLUMBING = [
+  /driver/, /chipset/, /bluetooth/, /wireless/, /wi-?fi/, /ethernet/, /network adapter/,
+  /graphics/, /display/, /\baudio\b/, /\bsound\b/, /\bhdmi\b/, /\busb\b/, /thunderbolt/,
+  /serial io/, /management engine/, /touchpad/, /printer/, /scanner/, /card reader/,
+  /\bcontrol panel\b/, /command center/, /\bamd software\b|adrenalin/, /geforce experience/,
+  /nvidia app/, /vantage/, /supportassist/, /support assistant/, /\bsupport\b/, /\bassistant\b/,
+  /\bservice\b/, /\bhelper\b/, /smart (audio|sound)/, /realtek/, /synaptics/
+];
 
 function classify(app) {
   if (app.isStore) return 'store';
   const pub = String(app.publisher || '').toLowerCase();
   const name = String(app.name || '').toLowerCase();
-  const msPublishers = ['microsoft corporation', 'microsoft', 'windows'];
-  const sysNames = ['microsoft visual c++', 'microsoft .net', 'windows sdk', 'windows software development kit',
-    'microsoft edge', 'microsoft update', 'windows driver', 'microsoft windows desktop runtime',
-    'microsoft asp.net', 'microsoft visual studio installer', 'windows app runtime'];
-  if (msPublishers.some((p) => pub === p || pub.startsWith(p))) return 'system';
-  if (sysNames.some((s) => name.startsWith(s))) return 'system';
+
+  // Microsoft, and the Windows components that name themselves.
+  if (MS_PUBLISHERS.some((p) => pub === p || pub.startsWith(p))) return 'system';
+  if (SYS_NAMES.some((s) => name.startsWith(s))) return 'system';
   if (!app.publisher && !app.installLocation) return 'system';
+
+  // A game, a browser, a media player, an office suite: his, whoever publishes it.
+  if (APP_SHAPES.some((re) => re.test(name))) return 'apps';
+
+  // A runtime or an updater is Windows plumbing from any vendor.
+  if (COMMON_PLUMBING.some((re) => re.test(name))) return 'system';
+
+  // A driver, control panel or support tool from a hardware vendor.
+  if (VENDOR.test(pub) && PLUMBING.some((re) => re.test(name))) return 'system';
+
   return 'apps';
 }
 
@@ -70,7 +125,10 @@ async function scanApps(opts = {}) {
       a.measuredFiles = m.files;
     }
   }
-  apps.sort((a, b) => a.name.localeCompare(b.name));
+  // Natural order by name, so "Node.js 22" lands after "Node.js 9" and never before it.
+  const ordered = sortByName(apps);
+  apps.length = 0;
+  apps.push(...ordered);
   cache = { at: Date.now(), apps };
   return { apps, error: '' };
 }

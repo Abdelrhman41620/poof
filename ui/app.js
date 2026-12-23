@@ -49,6 +49,14 @@ function t(s, vars) {
   return out;
 }
 
+/* A count line, in the shape its language counts in. The phrase comes whole from the
+ * language table, so Arabic never gets an English plural rule glued onto it. */
+function programCount(n) {
+  const table = window.POOF_COUNT || {};
+  const fn = (S.settings && S.settings.language === 'ar' && table.ar) || table.en;
+  return fn ? fn(n) : n + ' programs on this machine';
+}
+
 function applyDirection() {
   const ar = S.settings && S.settings.language === 'ar';
   document.documentElement.lang = ar ? 'ar' : 'en';
@@ -87,9 +95,24 @@ function initials(name) {
 const TILE = ['#5b6ee1', '#3f8f6b', '#b4623a', '#7a5bc9', '#3d7fa8', '#a8503f', '#8a6d3f'];
 function tile(i) { return TILE[i % TILE.length]; }
 
-function toast(msg) {
+/* One global scroll listener: while the wheel or the scrollbar is moving, entrance
+ * animations are suppressed, so a repainted row is drawn at full opacity immediately. */
+function watchScrolling() {
+  let timer = 0;
+  const onScroll = () => {
+    document.body.classList.add('scrolling');
+    clearTimeout(timer);
+    timer = setTimeout(() => document.body.classList.remove('scrolling'), 160);
+  };
+  window.addEventListener('scroll', onScroll, true);
+  window.addEventListener('wheel', onScroll, { passive: true });
+  window.addEventListener('touchmove', onScroll, { passive: true });
+}
+
+function toast(msg, vars) {
   const n = $('#toast');
-  n.textContent = msg;
+  // The text is translated here, so a call site never has to remember to do it.
+  n.textContent = t(msg, vars);
   n.classList.add('on');
   clearTimeout(toast._t);
   toast._t = setTimeout(() => n.classList.remove('on'), 2400);
@@ -99,9 +122,9 @@ function toast(msg) {
 const RAIL = [
   { group: 'programs', label: t('Programs'), items: [
     { id: 'library:all', icon: 'i-grid', key: 'all', label: t('All programs') },
-    { id: 'library:apps', icon: 'i-app', key: 'apps', label: t('Your apps') },
+    { id: 'library:apps', icon: 'i-app', key: 'apps', label: t('Default apps') },
     { id: 'library:system', icon: 'i-win', key: 'windows', label: t('Windows') },
-    { id: 'library:store', icon: 'i-store', key: 'store', label: t('Store') }
+    { id: 'library:store', icon: 'i-store', key: 'store', label: t('App Store') }
   ] },
   { group: 'tools', label: t('Tools'), items: [
     { id: 'sweep', icon: 'i-broom', key: 'sweep', label: t('Sweep') },
@@ -144,14 +167,11 @@ function renderRail() {
   rail.appendChild(el('div', 'version', 'POOF ' + (S.version ? String(S.version).split('.').slice(0, 2).join('.') : '4.2') + ' · by VYRON'));
 }
 
+/* The rail says where you can go; the view says how much is there. A number the view already
+ * prints is not repeated next to the rail item that opens it - only Quarantine keeps a badge,
+ * because its heading says what it is for rather than how many things are waiting. */
 function countFor(id) {
-  if (id.startsWith('library:')) {
-    const cat = id.split(':')[1];
-    if (cat === 'all') return S.apps.length;
-    return S.apps.filter((a) => a.category === cat).length;
-  }
   if (id === 'quarantine' && S.tools.quarantine) return S.tools.quarantine.length;
-  if (id === 'tool:pending' && S.tools.pending) return S.tools.pending.length || null;
   return null;
 }
 
@@ -224,10 +244,12 @@ function renderLibrary(main) {
   rescan.onclick = () => loadApps(true);
   actions.push(rescan);
 
-  main.appendChild(head(t('All programs'), items.length + ' ' + t('programs on this machine'), actions));
+  // One name for each thing, the same one in the rail, the chip and the heading.
+  const catLabel = { all: 'All programs', apps: 'Default apps', system: 'Windows', store: 'App Store' }[S.cat] || 'All programs';
+  main.appendChild(head(t(catLabel), programCount(items.length), actions));
 
   const chips = el('div', 'filters');
-  [['all', t('All')], ['apps', t('Your apps')], ['system', t('Windows')], ['store', t('Store')]].forEach(([k, label]) => {
+  [['all', t('All')], ['apps', t('Default apps')], ['system', t('Windows')], ['store', t('App Store')]].forEach(([k, label]) => {
     const c = el('button', 'chip' + (S.cat === k ? ' on' : ''), label);
     c.onclick = () => { S.cat = k; setView('library:' + k); };
     chips.appendChild(c);
@@ -490,6 +512,7 @@ function confirmClearPending(items, scope) {
     const row = el('div', 'item');
     row.appendChild(el('span', 'state ' + (it.own ? 'warn' : 'off'), t(it.operation || 'queued')));
     row.appendChild(el('div', 'txt', it.path));
+    withCopyPath(row, it.path || '');
     list.appendChild(row);
   });
   body.appendChild(list);
@@ -509,10 +532,10 @@ function confirmClearPending(items, scope) {
     if (!r || !r.ok) {
       go.disabled = false;
       go.textContent = all ? t('Clear everything') : 'Clear POOF\'s entries';
-      toast((r && r.error) || t('Could not clear the queue'));
+      toast((r && r.error) || 'Could not clear the queue');
       return;
     }
-    toast('Cleared ' + (r.removed || 0) + (r.removed === 1 ? ' entry' : ' entries'));
+    toast('Cleared {n} entries', { n: r.removed || 0 });
     closeModal();
     S.tools.pending = null;
     loadTool('tool:pending');
@@ -574,7 +597,7 @@ function renderTool(main, kind) {
       sw.onclick = () => {
         sw.classList.toggle('on');
         const on = sw.classList.contains('on');
-        toast(on ? t('Enabled ') + item.name : t('Disabled ') + item.name + ' — reversible');
+        toast(on ? 'Enabled {name}' : 'Disabled {name} — reversible', { name: item.name });
         api.tools.setStartup(item, on);
       };
       r.appendChild(sw);
@@ -681,7 +704,7 @@ async function checkUpdates() {
     if (S.view === 'settings') renderMain();
   } catch (e) {
     S.update.checking = false;
-    toast('The check failed: ' + ((e && e.message) || e));
+    toast('The check failed: {why}', { why: (e && e.message) || e });
     if (S.view === 'settings') renderMain();
   }
 }
@@ -761,7 +784,7 @@ async function updateInstall() {
     paintDownload();
   } catch (e) {
     closeDownload();
-    toast('The download failed: ' + ((e && e.message) || e));
+    toast('The download failed: {why}', { why: (e && e.message) || e });
   }
 }
 
@@ -1045,13 +1068,13 @@ function cleanKey(it) {
 
 /* He asked for no mouse selection, and the copy buttons only cover the report. A path he
  * wants to paste somewhere is taken with a right-click on the row itself. */
-function copyPath(text) {
+async function copyPath(text) {
   if (!text) return;
   try {
-    navigator.clipboard.writeText(String(text));
-    toast(t('Path copied'));
+    await navigator.clipboard.writeText(String(text));
+    toast('Path copied');
   } catch (_) {
-    toast(t('Could not copy'));
+    toast('Could not copy');
   }
 }
 
@@ -1075,11 +1098,11 @@ function sweepRow(it) {
     paintSweep();
   };
   row.appendChild(box);
-  const t = el('div', 't', it.name || it.path || it.key || '');
+  const title = el('div', 't', it.name || it.path || it.key || '');
   // The reason he needs to weigh is on the row itself, on the same line as the evidence,
   // so a row never grows and the list stays one height.
-  t.appendChild(el('small', '', sweepReason(it) + riskText(it)));
-  row.appendChild(t);
+  title.appendChild(el('small', '', sweepReason(it) + riskText(it)));
+  row.appendChild(title);
   if (it.action === 'uninstall') {
     const open = el('button', 'btn');
     open.style.padding = '4px 9px';
@@ -1094,6 +1117,7 @@ function sweepRow(it) {
   withCopyPath(row, it.path || it.key || '');
   const state = st.clean[cleanKey(it)];
   if (state) {
+    // The class is the raw code; only the text is translated.
     row.classList.add('doing', 'is-' + state);
     row.appendChild(el('span', 'sw-state ' + state, t(state)));
   }
@@ -1243,7 +1267,7 @@ async function startSweep() {
     if (res && res.errors && res.errors.length) toast(res.errors[0]);
   } catch (e) {
     st.state = 'idle';
-    toast('The sweep failed: ' + ((e && e.message) || e));
+    toast('The sweep failed: {why}', { why: (e && e.message) || e });
   }
   off();
   if (frame) cancelAnimationFrame(frame);
@@ -1263,7 +1287,7 @@ async function cleanSweep() {
   const appItems = ticked.filter((i) => i.action === 'uninstall');
   const items = ticked.filter((i) => i.action !== 'uninstall');
   if (appItems.length) {
-    toast(appItems.length + ' unused app(s) are removed from the library, not here');
+    toast('{n} unused app(s) are removed from the library, not here', { n: appItems.length });
   }
   if (!items.length) return;
   const danger = items.filter((i) => i.risk === 'danger');
@@ -1317,8 +1341,8 @@ async function cleanSweep() {
       ref.tag.className = 'st ' + state;
       ref.tag.textContent = t(state);
     }
-    if (state === t('gone') || state === t('failed')) {
-      st.cleanDone = Object.values(st.clean).filter((v) => v === t('gone') || v === t('failed')).length;
+    if (state === 'gone' || state === 'failed') {
+      st.cleanDone = Object.values(st.clean).filter((v) => v === 'gone' || v === 'failed').length;
       count.textContent = st.cleanDone + ' / ' + st.cleanTotal;
       fill.style.width = Math.round((st.cleanDone / Math.max(1, st.cleanTotal)) * 100) + '%';
     }
@@ -1374,7 +1398,7 @@ async function cleanSweep() {
             on.disabled = true;
             const res = await api.restore.enable();
             if (res && res.ok) { closeModal(); toast('System Protection is on — press Clean again'); }
-            else { on.disabled = false; toast((res && res.error) || t('Windows refused')); }
+            else { on.disabled = false; toast((res && res.error) || 'Windows refused'); }
           };
           f.appendChild(on);
         }
@@ -1420,7 +1444,7 @@ async function cleanSweep() {
     // The same rows, with what happened to each one: the record of the work, not a claim.
     const sum = el('div', 'plog clean-log');
     for (const it of items) {
-      const state = st.clean[cleanKey(it)] || t('queued');
+      const state = st.clean[cleanKey(it)] || 'queued';
       const row = el('div', 'l');
       const tag = el('span', 'st ' + state, t(state));
       row.appendChild(tag);
@@ -1438,7 +1462,7 @@ async function cleanSweep() {
   } catch (e) {
     off();
     closeModal();
-    toast('Cleaning failed: ' + ((e && e.message) || e));
+    toast('Cleaning failed: {why}', { why: (e && e.message) || e });
   }
 }
 
@@ -1537,8 +1561,11 @@ function renderSettings(main) {
     install.appendChild(icon('i-download'));
     install.appendChild(el('span', '', t('Install and restart')));
     install.onclick = updateInstall;
+    // The size of what the button will actually download, so the small update can be seen rather
+    // than taken on trust. appAssetSize covers a release that carries only the app zip.
+    const size = upd.size || upd.appAssetSize || upd.assetSize || 0;
     updCard.appendChild(row(t('POOF ') + (upd.latestVersion || '') + ' ' + t('is available'),
-      t('you have ') + (S.version || '') + ((upd.size || upd.assetSize) ? ' · ' + fmtBytes(upd.size || upd.assetSize) : ''), install));
+      t('you have ') + (S.version || '') + (size ? ' · ' + t('downloads ') + fmtBytes(size) : ''), install));
   } else {
     updCard.appendChild(row(t('You are on the latest version'), upd.lastCheckedAt ? t('last checked ') + new Date(upd.lastCheckedAt).toLocaleTimeString() : t('not checked yet'), checkBtn));
   }
@@ -1613,7 +1640,7 @@ async function openRestorePoints() {
         del.textContent = t('Deleting…');
         const out = await api.restore.remove(pt.sequence);
         if (out && out.ok) { toast('Deleted'); row.remove(); }
-        else { del.disabled = false; del.textContent = t('Delete'); toast((out && out.error) || t('Could not delete it')); }
+        else { del.disabled = false; del.textContent = t('Delete'); toast((out && out.error) || 'Could not delete it'); }
       };
       row.appendChild(del);
       list.appendChild(row);
@@ -1629,7 +1656,7 @@ async function openRestorePoints() {
       all.disabled = true;
       all.textContent = t('Deleting…');
       const out = await api.restore.removeAll();
-      toast((out && out.deleted ? t('Deleted ') + out.deleted : t('Nothing deleted')) + (out && out.error ? ' · ' + out.error : ''));
+      toast(out && out.deleted ? 'Deleted {n}' : 'Nothing deleted', { n: out && out.deleted });
       closeModal();
     };
     f.appendChild(el('div', 'safe', ''));
@@ -1872,7 +1899,7 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
             on.disabled = true;
             const res = await api.restore.enable();
             if (res && res.ok) { closeModal(); toast('System Protection is on — press Remove again'); }
-            else { on.disabled = false; toast(res.error || t('Windows refused')); }
+            else { on.disabled = false; toast(res.error || 'Windows refused'); }
           };
           f.appendChild(on);
         }
@@ -1984,7 +2011,7 @@ function renderResult(results, opts) {
     const r = results[0];
     if (!r) return;
     const out = await api.tools.exportCsv(r, S.lastPlan || null);
-    if (out && out.ok) toast('Saved to ' + out.path);
+    if (out && out.ok) toast('Saved to {path}', { path: out.path });
     else toast((out && out.error) || t('Could not export'));
   };
   const done = el('button', 'btn primary', t('Done'));
@@ -2090,6 +2117,7 @@ async function boot() {
   setAdmin(!!a.isAdmin);
   $('#search').oninput = (e) => { S.q = e.target.value; if (S.view.startsWith('library:')) renderMain(); };
   initUpdate();
+  watchScrolling();
   $('#mClose').onclick = closeModal;
   $('#scrim').onclick = (e) => { if (e.target.id === 'scrim') closeModal(); };
   renderRail();

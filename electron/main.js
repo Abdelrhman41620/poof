@@ -5,6 +5,7 @@ const fs = require('fs');
 const { execFile } = require('child_process');
 
 const scanner = require('../core/scanner');
+const { sortByName } = require('../core/namesort');
 const leftovers = require('../core/leftovers');
 const { buildPlan } = require('../core/plan');
 const elevate = require('../core/elevate');
@@ -248,6 +249,7 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
     plan.steps.push({
       id: 'paths', kind: 'delete-path', label: 'Sweep', selected: true,
       items: pathItems.map((i) => ({
+        cleanId: i.cleanId || ('p:' + i.path),
         path: i.path, bytes: i.bytes || 0, files: i.files || 0, exists: true,
         risk: i.risk === 'danger' ? 'danger' : i.risk === 'caution' ? 'caution' : 'ok',
         selected: true
@@ -255,10 +257,28 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
     });
   }
   if (keyItems.length) {
-    plan.steps.push({ id: 'registry', kind: 'delete-registry', label: 'Sweep', selected: true, items: keyItems.map((i) => ({ key: i.key, view: 'auto', selected: true, risk: 'ok' })) });
+    plan.steps.push({
+      id: 'registry',
+      kind: 'delete-registry',
+      label: 'Sweep',
+      selected: true,
+      items: keyItems.map((i) => ({
+        cleanId: i.cleanId || ('k:' + i.key + '|' + (i.valueName || i.name || '')),
+        key: i.key, view: 'auto', selected: true, risk: 'ok'
+      }))
+    });
   }
   if (startItems.length) {
-    plan.steps.push({ id: 'startup', kind: 'delete-startup', label: 'Sweep', selected: true, items: startItems.map((i) => ({ kind: 'run', key: i.key, name: i.valueName || i.name, selected: true })) });
+    plan.steps.push({
+      id: 'startup',
+      kind: 'delete-startup',
+      label: 'Sweep',
+      selected: true,
+      items: startItems.map((i) => ({
+        cleanId: i.cleanId || ('k:' + i.key + '|' + (i.valueName || i.name || '')),
+        kind: 'run', key: i.key, name: i.valueName || i.name, selected: true
+      }))
+    });
   }
   if (!plan.steps.length) {
     return { blocked: false, counts: { deleted: 0, quarantined: 0, failed: 0 }, bytesFreed: 0, skippedUninstall: uninstallItems.length, refusedDanger };
@@ -433,9 +453,12 @@ ipcMain.handle('quarantine:list', async () => (isWin ? quarantine.listBatches() 
 ipcMain.handle('quarantine:restore', async (_e, id) => quarantine.restoreBatch(id));
 ipcMain.handle('quarantine:purge', async (_e, id) => quarantine.purgeBatch(id));
 
-ipcMain.handle('tools:startup', async () => (isWin ? runJson('startup.ps1', [], { timeout: 60000 }) : []));
-ipcMain.handle('tools:services', async () => (isWin ? runJson('services.ps1', [], { timeout: 90000 }) : []));
-ipcMain.handle('tools:tasks', async () => (isWin ? runJson('tasks.ps1', [], { timeout: 90000 }) : []));
+/* The registry, the service database and the scheduler hand their lists back in whatever
+ * order they like. Every list is put in the same natural order before it reaches the screen. */
+const ordered = (list) => sortByName(Array.isArray(list) ? list : []);
+ipcMain.handle('tools:startup', async () => (isWin ? ordered(await runJson('startup.ps1', [], { timeout: 60000 })) : []));
+ipcMain.handle('tools:services', async () => (isWin ? ordered(await runJson('services.ps1', [], { timeout: 90000 })) : []));
+ipcMain.handle('tools:tasks', async () => (isWin ? ordered(await runJson('tasks.ps1', [], { timeout: 90000 })) : []));
 ipcMain.handle('tools:leftovers', async (_e, target) => (isWin ? leftovers.scanAll(target) : {}));
 
 ipcMain.handle('tools:set-startup', async (_e, payload = {}) => {
@@ -874,13 +897,16 @@ if (cli.maybeRun(process.argv)) {
     app.setAppUserModelId('com.vyron.poof');
     app.whenReady().then(async () => {
       paths.ensure();
-      // The previous build's folder is only kept until the new one starts.
-      try { update.cleanupPrevious(app.getAppPath()); } catch (_) {}
       if (isWin) {
         await elevate.detect();
         try { quarantine.expireOld(settings.get().purgeAfterDays); } catch (_) {}
       }
       createWindow();
+      // The old tree is kept until the new build has actually drawn its window. A build that
+      // starts and then dies still has its predecessor on disk.
+      win.webContents.once('did-finish-load', () => {
+        try { update.cleanupPrevious(app.getAppPath()); } catch (_) {}
+      });
       applyShellSettings(settings.get());
       // If the last update failed, he hears about it in the app instead of nothing.
       const failed = update.takeFailure();

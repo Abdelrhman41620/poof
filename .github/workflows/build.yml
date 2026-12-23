@@ -30,6 +30,17 @@ jobs:
       - name: Build the unpacked app
         run: npm run dist:dir
 
+      - name: Prove the packaged app carries its PowerShell scripts
+        shell: pwsh
+        run: |
+          # A fresh install must have ps/ inside resources\app, because every core module
+          # needs it and the working directory at run time is not the repo.
+          $ps = "build\win-unpacked\resources\app\ps\admin.ps1"
+          if (-not (Test-Path $ps)) { throw "the packaged app has no ps folder ($ps)" }
+          $count = (Get-ChildItem "build\win-unpacked\resources\app\ps" -Filter *.ps1).Count
+          if ($count -lt 15) { throw "only $count PowerShell scripts were packaged" }
+          Write-Host "packaged ps: $count scripts"
+
       - name: Read the version from package.json
         id: ver
         shell: pwsh
@@ -103,9 +114,13 @@ jobs:
           # It must actually unpack and contain what POOF needs to start.
           $check = "build\appcheck"
           Expand-Archive -Path $zip -DestinationPath $check -Force
-          foreach ($f in @("electron\main.js", "core\update.js", "ui\index.html", "ui\i18n.js", "ps\signature.ps1", "package.json")) {
+          foreach ($f in @("electron\main.js", "core\update.js", "core\ps.js", "ui\index.html", "ui\i18n.js", "ui\style.css", "ps\signature.ps1", "ps\admin.ps1", "package.json")) {
             if (-not (Test-Path (Join-Path $check $f))) { throw "the app update is missing $f" }
           }
+          # And it must match what the installer actually put on disk, not the repo it was
+          # staged from: a file that never made it into the package must fail here.
+          $packaged = "build\win-unpacked\resources\app\ps\admin.ps1"
+          if (-not (Test-Path $packaged)) { throw "the packaged app has no ps folder to update" }
 
       - name: Hash the tested artifacts
         shell: pwsh
