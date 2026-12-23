@@ -50,6 +50,12 @@ risk a ban.
   tells you why, with the choice to turn on System Protection, continue without it, or stop.
 - Nothing is reported as removed unless the path is checked afterwards and found gone.
 - Removed files go to quarantine, so there is a way back for seven days.
+- Before an uninstaller runs elevated, POOF reads its Authenticode signature and reports the
+  publisher. It reads embedded signatures only, so a binary that is catalog-signed — most Windows
+  system files are — is reported as unsigned rather than verified. Only a signature that is
+  present and invalid stops the run; an unsigned uninstaller is reported and left to your
+  decision, because plenty of legitimate uninstallers are unsigned. Full catalog verification
+  needs WinVerifyTrust and is not in this release.
 
 ## Build
 

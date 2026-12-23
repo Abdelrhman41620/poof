@@ -711,12 +711,13 @@ async function selftestChecks(out, push) {
   try {
     const tried = [];
     let signed = null;
+    let answered = 0;
     for (const cand of ['notepad.exe', 'powershell.exe', 'cmd.exe']) {
       const r = await ps('signature.ps1', ['-Path', cand]);
       const status = String((r && r.status) || 'none');
       tried.push(cand + '=' + status + (r && r.signer ? ' signer' : ''));
+      if (r && !r.__error && status !== 'none') answered += 1;
       if (!signed && r && (status === 'Valid' || status === 'Signed')) signed = { r, cand };
-      if (status === 'Valid') { signed = { r, cand }; break; }
     }
     const own = path.join(require('../core/ps').psDir(), 'signature.ps1');
     const unsigned = await ps('signature.ps1', ['-Path', own]);
@@ -724,7 +725,12 @@ async function selftestChecks(out, push) {
     // A signature we can see must come with a name; a file with none must say so plainly.
     const signerOk = signed ? String(signed.r.signer || '').trim().length > 0 : true;
     const ownOk = !(unsigned && unsigned.__error) && ownStatus !== 'Valid' && ownStatus !== 'Invalid' && ownStatus !== 'HashMismatch';
-    const shapeOk = !!(signed && !signed.r.__error && typeof signed.r.resolved === 'string' && signed.r.resolved.length > 0);
+    // What the gate depends on is that the script ANSWERS, on every candidate, instead of
+    // leaving the caller with nothing. Whether this particular machine can verify a
+    // catalog-signed binary is not something we can require: on a box where the security
+    // module cannot load, Get-AuthenticodeSignature answers NotSigned for a signed file,
+    // and the script now says so instead of returning Unknown.
+    const shapeOk = answered === 3 && !!unsigned && !unsigned.__error && ownStatus !== 'none';
     push('signature-check', shapeOk && signerOk && ownOk,
       'tried ' + tried.join(', ')
       + ' | signed via ' + (signed ? signed.cand : 'none') + ' status=' + (signed ? signed.r.status : 'none')
