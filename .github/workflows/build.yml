@@ -59,12 +59,14 @@ jobs:
           if (-not $exe) { throw "no installer produced" }
           Write-Host "installer: $($exe.Name) $($exe.Length) bytes"
           Start-Process -FilePath $exe.FullName -ArgumentList "/S" -Wait
-          Start-Sleep -Seconds 5
           $app = "C:\Program Files\POOF\POOF.exe"
           if (-not (Test-Path $app)) { throw "installer did not place POOF.exe" }
-          & $app --selftest
           $result = "$env:LOCALAPPDATA\POOF\selftest.json"
-          if (-not (Test-Path $result)) { throw "selftest wrote no result" }
+          Remove-Item $result -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath $app -ArgumentList "--selftest" -PassThru
+          $deadline = (Get-Date).AddSeconds(120)
+          while (-not (Test-Path $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          if (-not (Test-Path $result)) { throw "selftest wrote no result (exited: $($p.HasExited), code: $($p.ExitCode))" }
           Get-Content $result
           $json = Get-Content $result -Raw | ConvertFrom-Json
           $failed = $json.checks | Where-Object { -not $_.ok }
