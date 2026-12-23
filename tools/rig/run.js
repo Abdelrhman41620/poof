@@ -272,77 +272,155 @@ async function main() {
         }).catch(() => '');
         say('arabic: after calling setLanguage directly, lang is ' + lang);
       }
-      // One program has to be selected for the detail panel to have anything to show, and the
-      // panel is where two of the three bidi faults were.
-      await page.evaluate(() => { const r = document.querySelector('.row'); if (r) r.click(); });
-      await page.waitForTimeout(600);
+      // The Arabic frame is measured on the elements the screen actually has, found by what they
+      // say rather than by class names: the row name is the text the row shows, the date is the
+      // text shaped like a date, the location is the text shaped like a path. If one of those is
+      // not on the page, the check says that in those words, because that is a fault of the app,
+      // not of the selector. And each check is made to fail on purpose before it is trusted.
+      await view('library:all');
+      const rows = await waitRows(30000);
+      if (!rows) report.failures.push({ step: '14-arabic-library', error: 'the library shows no programs at all, so nothing on this screen could be measured' });
+      else {
+        await page.evaluate(() => {
+          const r = document.querySelector('.row.sel') || document.querySelector('.row');
+          if (r) r.click();
+        });
+        await page.waitForTimeout(900);
+      }
 
-      // Two measurements, both properties of the rendered text rather than of the source: a
-      // Latin string has to keep its own order, and no element that draws Arabic letters may
-      // compute a left-to-right direction, because that draws the word backwards ("مارس" as
-      // "سرام"). The second one catches the whole family, not just the case that was reported.
-      await page.evaluate(() => {
-        window.__rigWords = (el) => {
-          const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-          let node = null;
-          while (w.nextNode()) { if ((w.currentNode.nodeValue || '').trim()) { node = w.currentNode; break; } }
-          if (!node) return [];
-          const re = /\S+/g; let m; const parts = [];
+      const ar = await page.evaluate(() => {
+        const isDate = (t) => /^\d{1,2}\s+\S+\s+\d{4}$/.test(t);
+        const isSize = (t) => /^[\d.,]+\s*\S{0,6}$/.test(t);
+        const isPub = (t) => t.indexOf(' · ') !== -1;
+        const leaves = (root) => Array.from((root || document).querySelectorAll('*')).filter((el) => !el.children.length && (el.textContent || '').trim());
+        const textOf = (el) => (el.textContent || '').trim();
+        const order = (el) => {
+          const node = Array.from(el.childNodes).find((n) => n.nodeType === 3 && (n.nodeValue || '').trim());
+          if (!node) return null;
+          const t = node.nodeValue;
+          const i = t.search(/\S/);
+          const j = t.search(/\s*$/) - 1;
+          if (i < 0 || j <= i) return null;
+          const r1 = document.createRange(); r1.setStart(node, i); r1.setEnd(node, i + 1);
+          const r2 = document.createRange(); r2.setStart(node, j); r2.setEnd(node, j + 1);
+          const a = r1.getBoundingClientRect(); const b = r2.getBoundingClientRect();
+          return { ltr: a.left < b.left, text: t.trim(), bidi: getComputedStyle(el).unicodeBidi, dir: getComputedStyle(el).direction };
+        };
+        const arabicInLtr = (el) => {
+          const direct = Array.from(el.childNodes).some((n) => n.nodeType === 3 && /[\u0600-\u06FF]/.test(n.nodeValue || ''));
+          return direct && getComputedStyle(el).direction === 'ltr';
+        };
+
+        const row = document.querySelector('.row.sel') || document.querySelector('.row');
+        if (!row) return { error: 'the library shows no rows, so there was nothing to measure' };
+        const rowLeaves = leaves(row);
+        // The name is the longest text in the row that is not a size, a date or a publisher line.
+        // The icon's initials are short by nature, so they lose to the name itself.
+        const named = rowLeaves.filter((el) => /[A-Za-z]/.test(textOf(el)) && !isSize(textOf(el)) && !isDate(textOf(el)) && !isPub(textOf(el)));
+        named.sort((x, y) => textOf(y).length - textOf(x).length);
+        const nameEl = named[0] || null;
+        if (!nameEl) return { error: 'the first row shows no program name' };
+        const name = textOf(nameEl);
+
+        const panel = document.getElementById('detail');
+        if (!panel) return { error: 'the detail panel is not on the page' };
+        const panelLeaves = leaves(panel);
+        const titleEl = panelLeaves.find((el) => textOf(el) === name);
+        const dateEl = leaves(row).find((el) => isDate(textOf(el)));
+        const panelDateEl = panelLeaves.find((el) => isDate(textOf(el)));
+        const pathEl = panelLeaves.find((el) => /^[A-Za-z]:\\/.test(textOf(el)));
+
+        const out = { name, checks: {} };
+        const judge = (key, el, why) => {
+          if (!el) { out.checks[key] = { ok: false, why }; return; }
+          const o = order(el);
+          if (!o) { out.checks[key] = { ok: false, why: 'the element holds no measurable text', text: textOf(el) }; return; }
+          out.checks[key] = { ok: o.ltr, order: o.text, bidi: o.bidi, dir: o.dir };
+        };
+        judge('rowName', nameEl, 'the first row shows no program name');
+        judge('detailTitle', titleEl, 'the detail panel does not show the name of the program that is selected');
+        judge('location', pathEl, 'the detail panel shows no install path');
+
+        // A date reads day, month, year right to left, so the day is the rightmost word.
+        const dateJudge = (el, why) => {
+          if (!el) return { ok: false, why };
+          const t = textOf(el);
+          const words = t.split(/\s+/);
+          if (words.length !== 3) return { ok: false, why: 'the text is not a day, a month and a year: ' + t };
+          const pos = [];
+          const node = Array.from(el.childNodes).find((n) => n.nodeType === 3 && (n.nodeValue || '').trim());
+          if (!node) return { ok: false, why: 'the date is split across elements' };
+          const re = /\S+/g; let m;
           while ((m = re.exec(node.nodeValue))) {
             const r = document.createRange(); r.setStart(node, m.index); r.setEnd(node, m.index + m[0].length);
-            parts.push({ w: m[0], left: r.getBoundingClientRect().left });
+            pos.push({ w: m[0], left: r.getBoundingClientRect().left });
           }
-          return parts.sort((a, b) => a.left - b.left);
+          pos.sort((a, b) => a.left - b.left);
+          const [a, b, c] = pos;
+          const ok = /^\d{1,2}$/.test(c.w) && /\D/.test(b.w) && /^\d{4}$/.test(a.w);
+          return { ok, words: pos.map((p) => p.w).join(' '), why: ok ? '' : 'it does not read day, month, year' };
         };
-        window.__rigLatin = (sel) => {
-          const el = document.querySelector(sel);
-          if (!el) return { sel, ok: false, why: 'no element' };
-          const parts = window.__rigWords(el);
-          if (parts.length < 2) return { sel, ok: false, why: 'nothing to measure' };
-          const st = getComputedStyle(el);
-          return { sel, ok: parts[0].left < parts[parts.length - 1].left, order: parts.map((p) => p.w).join(' '), dir: st.direction, bidi: st.unicodeBidi };
+        out.checks.rowDate = dateJudge(dateEl, 'the first row shows no installed date');
+        out.checks.panelDate = dateJudge(panelDateEl, 'the detail panel shows no installed date');
+
+        // Break it on purpose. A path forced into a right-to-left box has to be caught by the
+        // order check, and a date forced left to right has to be caught by the Arabic-in-a-latin
+        // box rule. A check that has not been seen to fail is not a check.
+        const breakAndRestore = (el, css, probe) => {
+          if (!el) return { caught: false, healed: false, why: 'nothing to break' };
+          const keep = el.getAttribute('style') || '';
+          el.setAttribute('style', keep + ';' + css + ';');
+          const hit = probe(el);
+          el.setAttribute('style', keep);
+          const back = probe(el);
+          return { caught: !!hit, healed: !back };
         };
-        window.__rigDate = (sel) => {
-          for (const el of Array.from(document.querySelectorAll(sel))) {
-            const parts = window.__rigWords(el);
-            if (parts.length !== 3) continue;
-            // Read right to left the day comes first, so on the screen it is the rightmost word.
-            const [a, b, c] = parts;
-            const ok = /^\d{1,2}$/.test(c.w) && /\D/.test(b.w) && /^\d{4}$/.test(a.w);
-            return { ok, words: parts.map((p) => p.w).join(' '), why: ok ? '' : 'it does not read day, month, year' };
-          }
-          return { ok: false, why: 'no dated element matched ' + sel };
+        // The name is the case that really reorders: a Latin name with numbers in it reads
+        // "Zip 26.06 (x64)-7" in a right-to-left box. A plain path does not move, so it is not
+        // the case to break.
+        const nameBreak = breakAndRestore(nameEl, 'direction:rtl;unicode-bidi:normal', (el) => { const o = order(el); return !!(o && !o.ltr); });
+        const dateBreak = breakAndRestore(dateEl, 'direction:ltr;unicode-bidi:isolate-override', arabicInLtr);
+        out.selfTest = {
+          nameCaught: nameBreak.caught, nameHealed: nameBreak.healed,
+          dateCaught: dateBreak.caught, dateHealed: dateBreak.healed
         };
+        if (dateEl) {
+          const keep = dateEl.getAttribute('style') || '';
+          dateEl.setAttribute('style', keep + ';direction:ltr;unicode-bidi:isolate-override;');
+          const caught = arabicInLtr(dateEl);
+          dateEl.setAttribute('style', keep);
+          out.selfTest = Object.assign(out.selfTest || {}, { dateCaught: !!caught, dateHealed: !arabicInLtr(dateEl) });
+        }
+
+        out.arabicLtr = leaves(document.body).filter(arabicInLtr).map((el) => ({ text: textOf(el).slice(0, 24), cls: el.className || el.tagName }));
+        return out;
       });
-
-      const ar = await page.evaluate(() => ({
-        rowName: window.__rigLatin('.row .nm-txt b'),
-        detailName: window.__rigLatin('.detail h2'),
-        detailLocation: window.__rigLatin('.detail .kv:last-of-type span:last-child'),
-        rowDate: window.__rigDate('.row .c.when'),
-        subDate: window.__rigDate('.detail .sub .when'),
-        arabicLtr: (() => {
-          const bad = [];
-          document.querySelectorAll('body *').forEach((el) => {
-            const direct = Array.from(el.childNodes).some((n) => n.nodeType === 3 && /[\u0600-\u06FF]/.test(n.nodeValue || ''));
-            if (!direct) return;
-            if (getComputedStyle(el).direction === 'ltr') bad.push({ what: el.className || el.tagName, text: (el.textContent || '').trim().slice(0, 24) });
-          });
-          return bad;
-        })()
-      }));
       say('arabic: measured ' + JSON.stringify(ar));
-      for (const k of ['rowName', 'detailName', 'detailLocation']) {
-        if (!ar[k] || !ar[k].ok) report.failures.push({ step: '14-arabic-library', error: 'Latin text is reordered in the ' + k + ': ' + JSON.stringify(ar[k]) });
-      }
-      for (const k of ['rowDate', 'subDate']) {
-        if (!ar[k] || !ar[k].ok) report.failures.push({ step: '14-arabic-library', error: 'the ' + k + ' is wrong: ' + JSON.stringify(ar[k]) });
-      }
-      if (ar.arabicLtr.length) {
-        report.failures.push({ step: '14-arabic-library', error: 'Arabic is drawn in a left-to-right box, which reverses its letters: ' + JSON.stringify(ar.arabicLtr) });
+      if (ar.error) {
+        report.failures.push({ step: '14-arabic-library', error: ar.error });
+      } else {
+        for (const k of ['rowName', 'detailTitle', 'location']) {
+          if (!ar.checks[k] || !ar.checks[k].ok) {
+            report.failures.push({ step: '14-arabic-library', error: k + ': ' + JSON.stringify(ar.checks[k]) });
+          }
+        }
+        for (const k of ['rowDate', 'panelDate']) {
+          if (!ar.checks[k] || !ar.checks[k].ok) {
+            report.failures.push({ step: '14-arabic-library', error: k + ': ' + JSON.stringify(ar.checks[k]) });
+          }
+        }
+        if (ar.arabicLtr && ar.arabicLtr.length) {
+          report.failures.push({ step: '14-arabic-library', error: 'Arabic is drawn in a left-to-right box, which reverses its letters: ' + JSON.stringify(ar.arabicLtr) });
+        }
+        const st = ar.selfTest || {};
+        if (!st.nameCaught || !st.nameHealed) {
+          report.failures.push({ step: '14-arabic-library', error: 'the order check does not catch a name forced right to left, so a pass from it would mean nothing: ' + JSON.stringify(st) });
+        }
+        if (!st.dateCaught || !st.dateHealed) {
+          report.failures.push({ step: '14-arabic-library', error: 'the Arabic-in-a-latin-box rule does not catch a date forced left to right, so a pass from it would mean nothing: ' + JSON.stringify(st) });
+        }
       }
 
-      await view('library:all');
       await shot('14-arabic-library', 'Arabic: the library, right to left, every label translated',
         () => {
           if (document.documentElement.lang !== 'ar') return false;
