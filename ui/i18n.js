@@ -181,6 +181,7 @@ window.POOF_AR = {
   'Stopped': 'أُوقف',
   'Removed {removed}, {left} left. You stopped it.': 'أُزيل {removed}، وبقي {left}. أنت أوقفتها.',
   'not reached': 'لم يُصل إليها',
+  'Nothing left behind': 'لم يبقَ شيء',
   'You stopped it. This is what had already been removed.': 'أنت أوقفتها. هذا ما أُزيل بالفعل.',
   'Finished': 'انتهى',
   'Every item checked, then reported.': 'فُحص كل عنصر، ثم كُتب التقرير.',

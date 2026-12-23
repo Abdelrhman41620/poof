@@ -200,8 +200,8 @@ function renderRail() {
       const b = el('button', 'nav');
       b.appendChild(icon(it.icon));
       b.appendChild(el('span', '', t(it.label || it.key)));
-      const count = countFor(it.id);
-      if (count != null) b.appendChild(el('em', '', String(count)));
+      const navCount = countFor(it.id);
+      if (navCount != null) b.appendChild(el('em', '', String(navCount)));
       if (S.view === it.id) b.classList.add('on');
       b.onclick = () => setView(it.id);
       rail.appendChild(b);
@@ -1622,15 +1622,15 @@ async function cleanSweep() {
   bar.appendChild(fill);
   // A pair of digits joined by a slash has no strong character to take its direction from, so
   // in a right-to-left paragraph the numbers swap places. It is told: left to right, isolated.
-  const count = el('div', 'clean-count', '0 / ' + items.length);
-  count.dir = 'ltr';
-  count.dataset.done = '0';
-  count.dataset.total = String(items.length);
+  const countEl = el('div', 'clean-count', '0 / ' + items.length);
+  countEl.dir = 'ltr';
+  countEl.dataset.done = '0';
+  countEl.dataset.total = String(items.length);
   const totalBytes = sumBytes(items);
   const bytesEl = el('div', 'clean-bytes', fmtSize(0) + ' / ' + fmtSize(totalBytes));
   const now = el('div', 'clean-now', t('queued'));
   top.appendChild(bar);
-  top.appendChild(count);
+  top.appendChild(countEl);
   top.appendChild(bytesEl);
   top.appendChild(now);
   body.appendChild(top);
@@ -1682,9 +1682,9 @@ async function cleanSweep() {
     }
     if (code === 'gone' || code === 'failed') {
       st.cleanDone = Object.values(st.clean).filter((v) => v === 'gone' || v === 'failed').length;
-      count.textContent = st.cleanDone + ' / ' + st.cleanTotal;
-      count.dataset.done = String(st.cleanDone);
-      count.dataset.total = String(st.cleanTotal);
+      countEl.textContent = st.cleanDone + ' / ' + st.cleanTotal;
+      countEl.dataset.done = String(st.cleanDone);
+      countEl.dataset.total = String(st.cleanTotal);
       fill.style.width = Math.round((st.cleanDone / Math.max(1, st.cleanTotal)) * 100) + '%';
     }
     if (S.view === 'sweep') paintSweepList();
@@ -1787,7 +1787,9 @@ async function cleanSweep() {
     openModal(stopped ? t('Stopped') : (removed ? t('Cleaned') : t('Nothing was removed')),
       stopped
         ? t('Removed {removed}, {left} left. You stopped it.', { removed: count(removed, 'items'), left: count(leftItems, 'items') })
-        : count(removed, 'items') + ' · ' + (counts.failed ? count(counts.failed, 'items') + ' ' + t('Left behind') : t('Nothing deleted')));
+        : removed
+          ? count(removed, 'items') + ' · ' + (counts.failed ? count(counts.failed, 'items') + ' ' + t('Left behind') : t('Nothing left behind'))
+          : t('Nothing deleted'));
     const b = $('#mBody');
     b.appendChild(el('div', 'plog', (r && r.bytesFreed ? fmtBytes(r.bytesFreed) + ' ' + t('Reclaimed') : t('Nothing could be measured'))));
     // The same rows, with what happened to each one: the record of the work, not a claim.
@@ -1828,7 +1830,7 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
   window.__rigCount = (n, noun) => count(n, noun);
 }
 
-if (api && api.rig) {
+if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
   window.__rigClean = (items) => {
     S.sweep.items = (items || []).map((i, n) => Object.assign({ id: 'rig-' + n, risk: 'ok', selected: true, bytes: 0, files: 0 }, i));
     S.sweep.sel = new Set(S.sweep.items.map((i) => i.id));
@@ -2326,13 +2328,13 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
     }
   }
   const live = el('div', 'clean-top');
-  const count = el('div', 'clean-count', '0 / ' + totalItems);
-  count.dir = 'ltr';
-  count.dataset.done = '0';
-  count.dataset.total = String(totalItems);
+  const countEl = el('div', 'clean-count', '0 / ' + totalItems);
+  countEl.dir = 'ltr';
+  countEl.dataset.done = '0';
+  countEl.dataset.total = String(totalItems);
   const bytesEl = el('div', 'clean-bytes', fmtSize(0) + ' / ' + fmtSize(totalBytes));
   const now = el('div', 'clean-now', t('starting'));
-  live.appendChild(count);
+  live.appendChild(countEl);
   live.appendChild(bytesEl);
   live.appendChild(now);
   body.appendChild(live);
@@ -2345,9 +2347,9 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
     seen.add(key);
     doneItems += 1;
     doneBytes += bytesByPath.get(key) || 0;
-    count.textContent = doneItems + ' / ' + totalItems;
-    count.dataset.done = String(doneItems);
-    count.dataset.total = String(totalItems);
+    countEl.textContent = doneItems + ' / ' + totalItems;
+    countEl.dataset.done = String(doneItems);
+    countEl.dataset.total = String(totalItems);
     bytesEl.textContent = fmtSize(doneBytes) + ' / ' + fmtSize(totalBytes);
     bar.style.width = Math.round((doneItems / Math.max(1, totalItems)) * 100) + '%';
   };
