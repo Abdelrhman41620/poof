@@ -113,6 +113,9 @@ body { display: flex; flex-direction: column; overflow: hidden; }
   min-height: 0;
   display: grid;
   grid-template-columns: 226px 1fr 388px;
+  /* A single auto row sizes to its content, so the columns grew past the window and the
+     bottom of the app was cut off. A definite row is what lets the lists scroll again. */
+  grid-template-rows: minmax(0, 1fr);
   gap: 14px;
   padding: 0 18px 18px;
 }
@@ -615,7 +618,7 @@ img, svg { -webkit-user-drag: none; }
 .sw-row, .trow, .verify .item { cursor: default; }
 
 /* ---------- the search box lives in the list column, above the list it searches ---------- */
-.maincol { display: flex; flex-direction: column; gap: 10px; min-width: 0; height: 100%; }
+.maincol { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; height: 100%; }
 .maincol > .panel { flex: 1; min-height: 0; }
 .searchrow { display: none; }
 .searchrow.on { display: block; }
