@@ -33,6 +33,24 @@ jobs:
       - name: Build the unpacked app
         run: npm run dist:dir
 
+      # The app itself, launched and driven. Nothing here is a browser mock: this is the real
+      # main process, the real window and the real screens. The screenshots come back as an
+      # artifact so they can be opened and looked at after the run.
+      - name: "Launch the packaged app and photograph every screen"
+        continue-on-error: true
+        run: node tools/rig/run.js
+        env:
+          POOF_SHOTS: shots
+
+      - name: "Keep the screenshots for every run"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: poof-screenshots
+          path: shots/
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Prove the packaged app carries its PowerShell scripts
         shell: pwsh
         run: |

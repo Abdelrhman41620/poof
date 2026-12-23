@@ -59,16 +59,23 @@ function humanDays(ms) {
 }
 
 function sizeOf(p, opts = {}) {
-  const budget = { files: 0, limit: opts.limit || 250000, deadline: Date.now() + (opts.ms || 2500) };
+  const budget = { files: 0, limit: opts.limit || 250000, deadline: Date.now() + (opts.ms || 1200) };
   const out = { bytes: 0, files: 0, dirs: 0, newest: 0, truncated: false };
   if (!p || !exists(p)) return out;
+  // The same folder can be a cache and a leftover. It is walked once per scan and the answer
+  // reused: the second walk was pure cost.
+  if (opts.cache && opts.cache.has(p)) return opts.cache.get(p);
+  const done = (v) => { if (opts.cache) opts.cache.set(p, v); return v; };
   // Never walk into a folder whose files may live in the cloud: that walk is what pulls them
   // down over the network.
-  if (opts.cloudRoots && cloud.isCloud(p, opts.cloudRoots)) { out.cloud = true; return out; }
+  if (opts.cloudRoots && cloud.isCloud(p, opts.cloudRoots)) { out.cloud = true; return done(out); }
   const stack = [p];
+  let seen = 0;
   while (stack.length) {
-    if (opts.shouldAbort && opts.shouldAbort()) { out.truncated = true; return out; }
-    if (budget.files > budget.limit || Date.now() > budget.deadline) { out.truncated = true; return out; }
+    // A cancel has to be felt inside a folder, not after it: one huge folder used to run its
+    // whole budget before anything could stop it.
+    if (opts.shouldAbort && ((seen++ & 63) === 0) && opts.shouldAbort()) { out.truncated = true; return done(out); }
+    if (budget.files > budget.limit || Date.now() > budget.deadline) { out.truncated = true; return done(out); }
     const cur = stack.pop();
     let st;
     try { st = fs.lstatSync(cur); } catch (_) { continue; }
@@ -93,7 +100,7 @@ function sizeOf(p, opts = {}) {
       if (st.mtimeMs > out.newest) out.newest = st.mtimeMs;
     }
   }
-  return out;
+  return done(out);
 }
 
 /** Newest mtime anywhere under p, with a time budget, so freshness cannot be fooled by depth. */
@@ -291,6 +298,44 @@ function looksLikeInstaller(name) {
  * @param {(p:object)=>void} onProgress
  * @param {()=>boolean} shouldAbort
  */
+/* Folders that are never offered as leftovers, whatever their age and whatever the installed
+ * list says. Windows' own profile folders and the shared anti-cheat and game-platform folders
+ * are not ours to judge: deleting CrossDevice breaks a Windows feature, deleting EasyAntiCheat
+ * breaks a game that ships it. */
+const NEVER_OFFER = new Set([
+  'crossdevice', 'documents', 'desktop', 'downloads', 'pictures', 'music', 'videos',
+  'favorites', 'links', 'contacts', 'saved games', 'searches', 'onedrive', 'appdata',
+  'local', 'locallow', 'roaming', 'temporary internet files', 'cookies', 'recent',
+  'easyanticheat', 'eaanticheat', 'battleye', 'battleyeanticheat', 'riot vanguard', 'vanguard',
+  'steam', 'steamlibrary', 'epic games', 'origin', 'ea games', 'ubisoft', 'ubisoft game launcher',
+  'gog galaxy', 'rockstar games', 'docker', 'dockerdesktop', 'wsl', 'windowsapps',
+  'microsoft', 'windows', 'packages', 'programs', 'common files', 'modifiablewindowsapps',
+  'reference assemblies', 'dotnet', 'msbuild', 'nuget', 'uninstall information', 'application data'
+]);
+
+/** Never offered, whoever claims it. OneDrive keeps a folder per account, so that name is a
+ * prefix test. */
+function neverOffer(name) {
+  const n = String(name || '').toLowerCase().trim();
+  if (!n) return true;
+  if (NEVER_OFFER.has(n)) return true;
+  if (n.startsWith('onedrive')) return true;
+  return false;
+}
+
+/** Does this folder look like an application directory: an executable inside it, or a
+ * version-shaped subfolder? A folder that only holds data is not ours to judge. */
+function looksLikeAppDir(dir) {
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return false; }
+  for (const e of entries.slice(0, 400)) {
+    const name = String((e && e.name) || '');
+    if (e.isFile() && /\.exe$/i.test(name)) return true;
+    if (e.isDirectory() && /^\d+(\.\d+){1,3}([._-].*)?$/.test(name)) return true;
+  }
+  return false;
+}
+
 async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false) {
   const started = Date.now();
   const deadline = opts.deadlineMs ? started + opts.deadlineMs : 0;
@@ -345,6 +390,13 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
   // Folders whose contents may live in the cloud are never walked: measuring them can pull
   // the files down over the network.
   const cloudRoots = await cloud.list();
+  // One walk per folder per scan, shared by every pass that needs a size.
+  const measured = new Map();
+  // The scan is one long synchronous walk per folder. Yielding between folders is what lets a
+  // cancel arrive while it is still running, instead of after it has finished.
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  let folderNo = 0;
+  const maybeYield = async () => { if ((++folderNo & 7) === 0) await tick(); };
   const cloudSkipped = [];
   const noteCloud = (p) => {
     if (!cloud.isCloud(p, cloudRoots)) return false;
@@ -405,7 +457,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     if (!c.path || !exists(c.path)) continue;
     if (isLink(c.path)) continue;
     if (noteCloud(c.path)) { emit('cache', c.path); continue; }
-    const m = sizeOf(c.path, { shouldAbort, cloudRoots });
+    const m = sizeOf(c.path, { shouldAbort, cloudRoots, cache: measured });
     if (!m.files) continue;
     push({
       kind: 'cache',
@@ -472,10 +524,12 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     while (stack.length) {
       if (shouldAbort() || overBudget()) return finish('stopped');
       const { dir, depth } = stack.pop();
+      await maybeYield();
       let entries = [];
       try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { continue; }
       if (!entries.length) {
         if (dir === root) continue;
+        if (neverOffer(path.basename(dir))) continue;
         let st;
         try { st = fs.lstatSync(dir); } catch (_) { continue; }
         if (daysAgo(st.mtimeMs) < 7) continue;
@@ -550,10 +604,12 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch (_) { continue; }
     for (const e of entries) {
       if (shouldAbort() || overBudget()) return finish('stopped');
+      await maybeYield();
       if (!e.isDirectory() || e.isSymbolicLink()) continue;
       const full = path.join(root, e.name);
       const n = safety.norm(full);
       if (appPaths.has(n)) continue;
+      if (neverOffer(e.name)) continue;
       if (keepNames.has(e.name.toLowerCase())) continue;
       if (matchesInstalled(e.name)) continue;
       if (publisherTokens.has(norm(e.name))) continue;
@@ -562,9 +618,14 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       // Freshness has to look deep: a folder's own timestamp does not move when files
       // several levels down change, and a program writing into it keeps it alive.
       if (noteCloud(full)) continue;
-      const newest = Math.max(newestInside(full, 1), newestDeep(full, { ms: 400, cloudRoots }));
+      // Only a folder that looks like an application directory is ever an orphan. A folder
+      // that holds data, or that Windows or a game platform made, is not ours to judge.
+      if (!looksLikeAppDir(full)) continue;
+      // One walk for size, file count and freshness together. It used to be three walks over
+      // the same folder, which is most of what made a sweep cost so much.
+      const m = sizeOf(full, { shouldAbort, ms: 1200, cloudRoots, cache: measured });
+      const newest = m.newest || 0;
       if (!newest || daysAgo(newest) < limits.minOrphanDays) continue;
-      const m = sizeOf(full, { shouldAbort, ms: 1500, cloudRoots });
       push({
         kind: 'orphan',
         action: 'delete-path',
@@ -717,6 +778,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       // name itself says it is junk.
       if (!inner.length) {
         if (!leftoverShaped(name)) continue;
+      if (neverOffer(name)) continue;
         let st;
         try { st = fs.lstatSync(full); } catch (_) { continue; }
         if (daysAgo(st.mtimeMs) < 7) continue;
@@ -746,7 +808,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       const normName = norm(name);
       const claimed = normName.length >= 4 && ([...appPaths].some((ap) => ap && ap.endsWith('\\' + normName)) || matchesInstalled(name));
       if (claimed) continue;
-      const m = sizeOf(full, { shouldAbort, ms: 4000, cloudRoots });
+      const m = sizeOf(full, { shouldAbort, ms: 1200, cloudRoots, cache: measured });
       if (!m.files) continue;
       const newest = m.newest || 0;
       if (newest && daysAgo(newest) < limits.minOrphanDays) continue;
@@ -787,7 +849,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       try { const st = fs.statSync(exeHit[0]); newest = Math.max(newest, st.atimeMs || 0, st.mtimeMs || 0); } catch (_) {}
     }
     if (!newest || daysAgo(newest) < limits.minUnusedDays) continue;
-    const m = sizeOf(loc, { shouldAbort, ms: 1500, cloudRoots });
+    const m = sizeOf(loc, { shouldAbort, ms: 1200, cloudRoots, cache: measured });
     push({
       kind: 'unused-app',
       action: 'uninstall',
@@ -833,4 +895,4 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
   }
 }
 
-module.exports = { sweep, looksLikeInstaller, withinAllowedRoot, fixedDrives, readDrives, sizeOf, newestInside, humanDays, CACHE_DIRS, SYSTEM_DRIVE };
+module.exports = { sweep, looksLikeInstaller, withinAllowedRoot, fixedDrives, readDrives, sizeOf, newestInside, humanDays, neverOffer, looksLikeAppDir, CACHE_DIRS, SYSTEM_DRIVE };
