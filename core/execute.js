@@ -64,6 +64,31 @@ async function stillInstalled(plan) {
   return { present: false, why: '' };
 }
 
+/**
+ * Which installed program makes this folder not ours to delete.
+ *
+ * Both directions count. A program installed inside the folder (the vendor-folder case)
+ * and a folder that sits inside another program's own folder (deleting a piece of
+ * something else) are the same mistake, and POOF refuses either, naming the program.
+ */
+function sharedOwner(target0, plan, apps) {
+  const target = safety.norm(target0);
+  if (!target) return null;
+  const me = String((plan && plan.app && plan.app.name) || '').toLowerCase();
+  for (const a of apps || []) {
+    if (!a || !a.installLocation) continue;
+    if (String(a.name || '').toLowerCase() === me) continue;
+    const loc = safety.norm(a.installLocation);
+    if (!loc) continue;
+    // "C:\Program Files" and similar: a registry entry claiming a whole tree is bad data,
+    // not a reason to refuse every folder inside it.
+    if (loc.split('\\').filter(Boolean).length < 3) continue;
+    if (loc === target || loc.startsWith(target + '\\')) return { name: a.name, why: 'inside' };
+    if (target.startsWith(loc + '\\')) return { name: a.name, why: 'nested' };
+  }
+  return null;
+}
+
 async function executeInner(plan, ctx = {}, onEvent = () => {}) {
   const started = Date.now();
   const result = {
@@ -245,15 +270,15 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
       if (aborted()) { result.aborted = true; break; }
       if (!files.exists(item.path)) { push({ kind: 'path', path: item.path, status: 'missing' }); continue; }
       // Another installed program living inside this folder makes it shared, not leftover.
-      const shared = (ctx.apps || []).find((a) => {
-        if (!a || !a.installLocation) return false;
-        if (a.name && plan.app && a.name === plan.app.name) return false;
-        const n = safety.norm(a.installLocation);
-        const target = safety.norm(item.path);
-        return n && target && (n === target || n.startsWith(target + '\\'));
-      });
+      const shared = sharedOwner(item.path, plan, ctx.apps);
       if (shared) {
-        push({ kind: 'path', path: item.path, status: 'shared', reason: 'another program lives here: ' + shared.name });
+        push({
+          kind: 'path',
+          path: item.path,
+          status: 'shared',
+          reason: 'another program lives here: ' + shared.name
+            + (shared.why === 'nested' ? ' (its folder contains this one)' : '')
+        });
         result.counts.refused++;
         continue;
       }
@@ -442,4 +467,4 @@ async function executePlan(plan, ctx = {}, onEvent = () => {}) {
   }
 }
 
-module.exports = { executePlan, runExe };
+module.exports = { executePlan, runExe, sharedOwner };

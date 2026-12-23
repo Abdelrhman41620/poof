@@ -671,6 +671,78 @@ async function selftestChecks(out, push) {
   eventTap = null;
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
 
+  /* ---- Phase B: the four scripts and the guard that had never run on Windows ---- */
+
+  // signature.ps1: a signed system binary must read Valid with a name on it, and one of
+  // POOF's own unsigned files must come back as unsigned instead of throwing.
+  try {
+    let signed = null;
+    let which = '';
+    for (const cand of ['notepad.exe', 'powershell.exe']) {
+      const r = await ps('signature.ps1', ['-Path', cand]);
+      if (r && r.status === 'Valid') { signed = r; which = cand; break; }
+      if (!signed) { signed = r; which = cand; }
+    }
+    const validOk = !!(signed && signed.status === 'Valid' && String(signed.signer || '').trim().length > 0);
+    const own = path.join(require('../core/ps').psDir(), 'signature.ps1');
+    const unsigned = await ps('signature.ps1', ['-Path', own]);
+    const unsignedOk = !!(unsigned && !unsigned.__error && unsigned.status && unsigned.status !== 'Valid');
+    push('signature-check', validOk && unsignedOk,
+      'signed=' + (signed && signed.status) + ' via ' + which
+      + ' signer=' + String((signed && signed.signer) || '').slice(0, 60)
+      + ' unsigned=' + (unsigned && unsigned.status));
+  } catch (e) { push('signature-check', false, (e && e.message) || e); }
+
+  // pending-list.ps1: whatever the runner happens to have queued, the answer is a list.
+  try {
+    const pl = await pending.list();
+    const ok = !!(pl && typeof pl.count === 'number' && Array.isArray(pl.items) && !pl.error
+      && pl.items.every((it) => it && typeof it.path === 'string' && typeof it.operation === 'string'));
+    push('pending-list-read', ok, 'count=' + (pl && pl.count) + ' error=' + ((pl && pl.error) || ''));
+  } catch (e) { push('pending-list-read', false, (e && e.message) || e); }
+
+  // restore-points.ps1: reading only. Nothing is created or deleted on the runner.
+  try {
+    const rp = await restore.points();
+    const ok = !!(rp && Array.isArray(rp.points) && rp.ok !== false
+      && (rp.available === false || rp.points.every((pt) => typeof pt.sequence === 'number' && typeof pt.description === 'string'))
+      && (rp.available !== false || String(rp.error || '').length > 0));
+    push('restore-points-list', ok,
+      'points=' + ((rp && rp.points && rp.points.length) || 0) + ' available=' + (rp && rp.available)
+      + ' error=' + ((rp && rp.error) || ''));
+  } catch (e) { push('restore-points-list', false, (e && e.message) || e); }
+
+  // The shared-folder guard, on two fake programs whose folders nest. The inner one is
+  // refused by the outer one's name, and the outer one is refused because the inner
+  // program lives inside it. Neither folder is deleted.
+  try {
+    const execute = require('../core/execute');
+    const outer = path.join(dir, 'shared outer');
+    const inner = path.join(outer, 'inner');
+    fs.mkdirSync(inner, { recursive: true });
+    fs.writeFileSync(path.join(outer, 'outer.exe'), 'poof');
+    fs.writeFileSync(path.join(inner, 'inner.exe'), 'poof');
+    const apps = [
+      { name: 'Selftest Outer', installLocation: outer },
+      { name: 'Selftest Inner', installLocation: inner }
+    ];
+    const planFor = (name, target) => ({
+      app: { name, installLocation: target },
+      options: { restorePoint: false, registryBackup: false, quarantine: false, stopProcesses: false, deferToReboot: false },
+      steps: [{ id: 'paths', kind: 'delete-path', label: 'files', selected: true, items: [{ path: target, selected: true, bytes: 0, files: 0 }] }]
+    });
+    const ctx = { selfDir: app.getAppPath(), isAdmin: true, apps };
+    const rInner = await execute.executePlan(planFor('Selftest Inner', inner), ctx, () => {});
+    const innerStep = (rInner.steps || []).find((st) => st.kind === 'path') || {};
+    const rOuter = await execute.executePlan(planFor('Selftest Outer', outer), ctx, () => {});
+    const outerStep = (rOuter.steps || []).find((st) => st.kind === 'path') || {};
+    const innerOk = innerStep.status === 'shared' && /Selftest Outer/.test(innerStep.reason || '') && fs.existsSync(inner);
+    const outerOk = outerStep.status === 'shared' && /Selftest Inner/.test(outerStep.reason || '') && fs.existsSync(path.join(inner, 'inner.exe'));
+    push('shared-folder-guard', innerOk && outerOk,
+      'inner=' + innerStep.status + ' (' + (innerStep.reason || '') + ')'
+      + ' outer=' + outerStep.status + ' (' + (outerStep.reason || '') + ')');
+  } catch (e) { push('shared-folder-guard', false, (e && e.message) || e); }
+
   try {
     const fw = await firmware.info();
     push('firmware-read', !fw.error, fw.biosVendor || '');

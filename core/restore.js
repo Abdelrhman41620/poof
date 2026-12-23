@@ -57,7 +57,7 @@ async function restoreFrequency() {
  */
 async function points() {
   const r = normalise(await runJson('restore-points.ps1', ['-Action', 'list'], { timeout: 90000 }), 'could not list restore points');
-  return { ok: r.ok !== false, points: r.points || [], error: r.error || '' };
+  return { ok: r.ok !== false, available: r.available !== false, points: r.points || [], error: r.error || '' };
 }
 
 async function remove(sequence) {

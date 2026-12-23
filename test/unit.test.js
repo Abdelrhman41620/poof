@@ -379,3 +379,32 @@ test('the scripts the new paths call are all present', () => {
     assert.ok(fs.existsSync(path.join(root, f)), f + ' must exist');
   }
 });
+
+test('shared folder: a program inside the folder blocks it, and so does another program owning it', () => {
+  const { sharedOwner } = require('../core/execute');
+  const planFor = (name) => ({ app: { name } });
+  const vendor = 'C:\\Program Files\\Vendor';
+  const tool = vendor + '\\Tool';
+
+  // A program installed inside the folder that is about to be removed.
+  const onlyInner = [{ name: 'Inner', installLocation: tool }];
+  const inside = sharedOwner(vendor, planFor('Something Else'), onlyInner);
+  assert.equal(inside && inside.name, 'Inner');
+  assert.equal(inside.why, 'inside');
+
+  // A folder that sits inside another program's own folder.
+  const outerApp = [{ name: 'Outer', installLocation: vendor }];
+  const nested = sharedOwner(tool, planFor('Something Else'), outerApp);
+  assert.equal(nested && nested.name, 'Outer');
+  assert.equal(nested.why, 'nested');
+
+  // Its own folder is not shared with itself.
+  assert.equal(sharedOwner(tool, planFor('Inner'), onlyInner), null);
+
+  // A folder nobody else lives in or owns is free.
+  assert.equal(sharedOwner('C:\\Program Files\\Other', planFor('Other'), onlyInner), null);
+
+  // A registry entry claiming a whole tree is not a reason to refuse everything inside it.
+  const sloppy = [{ name: 'Sloppy', installLocation: 'C:\\Program Files' }];
+  assert.equal(sharedOwner('C:\\Program Files\\Thing', planFor('Thing'), sloppy), null);
+});

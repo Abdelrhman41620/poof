@@ -2,9 +2,14 @@ param([string]$Action = 'list', [int]$Sequence = -1)
 $ErrorActionPreference = 'SilentlyContinue'
 $out = [ordered]@{ ok = $true; points = @(); deleted = 0; error = '' }
 $all = @()
-try { $all = @(Get-CimInstance -ClassName SystemRestore -Namespace root\default -ErrorAction Stop) } catch {
-    $out.ok = $false
-    $out.error = 'could not list restore points: ' + $_.Exception.Message
+$out['available'] = $true
+try {
+    $all = @(Get-CimInstance -ClassName SystemRestore -Namespace root\default -ErrorAction Stop)
+} catch {
+    # Some SKUs ship without the System Restore provider. That is an answer, not a crash:
+    # the page says it cannot list them here instead of showing a failure.
+    $out['available'] = $false
+    $out.error = 'this build of Windows does not offer restore points: ' + $_.Exception.Message
     $out | ConvertTo-Json -Depth 5 -Compress
     exit 0
 }
