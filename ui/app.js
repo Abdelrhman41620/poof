@@ -363,6 +363,23 @@ function appRow(app, i) {
   return row;
 }
 
+/* The panel has to agree with the plan. The same scan decides what will be removed and what the
+ * panel counts, so the panel is filled from the plan itself: building it here, once per program,
+ * is what makes the two numbers the same number instead of two guesses about the same program. */
+const PLAN_CACHE = new Map();
+function planFor(app) {
+  const hit = PLAN_CACHE.get(app.id);
+  if (hit && hit.plan) return hit.plan;
+  if (hit) return null;
+  PLAN_CACHE.set(app.id, { pending: true });
+  const settle = (entry) => {
+    PLAN_CACHE.set(app.id, entry);
+    if (S.selected && S.selected.id === app.id && String(S.view).startsWith('library:')) renderDetail();
+  };
+  Promise.resolve(api.plan.build(app, {}, S.apps)).then((plan) => settle({ plan })).catch(() => settle({ failed: true }));
+  return null;
+}
+
 function renderDetail() {
   const d = $('#detail');
   d.innerHTML = '';
@@ -389,9 +406,14 @@ function renderDetail() {
 
   const stats = el('div', 'stats');
   const st = (v, l) => { const s = el('div', 'stat'); s.appendChild(el('b', '', v)); s.appendChild(el('span', '', l)); stats.appendChild(s); };
-  st(fmtBytes(app.sizeBytes), t('on disk'));
-  st(String(app.folderCount || 0), t('folders'));
-  st(String(app.keyCount || 0), t('keys'));
+  const plan = planFor(app);
+  const totals = plan && plan.totals;
+  const unknown = PLAN_CACHE.get(app.id) && PLAN_CACHE.get(app.id).failed;
+  // "..." while the scan runs, "-" when it could not run at all: a number here has to be the
+  // number the plan will act on, never the one the first scan guessed at.
+  st(totals ? fmtBytes(totals.bytes) : (unknown ? '—' : '…'), t('on disk'));
+  st(totals ? String(totals.paths) : (unknown ? '—' : '…'), t('folders'));
+  st(totals ? String(totals.keys) : (unknown ? '—' : '…'), t('keys'));
   card.appendChild(stats);
 
   const review = el('button', 'btn primary');
@@ -1883,7 +1905,15 @@ async function openReview(apps) {
 function renderReview(plans) {
   const plan = plans[0];
   const batch = plans.length > 1;
-  $('#mTitle').textContent = batch ? t('Remove ') + plans.length + ' programs' : t('Remove ') + plan.app.name;
+  const title = $('#mTitle');
+  title.textContent = '';
+  if (batch) title.appendChild(el('span', '', t('Remove ') + plans.length + ' ' + t('programs')));
+  else {
+    title.appendChild(el('span', '', t('Remove ')));
+    // The program's own name, isolated: a Latin name in a right-to-left title reads backwards
+    // and gets cut at its front without it.
+    title.appendChild(el('span', 'name', plan.app.name));
+  }
   $('#mSub').textContent = t('This is everything POOF will touch. Uncheck anything you want to keep.');
   const body = $('#mBody');
   body.innerHTML = '';
@@ -1894,7 +1924,7 @@ function renderReview(plans) {
   const risky = plans.reduce((a, p) => a + p.steps.reduce((b, s) => b + (s.items || []).filter((i) => i.risk === 'danger').length, 0), 0);
 
   const tot = el('div', 'tot');
-  [['tot', fmtBytes(totalBytes), 'reclaimed'], ['tot', String(totalPaths), t('folders')], ['tot', String(totalKeys), t('keys')], ['tot', String(risky), 'dangerous']].forEach(([, v, l]) => {
+  [['tot', fmtBytes(totalBytes), t('reclaimed')], ['tot', String(totalPaths), t('folders')], ['tot', String(totalKeys), t('keys')], ['tot', String(risky), t('dangerous')]].forEach(([, v, l]) => {
     const d = el('div');
     d.appendChild(el('b', '', v));
     d.appendChild(el('span', '', l));
@@ -1918,7 +1948,7 @@ function renderReview(plans) {
       if (!items.length) return;
       const sec = el('div', 'sec');
       const h = el('h4');
-      h.appendChild(el('span', '', step.label));
+      h.appendChild(el('span', '', t(step.label)));
       h.appendChild(el('span', '', items.length + ''));
       sec.appendChild(h);
       items.forEach((it) => {
@@ -1935,7 +1965,7 @@ function renderReview(plans) {
         };
         row.appendChild(box);
         const txt = el('div', 'txt', it.path || it.key || it.name || step.detail);
-        if (it.riskReason && it.risk !== 'ok') txt.appendChild(el('span', 'why', it.riskReason));
+        if (it.riskReason && it.risk !== 'ok') txt.appendChild(el('span', 'why', ' ' + t(it.riskReason)));
         row.appendChild(txt);
         row.appendChild(el('div', 'tag', it.bytes ? fmtBytes(it.bytes) : (it.risk === 'danger' ? 'danger' : '')));
         sec.appendChild(row);
@@ -1966,7 +1996,7 @@ function renderReview(plans) {
     const sec = el('div', 'sec');
     const h = el('h4');
     h.appendChild(el('span', '', t('Warning')));
-    h.appendChild(el('span', '', risky + ' dangerous'));
+    h.appendChild(el('span', '', risky + ' ' + t('dangerous')));
     sec.appendChild(h);
     const row = el('div', 'item risk');
     const box = el('div', 'box danger');

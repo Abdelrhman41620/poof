@@ -607,6 +607,11 @@ img, svg { -webkit-user-drag: none; }
  * direction from its first strong character, so a Latin name stays left to right and is cut at
  * its end, an Arabic name reads right to left, and a date reads day, month, year in the
  * right-to-left flow. The isolation sits on the element that holds the text itself. */
+/* The review dialog's title is "Remove " and the program's own name: the name is isolated so a
+ * Latin name keeps its order inside a right-to-left sentence. */
+[dir="rtl"] #mTitle .name {
+  unicode-bidi: plaintext;
+}
 [dir="rtl"] .row .nm-txt b,
 [dir="rtl"] .row .nm-txt small,
 [dir="rtl"] .row .c,

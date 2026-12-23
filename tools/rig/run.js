@@ -282,6 +282,39 @@ async function main() {
             .filter((el) => (el.textContent || '').trim().indexOf('\u2026') === 0);
           return cut.length === 0;
         });
+      // The panel and the plan have to be the same numbers. The panel is filled from the plan
+      // now, and this is what proves it on the machine instead of in my head.
+      let panelStats = null;
+      for (let i = 0; i < 40; i++) {
+        panelStats = await page.evaluate(() => Array.from(document.querySelectorAll('.detail .stat b')).map((s) => (s.textContent || '').replace(/\s+/g, '')));
+        if (panelStats.length >= 3 && panelStats.every((v) => v && v.indexOf('…') === -1 && v.indexOf('—') === -1)) break;
+        await page.waitForTimeout(500);
+        panelStats = null;
+      }
+      await page.evaluate(() => {
+        const b = Array.from(document.querySelectorAll('.detail .btn')).find((x) => /مراجعة|Review/i.test(x.textContent || ''));
+        if (b) b.click();
+      });
+      let planStats = null;
+      for (let i = 0; i < 60 && !planStats; i++) {
+        await page.waitForTimeout(500);
+        planStats = await page.evaluate(() => {
+          const t2 = Array.from(document.querySelectorAll('.tot > div b')).map((d) => (d.textContent || '').replace(/\s+/g, ''));
+          return t2.length ? t2 : null;
+        });
+      }
+      say('panel vs plan: panel ' + JSON.stringify(panelStats) + ' plan ' + JSON.stringify(planStats));
+      if (!panelStats) report.failures.push({ step: 'panel-vs-plan', error: 'the detail panel never finished counting, so it was still guessing' });
+      else if (!planStats) report.failures.push({ step: 'panel-vs-plan', error: 'the review dialog never listed its totals' });
+      else {
+        for (const i of [0, 1, 2]) {
+          if ((panelStats[i] || '') !== (planStats[i] || '')) {
+            report.failures.push({ step: 'panel-vs-plan', error: 'panel and plan disagree at ' + i + ': panel "' + panelStats[i] + '", plan "' + planStats[i] + '"' });
+          }
+        }
+      }
+      if (!(await modalGone())) report.failures.push({ step: 'panel-vs-plan', error: 'the review dialog could not be closed' });
+
       await view('sweep');
       // The size cell is a number and its unit, and in Arabic the unit is a word: it must not
       // still be the Latin one, which is what rendered as "B 144" instead of "144 B".
