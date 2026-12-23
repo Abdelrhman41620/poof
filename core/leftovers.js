@@ -260,7 +260,7 @@ async function scanDeadEntries(target, appsIn) {
     const base = path.basename(exe).toLowerCase();
     if (base === 'msiexec.exe' || base === 'rundll32.exe') exePath = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', path.basename(exe));
     if (exePath && exists(exePath)) continue;
-    out.push({ key: a.keyPath, reason: 'the program is gone: ' + loc + ' does not exist', name: a.name });
+    out.push({ key: a.keyPath, reason: 'the program is gone: ' + loc + ' does not exist', name: a.name, i18n: { k: 'dead', loc } });
   }
   return out;
 }

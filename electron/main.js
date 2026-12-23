@@ -307,10 +307,31 @@ ipcMain.handle('update:cancel', async () => { updateAbort = true; return { ok: t
 
 ipcMain.handle('update:install', async () => {
   const st = update.readState();
-  if (!st.downloadedFile) return { ok: false, error: 'there is no downloaded installer' };
+  if (!st.downloadedFile) return { ok: false, error: 'there is nothing downloaded to install' };
   let hash = '';
-  try { hash = await update.hashFile(st.downloadedFile); } catch (e) { return { ok: false, error: 'the installer could not be read' }; }
-  if (!st.downloadedSha256 || hash !== st.downloadedSha256) return { ok: false, error: 'the installer changed on disk after it was verified' };
+  try { hash = await update.hashFile(st.downloadedFile); } catch (e) { return { ok: false, error: 'the update could not be read' }; }
+  if (!st.downloadedSha256 || hash !== st.downloadedSha256) return { ok: false, error: 'the update changed on disk after it was verified' };
+
+  const appDir = app.getAppPath();
+  if (st.downloadedKind === 'app') {
+    // The app files only: no installer, no runtime download. A per-machine install cannot
+    // write into Program Files from here, so that case goes through the elevated helper.
+    const writable = update.canWrite(appDir);
+    if (!writable) {
+      const r = await update.spawnElevated(process.execPath, ['--apply-app-update', st.downloadedFile, appDir]);
+      if (!r.ok) return { ok: false, error: r.error || 'the elevated helper could not start' };
+    } else {
+      try {
+        spawn(process.execPath, ['--apply-app-update', st.downloadedFile, appDir], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      } catch (e) {
+        return { ok: false, error: String((e && e.message) || e) };
+      }
+    }
+    pushUpdate({ type: 'installing' });
+    setTimeout(() => app.exit(0), 300);
+    return { ok: true, kind: 'app', elevated: !writable };
+  }
+
   // POOF holds its own exe open. It quits first, a helper runs the installer to completion,
   // and only then does the helper start POOF again.
   try {
@@ -320,7 +341,7 @@ ipcMain.handle('update:install', async () => {
   }
   pushUpdate({ type: 'installing' });
   setTimeout(() => app.exit(0), 300);
-  return { ok: true };
+  return { ok: true, kind: 'installer' };
 });
 
 ipcMain.handle('apps:icon', async (_e, p) => iconFor(p));
@@ -809,6 +830,17 @@ if (cli.maybeRun(process.argv)) {
     const r = await update.install(file);
     // Only start the new build when it actually replaced the old one. Restarting after a
     // failed install put the old version back on screen with nothing said.
+    if (r && r.ok) {
+      try { spawn(process.execPath, [], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (_) {}
+    }
+    app.exit(r && r.ok ? 0 : 1);
+  });
+} else if (process.argv.includes('--apply-app-update')) {
+  const idx = process.argv.indexOf('--apply-app-update');
+  const file = process.argv[idx + 1];
+  const dir = process.argv[idx + 2] || app.getAppPath();
+  app.whenReady().then(async () => {
+    const r = await update.installApp(file, dir);
     if (r && r.ok) {
       try { spawn(process.execPath, [], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (_) {}
     }

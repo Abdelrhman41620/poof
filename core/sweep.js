@@ -138,14 +138,48 @@ function roots() {
   return [PROFILE, PROGRAMDATA, PF, PF86].filter(Boolean).map((r) => safety.norm(r));
 }
 
-function withinAllowedRoot(target) {
+const SYSTEM_DRIVE = String(process.env.SystemDrive || 'C:').toUpperCase();
+
+/**
+ * Where a path item may come from.
+ *
+ * On the system drive the rule is unchanged and narrow: the user's own profile, ProgramData,
+ * Program Files, and the two Windows cache folders that are explicitly listed. On any other
+ * fixed drive the rule is: anything that is not the drive root, not inside that drive's
+ * Windows folder, and at least one folder deep. The guard in safety.js still has the last
+ * word on every single path.
+ */
+function withinAllowedRoot(target, drives) {
   const n = safety.norm(target);
   if (!n) return false;
   const allowed = roots();
   if (allowed.some((r) => n === r || n.startsWith(r + '\\'))) return true;
-  // Explicit cache directories that live outside those roots (Windows Update download cache).
   const explicit = [safety.norm(path.join(SYS, 'SoftwareDistribution', 'Download')), safety.norm(path.join(SYS, 'Temp'))];
-  return explicit.some((e) => n === e || n.startsWith(e + '\\'));
+  if (explicit.some((e) => n === e || n.startsWith(e + '\\'))) return true;
+
+  const m = /^([a-z]):\\(.+)$/.exec(n);
+  if (!m) return false;
+  const letter = m[1].toUpperCase() + ':';
+  if (letter === SYSTEM_DRIVE) return false;
+  const list = (drives && drives.length ? drives : []).map((d) => String(d).toUpperCase());
+  if (!list.includes(letter)) return false;
+  const win = safety.norm(letter + '\\Windows');
+  if (n === win || n.startsWith(win + '\\')) return false;
+  const parts = n.split('\\').filter(Boolean);
+  return parts.length >= 2;
+}
+
+/** The fixed drives on this machine. Removable and network drives are never swept. */
+async function fixedDrives() {
+  try {
+    const res = await runJson('drives.ps1', [], { timeout: 30000 });
+    if (Array.isArray(res) && res.length) {
+      return res
+        .filter((d) => d && d.letter && !/^(a|b):$/i.test(d.letter))
+        .map((d) => ({ letter: String(d.letter).toUpperCase(), label: d.label || '', size: d.size || 0, free: d.free || 0, system: !!d.system }));
+    }
+  } catch (_) {}
+  return [{ letter: SYSTEM_DRIVE, label: '', size: 0, free: 0, system: true }];
 }
 
 /* ------------------------------------------------------------------ rules */
@@ -263,13 +297,21 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     return false;
   };
 
+  const drives = opts.drives && opts.drives.length
+    ? opts.drives.map((d) => (typeof d === 'string' ? { letter: d.toUpperCase(), system: d.toUpperCase() === SYSTEM_DRIVE } : d))
+    : await fixedDrives();
+  const driveLetters = drives.map((d) => d.letter);
   const totals = { items: 0, bytes: 0, files: 0 };
   let lastEmit = 0;
+  let currentDrive = SYSTEM_DRIVE;
   const emit = (phase, current) => {
     const t = Date.now();
     if (t - lastEmit < 120 && current) return;
     lastEmit = t;
-    onProgress({ phase, items: totals.items, bytes: totals.bytes, files: totals.files, current: current || '', elapsed: t - started });
+    onProgress({
+      phase, items: totals.items, bytes: totals.bytes, files: totals.files,
+      current: current || '', elapsed: t - started, drive: currentDrive
+    });
   };
 
   const push = (item) => {
@@ -284,13 +326,16 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       ? safety.assessPath(item.path, { selfDir: opts.selfDir, quarantineDir: opts.quarantineDir })
       : safety.assessRegKey(item.key || '');
     if (guard.level === 'invalid') { skipped.push({ target: item.path || item.key, reason: guard.reason }); return; }
-    if (item.path && !withinAllowedRoot(item.path)) { skipped.push({ target: item.path, reason: 'outside the folders Sweep is allowed to touch' }); return; }
+    if (item.path && !withinAllowedRoot(item.path, driveLetters)) { skipped.push({ target: item.path, reason: 'outside the folders Sweep is allowed to touch' }); return; }
     seen.add(key);
     const risk = guard.level === 'ok' ? (item.risk || 'ok') : guard.level;
     const entry = Object.assign({
       id: 'sw-' + (items.length + 1),
       risk,
-      riskReason: guard.level === 'ok' ? (item.riskReason || '') : guard.reason
+      riskReason: guard.level === 'ok' ? (item.riskReason || '') : guard.reason,
+      // The screen translates this; the English above is for the written report.
+      riskCode: guard.level === 'ok' ? (item.riskCode || '') : (guard.code || ''),
+      riskArgs: guard.level === 'ok' ? (item.riskArgs || null) : (guard.args || null)
     }, item, { risk });
     // Nothing above 'ok' is ever ticked for the user. They can tick it themselves.
     entry.selected = entry.risk === 'ok' && item.selected !== false;
@@ -319,6 +364,9 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       bytes: m.bytes,
       files: m.files,
       reason: c.label + ' · ' + m.files.toLocaleString() + ' files · ' + c.why,
+      // The screen builds this sentence in the language he picked; the English above stays
+      // for the written report, which is a technical record.
+      i18n: { k: 'cache', label: c.label, why: c.why, files: m.files },
       evidence: { newest: m.newest ? new Date(m.newest).toISOString() : '', truncated: m.truncated }
     });
     emit('caches', c.path);
@@ -355,6 +403,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
           : 'an installer he may want to keep; nothing is removed unless he ticks it',
         selected: false,
         reason: 'installer · last changed ' + humanDays(st.mtimeMs) + (matched ? ' · a program with this name is installed' : ' · no installed program matches its name'),
+        i18n: { k: 'installer', ms: st.mtimeMs, matched },
         evidence: { mtime: new Date(st.mtimeMs).toISOString(), matchedInstalled: matched }
       });
       emit('installers', full);
@@ -394,6 +443,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
           riskReason: 'an empty folder can be a placeholder an app makes again; tick it only if you know it is junk',
           selected: false,
           reason: 'empty folder · nothing written since ' + humanDays(st.mtimeMs),
+          i18n: { k: 'empty', ms: st.mtimeMs },
           evidence: { mtime: new Date(st.mtimeMs).toISOString() }
         });
         emit('empty', dir);
@@ -472,6 +522,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
         risk: 'caution',
         selected: false,
         reason: 'no installed program matches this folder · nothing written since ' + humanDays(newest),
+        i18n: { k: 'orphan', ms: newest },
         evidence: { newest: new Date(newest).toISOString(), matchedInstalled: false }
       });
       emit('orphans', full);
@@ -503,6 +554,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
         bytes: 0,
         files: 0,
         reason: 'the uninstall entry points at ' + (locMissing ? loc : exe) + ', which does not exist',
+        i18n: { k: 'registry', target: locMissing ? loc : exe },
         evidence: { installLocation: loc, uninstallString: un, name: a.name }
       });
       emit('registry', a.keyPath);
@@ -527,6 +579,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
             bytes: 0,
             files: 0,
             reason: 'it starts ' + file + ', which does not exist',
+            i18n: { k: 'startup', file },
             evidence: { command: cmd }
           });
         }
@@ -534,7 +587,110 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     }
   } catch (e) { errors.push('startup entries could not be read: ' + ((e && e.message) || e)); }
 
-  /* ---- 6. apps that have sat unused ---- */
+  /* ---- 6. every other fixed drive ---- */
+  const otherDrives = drives.filter((d) => String(d.letter).toUpperCase() !== SYSTEM_DRIVE);
+  const DRIVE_SKIP = new Set(['$recycle.bin', 'system volume information', 'windows', 'recovery', 'config.msi', 'boot', 'efi', 'perflogs', 'msocache', 'documents and settings', 'pagefile.sys', 'hiberfil.sys', 'swapfile.sys', 'dumpstack.log.tmp']);
+  for (const d of otherDrives) {
+    if (shouldAbort() || overBudget()) return finish('stopped');
+    currentDrive = d.letter;
+    emit('drive', d.letter);
+    let entries = [];
+    try { entries = fs.readdirSync(d.letter + '\\', { withFileTypes: true }); } catch (_) { continue; }
+    for (const e of entries) {
+      if (shouldAbort() || overBudget()) return finish('stopped');
+      const name = String(e.name || '');
+      if (!name || DRIVE_SKIP.has(name.toLowerCase())) continue;
+      const full = path.join(d.letter + '\\', name);
+      if (safety.assessPath(full, { selfDir: opts.selfDir }).level === 'invalid') continue;
+      if (e.isSymbolicLink()) continue;
+
+      // An installer sitting at the top of the drive.
+      if (e.isFile() && looksLikeInstaller(name)) {
+        let st;
+        try { st = fs.lstatSync(full); } catch (_) { continue; }
+        if (daysAgo(st.mtimeMs) < limits.minInstallerDays) continue;
+        const base = name.replace(INSTALLER_EXT, '').replace(/[-_.]?(setup|installer|x64|x86|win64|win32|full|offline|latest|v?\d[\d.]*)$/gi, '');
+        const matched = matchesInstalled(base);
+        push({
+          kind: 'installer',
+          action: 'delete-path',
+          path: full,
+          name,
+          drive: d.letter,
+          detail: 'an installer file that is not the program itself',
+          bytes: st.size,
+          files: 1,
+          risk: 'caution',
+          riskReason: matched
+            ? 'its name matches a program that is installed; you may want to keep it'
+            : 'an installer he may want to keep; nothing is removed unless he ticks it',
+          selected: false,
+          reason: 'installer · last changed ' + humanDays(st.mtimeMs) + (matched ? ' · a program with this name is installed' : ' · no installed program matches its name'),
+          i18n: { k: 'installer', ms: st.mtimeMs, matched },
+          evidence: { mtime: new Date(st.mtimeMs).toISOString(), matchedInstalled: matched, drive: d.letter }
+        });
+        emit('drive', full);
+        continue;
+      }
+
+      if (!e.isDirectory()) continue;
+      let inner = [];
+      try { inner = fs.readdirSync(full, { withFileTypes: true }); } catch (_) { continue; }
+
+      // An empty folder at the top of a drive that is not a drive root.
+      if (!inner.length) {
+        let st;
+        try { st = fs.lstatSync(full); } catch (_) { continue; }
+        if (daysAgo(st.mtimeMs) < 7) continue;
+        push({
+          kind: 'empty-folder',
+          action: 'delete-path',
+          path: full,
+          name,
+          drive: d.letter,
+          detail: 'a folder with nothing in it',
+          bytes: 0,
+          files: 0,
+          risk: 'caution',
+          riskReason: 'an empty folder can be a placeholder an app makes again; tick it only if you know it is junk',
+          selected: false,
+          reason: 'empty folder · nothing written since ' + humanDays(st.mtimeMs),
+          i18n: { k: 'empty', ms: st.mtimeMs },
+          evidence: { mtime: new Date(st.mtimeMs).toISOString(), drive: d.letter }
+        });
+        emit('drive', full);
+        continue;
+      }
+
+      // A folder no installed program claims, on another drive. Never offered ticked.
+      const normName = norm(name);
+      const claimed = normName.length >= 4 && ([...appPaths].some((ap) => ap && ap.endsWith('\\' + normName)) || matchesInstalled(name));
+      if (claimed) continue;
+      const m = sizeOf(full, { shouldAbort, ms: 4000 });
+      if (!m.files) continue;
+      const newest = m.newest || 0;
+      if (newest && daysAgo(newest) < limits.minOrphanDays) continue;
+      push({
+        kind: 'orphan',
+        action: 'delete-path',
+        path: full,
+        name,
+        drive: d.letter,
+        detail: 'a folder no installed program claims',
+        bytes: m.bytes,
+        files: m.files,
+        risk: 'caution',
+        selected: false,
+        reason: 'no installed program matches this folder · nothing written since ' + humanDays(newest),
+        i18n: { k: 'orphan', ms: newest },
+        evidence: { newest: new Date(newest).toISOString(), matchedInstalled: false, drive: d.letter }
+      });
+      emit('drive', full);
+    }
+  }
+  currentDrive = SYSTEM_DRIVE;
+
+  /* ---- 7. apps that have sat unused ---- */
   emit('unused', '');
   for (const a of apps) {
     if (shouldAbort() || overBudget()) return finish('stopped');
@@ -563,6 +719,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       risk: 'caution',
       selected: false,
       reason: 'nothing written inside this program since ' + humanDays(newest) + ' · removing it is a full uninstall, clearing its cache is not',
+      i18n: { k: 'unused', ms: newest },
       evidence: { newest: new Date(newest).toISOString(), version: a.version || '', publisher: a.publisher || '' }
     });
     emit('unused', loc);
@@ -581,6 +738,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     onProgress({ phase: state, items: totals.items, bytes: totals.bytes, files: totals.files, current: '', elapsed: Date.now() - started, done: true });
     return {
       state,
+      drives: driveLetters,
       startedAt: new Date(started).toISOString(),
       finishedAt: new Date().toISOString(),
       durationMs: Date.now() - started,
@@ -592,4 +750,4 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
   }
 }
 
-module.exports = { sweep, looksLikeInstaller, withinAllowedRoot, sizeOf, newestInside, humanDays, CACHE_DIRS };
+module.exports = { sweep, looksLikeInstaller, withinAllowedRoot, fixedDrives, sizeOf, newestInside, humanDays, CACHE_DIRS, SYSTEM_DRIVE };

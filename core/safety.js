@@ -55,43 +55,43 @@ const BOOT_FILES = new Set([
 function assessPath(target, opts = {}) {
   const raw = String(target || '').trim();
   const out = { level: 'ok', reason: '', path: raw };
-  if (!raw) return { ...out, level: 'invalid', reason: 'nothing to remove' };
-  if (/[*?]/.test(raw)) return { ...out, level: 'invalid', reason: 'wildcards are not a path' };
+  if (!raw) return { ...out, level: 'invalid', reason: 'nothing to remove', code: 'nothing' };
+  if (/[*?]/.test(raw)) return { ...out, level: 'invalid', reason: 'wildcards are not a path', code: 'wildcard' };
   // Device paths and the DOS device namespace resolve to something other than what they say.
   const lowered = raw.toLowerCase();
   if (lowered.startsWith('\\\\.\\') || lowered.indexOf('globalroot') !== -1) {
-    return { ...out, level: 'invalid', reason: 'device paths are not accepted' };
+    return { ...out, level: 'invalid', reason: 'device paths are not accepted', code: 'device' };
   }
-  if (!/^[a-zA-Z]:\\/.test(raw) && !/^\\\\/.test(raw)) return { ...out, level: 'invalid', reason: 'not an absolute path' };
+  if (!/^[a-zA-Z]:\\/.test(raw) && !/^\\\\/.test(raw)) return { ...out, level: 'invalid', reason: 'not an absolute path', code: 'notabsolute' };
 
   const n = norm(raw);
   const parts = n.replace(/^[a-z]:\\/, '').split('\\').filter(Boolean);
   const base = parts.length ? parts[parts.length - 1] : '';
 
   if (/^[a-zA-Z]:\\?$/.test(raw)) {
-    return { ...out, level: 'danger', reason: 'This is an entire drive. Everything on it goes.' };
+    return { ...out, level: 'danger', reason: 'This is an entire drive. Everything on it goes.', code: 'drive' };
   }
   if (/^\\\\[^\\]+\\?$/.test(raw)) {
-    return { ...out, level: 'danger', reason: 'This is a whole network share.' };
+    return { ...out, level: 'danger', reason: 'This is a whole network share.', code: 'network' };
   }
   if (BOOT_FILES.has(base)) {
-    return { ...out, level: 'danger', reason: 'Windows needs this file to start.' };
+    return { ...out, level: 'danger', reason: 'Windows needs this file to start.', code: 'bootfile' };
   }
   for (const root of CRITICAL_ROOTS) {
-    if (n === root.p) return { ...out, level: 'danger', reason: 'This is ' + root.label + '. Windows lives there.' };
-    if (isInside(root.p, n)) return { ...out, level: 'danger', reason: 'Removing this would remove ' + root.label + ' as well.' };
+    if (n === root.p) return { ...out, level: 'danger', reason: 'This is ' + root.label + '. Windows lives there.', code: 'rootlabel', args: { label: root.label } };
+    if (isInside(root.p, n)) return { ...out, level: 'danger', reason: 'Removing this would remove ' + root.label + ' as well.', code: 'insideroot', args: { label: root.label } };
   }
   if (isInside(n, norm(SYS))) {
-    return { ...out, level: 'danger', reason: 'This is inside the Windows folder. Windows may stop starting.' };
+    return { ...out, level: 'danger', reason: 'This is inside the Windows folder. Windows may stop starting.', code: 'windows' };
   }
   if (opts.selfDir && isInside(n, norm(opts.selfDir))) {
-    return { ...out, level: 'danger', reason: 'This is where POOF itself is installed.' };
+    return { ...out, level: 'danger', reason: 'This is where POOF itself is installed.', code: 'poof' };
   }
   if (opts.quarantineDir && isInside(n, norm(opts.quarantineDir))) {
-    return { ...out, level: 'caution', reason: 'This is POOF\'s quarantine folder. Anything in it is your only copy.' };
+    return { ...out, level: 'caution', reason: 'This is POOF\'s quarantine folder. Anything in it is your only copy.', code: 'quarantine' };
   }
   if (parts.length <= 1) {
-    return { ...out, level: 'caution', reason: 'This is a top-level folder on the drive.' };
+    return { ...out, level: 'caution', reason: 'This is a top-level folder on the drive.', code: 'toplevel' };
   }
   return out;
 }
@@ -124,18 +124,18 @@ const CRITICAL_KEYS = [
 function assessRegKey(key) {
   const raw = String(key || '').trim().replace(/\\+$/, '');
   const out = { level: 'ok', reason: '', key: raw };
-  if (!raw) return { ...out, level: 'invalid', reason: 'nothing to remove' };
+  if (!raw) return { ...out, level: 'invalid', reason: 'nothing to remove', code: 'nothing' };
   const n = raw.toLowerCase().replace(/^hkey_local_machine/, 'hklm').replace(/^hkey_current_user/, 'hkcu');
-  if (!/^(hklm|hkcu|hkcr)(\\|$)/.test(n)) return { ...out, level: 'invalid', reason: 'only HKLM, HKCU and HKCR keys can be removed' };
+  if (!/^(hklm|hkcu|hkcr)(\\|$)/.test(n)) return { ...out, level: 'invalid', reason: 'only HKLM, HKCU and HKCR keys can be removed', code: 'regonly' };
 
   for (const c of CRITICAL_KEYS) {
-    if (n === c.k) return { ...out, level: 'danger', reason: 'This is ' + c.label + '.' };
+    if (n === c.k) return { ...out, level: 'danger', reason: 'This is ' + c.label + '.', code: 'regroot', args: { label: c.label } };
     if (c.k.startsWith(n + '\\')) {
-      return { ...out, level: 'danger', reason: 'This key contains ' + c.label + '.' };
+      return { ...out, level: 'danger', reason: 'This key contains ' + c.label + '.', code: 'regcontains', args: { label: c.label } };
     }
   }
   const parts = n.split('\\');
-  if (parts.length < 3) return { ...out, level: 'danger', reason: 'This is a top-level registry key.' };
+  if (parts.length < 3) return { ...out, level: 'danger', reason: 'This is a top-level registry key.', code: 'regtop' };
   return out;
 }
 

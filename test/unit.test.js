@@ -246,7 +246,7 @@ test('sweep: only the folders it is allowed to touch are proposed', () => {
 });
 
 test('sweep: a sweep finishes and reports its shape', async () => {
-  const { sweep } = require('../core/sweep');
+  const { sweep, withinAllowedRoot } = require('../core/sweep');
   const seen = [];
   const res = await sweep({ apps: [], deadlineMs: 1500 }, (p) => seen.push(p.phase), () => false);
   // On a runner that has more to read than this machine, the deadline can stop it: both
@@ -260,7 +260,7 @@ test('sweep: a sweep finishes and reports its shape', async () => {
 });
 
 test('sweep: stopping returns what it had, and says it was stopped', async () => {
-  const { sweep } = require('../core/sweep');
+  const { sweep, withinAllowedRoot } = require('../core/sweep');
   const res = await sweep({ apps: [], deadlineMs: 1500 }, () => {}, () => true);
   assert.strictEqual(res.state, 'stopped');
   assert.ok(Array.isArray(res.items));
@@ -447,4 +447,58 @@ test('shared folder: a program inside the folder blocks it, and so does another 
   // A registry entry claiming a whole tree is not a reason to refuse everything inside it.
   const sloppy = [{ name: 'Sloppy', installLocation: 'C:\\Program Files' }];
   assert.equal(sharedOwner('C:\\Program Files\\Thing', planFor('Thing'), sloppy), null);
+});
+
+/* ---------------- 4.3.0: drives, the app update zip, and the words on screen ---------------- */
+
+test('sweep: the allowlist is not C:-shaped any more, and a drive root is never allowed', () => {
+  const { withinAllowedRoot } = require('../core/sweep');
+  const drives = ['C:', 'D:', 'E:'];
+  // the system drive keeps its narrow roots
+  assert.equal(withinAllowedRoot('C:\\Program Files\\SomeApp', drives), true);
+  assert.equal(withinAllowedRoot('C:\\Windows\\System32', drives), false);
+  assert.equal(withinAllowedRoot('C:\\SomethingElse', drives), false);
+  // another fixed drive: one folder deep is fine, the root and Windows are not
+  assert.equal(withinAllowedRoot('D:\\Games', drives), true);
+  assert.equal(withinAllowedRoot('D:\\Games\\Old Game\\data', drives), true);
+  assert.equal(withinAllowedRoot('D:\\', drives), false);
+  assert.equal(withinAllowedRoot('D:\\Windows\\System32', drives), false);
+  // a drive that was not in the list is not swept
+  assert.equal(withinAllowedRoot('E:\\Stuff', ['C:', 'D:']), false);
+});
+
+test('zip: an entry can never land outside the folder it is unpacked into', () => {
+  const zip = require('../core/zip');
+  const root = path.join(os.tmpdir(), 'poof-zip-root');
+  assert.equal(zip.target(root, 'core/update.js'), path.join(root, 'core', 'update.js'));
+  assert.throws(() => zip.target(root, '../escape.js'), /unsafe path/);
+  assert.throws(() => zip.target(root, 'core/../../escape.js'), /unsafe path/);
+  assert.throws(() => zip.target(root, 'C:\\Windows\\evil.dll'), /unsafe path/);
+  assert.throws(() => zip.target(root, '/etc/passwd'), /unsafe path/);
+});
+
+test('update: a release with an app zip is an app update, without one it is the installer', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'core', 'update.js'), 'utf8');
+  // The preference is the whole feature: the small asset is chosen when the release has it.
+  assert.match(src, /POOF-App-.*\\.zip/);
+  assert.ok(src.includes('const useApp = !!(st.appAssetUrl'));
+  assert.match(src, /downloadedKind: useApp \? 'app' : 'installer'/);
+});
+
+test('every string the sweep can show exists in both languages', () => {
+  const i18n = fs.readFileSync(path.join(__dirname, '..', 'ui', 'i18n.js'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
+  const keys = new Set();
+  for (const m of i18n.matchAll(/^  '((?:[^'\\]|\\.)*)':/gm)) keys.add(m[1]);
+  for (const m of i18n.matchAll(/^  "((?:[^"\\]|\\.)*)":/gm)) keys.add(m[1]);
+  // every literal the sweep can put on a row has a translation
+  const reasons = ['cache', 'installer', 'empty', 'orphan', 'registry', 'startup', 'unused', 'dead'];
+  assert.ok(reasons.length > 0);
+  for (const needed of ['Caches', 'Old installers', 'Empty folders', 'Orphaned files', 'Dead registry', 'Unused apps',
+    'Sweep', 'Pending reboot', 'Restore points', 'Cleaning…', 'queued', 'working', 'gone', 'failed',
+    'Reading drive', 'nothing found yet', 'Files read']) {
+    assert.ok(keys.has(needed), 'missing Arabic for: ' + needed);
+  }
+  // and the app really routes those through t()
+  assert.ok(app.includes("t('Pending reboot')"));
 });

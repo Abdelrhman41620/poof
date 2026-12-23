@@ -82,12 +82,43 @@ jobs:
           $failed = $json.checks | Where-Object { -not $_.ok }
           if ($failed) { throw "selftest failed: $($failed | ConvertTo-Json -Compress)" }
 
-      - name: Hash the tested artifact
+      - name: Build the small app update
+        shell: pwsh
+        run: |
+          # The files POOF is made of, and nothing else: no Electron runtime, no node_modules,
+          # no installer. This is what the in-app updater downloads, so its size is the point.
+          $v = "${{ steps.ver.outputs.version }}"
+          $stage = "build\appstage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          foreach ($d in @("electron", "core", "ui", "ps")) {
+            if (Test-Path $d) { Copy-Item -Recurse -Force $d (Join-Path $stage $d) }
+          }
+          Copy-Item -Force package.json (Join-Path $stage "package.json")
+          $zip = "build\POOF-App-$v.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $size = (Get-Item $zip).Length
+          Write-Host "app update: $zip $size bytes"
+          if ($size -gt 25MB) { throw "the app update is $size bytes, larger than an app update should be" }
+          # It must actually unpack and contain what POOF needs to start.
+          $check = "build\appcheck"
+          Expand-Archive -Path $zip -DestinationPath $check -Force
+          foreach ($f in @("electron\main.js", "core\update.js", "ui\index.html", "ui\i18n.js", "ps\signature.ps1", "package.json")) {
+            if (-not (Test-Path (Join-Path $check $f))) { throw "the app update is missing $f" }
+          }
+
+      - name: Hash the tested artifacts
         shell: pwsh
         run: |
           $exe = Get-ChildItem build\POOF-Setup-*.exe | Select-Object -First 1
-          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
-          "$hash  $($exe.Name)" | Out-File build\SHA256SUMS.txt -Encoding utf8
+          $zip = Get-ChildItem build\POOF-App-*.zip | Select-Object -First 1
+          $lines = @()
+          foreach ($f in @($exe, $zip)) {
+            if (-not $f) { continue }
+            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+            $lines += "$hash  $($f.Name)"
+          }
+          $lines | Out-File build\SHA256SUMS.txt -Encoding utf8
           Get-Content build\SHA256SUMS.txt
 
       - name: Keep the artifact for every run
@@ -96,6 +127,7 @@ jobs:
           name: poof-windows
           path: |
             build/POOF-Setup-*.exe
+            build/POOF-App-*.zip
             build/SHA256SUMS.txt
 
       - name: Publish the tested installer as a release asset
@@ -104,6 +136,7 @@ jobs:
         with:
           files: |
             build/POOF-Setup-*.exe
+            build/POOF-App-*.zip
             build/SHA256SUMS.txt
           generate_release_notes: true
           fail_on_unmatched_files: true

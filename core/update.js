@@ -133,6 +133,8 @@ async function check(currentVersion) {
   const tag = String(release.tag_name || release.name || '');
   const assets = Array.isArray(release.assets) ? release.assets : [];
   const setup = assets.find((a) => /^POOF-Setup-.*\.exe$/i.test(a.name));
+  // The app update: just the files POOF is made of, no Electron runtime, no installer.
+  const appZip = assets.find((a) => /^POOF-App-.*\.zip$/i.test(a.name));
   const sums = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a.name));
   const newer = isNewer(tag, current);
 
@@ -148,6 +150,9 @@ async function check(currentVersion) {
     assetName: setup ? setup.name : '',
     assetUrl: setup ? setup.browser_download_url : '',
     assetSize: setup ? setup.size : 0,
+    appAssetName: appZip ? appZip.name : '',
+    appAssetUrl: appZip ? appZip.browser_download_url : '',
+    appAssetSize: appZip ? appZip.size : 0,
     sumsUrl: sums ? sums.browser_download_url : ''
   };
   // firstSeenAt is when he first saw this version offered, and it is what turns the dot red.
@@ -162,10 +167,14 @@ async function check(currentVersion) {
     newer,
     firstSeenAt: st.firstSeenAt || '',
     asset: setup ? { name: setup.name, url: setup.browser_download_url, size: setup.size } : null,
+    app: appZip ? { name: appZip.name, url: appZip.browser_download_url, size: appZip.size } : null,
+    // What will actually be downloaded: the small app zip when the release has one.
+    kind: appZip ? 'app' : 'installer',
+    size: appZip ? appZip.size : (setup ? setup.size : 0),
     sums: sums ? { name: sums.name, url: sums.browser_download_url } : null,
     notes: patch.releaseNotes,
     releaseUrl: patch.releaseUrl,
-    error: newer && !setup ? 'the release has no installer attached' : ''
+    error: newer && !setup && !appZip ? 'the release has no files attached' : ''
   };
 }
 
@@ -183,19 +192,25 @@ function dot(currentVersion) {
  */
 async function download(currentVersion, onProgress = () => {}, shouldAbort = () => false) {
   const st = readState();
-  if (!st.assetUrl || !st.assetName) return { ok: false, error: 'no installer to download' };
+  // The app zip first: the Electron runtime is already on disk and never needs downloading
+  // again. The installer stays as the fallback for a release that has no app zip.
+  const useApp = !!(st.appAssetUrl && st.appAssetName);
+  const chosen = useApp
+    ? { name: st.appAssetName, url: st.appAssetUrl, size: Number(st.appAssetSize || 0) }
+    : { name: st.assetName, url: st.assetUrl, size: Number(st.assetSize || 0) };
+  if (!chosen.url || !chosen.name) return { ok: false, error: 'no file to download' };
   const dir = path.join(paths.base, 'Updates');
   paths.ensure();
   try { fs.mkdirSync(dir, { recursive: true }); } catch (_) {}
-  const dest = path.join(dir, st.assetName);
+  const dest = path.join(dir, chosen.name);
   const tmp = dest + '.part';
   const hash = crypto.createHash('sha256');
   let received = 0;
 
   try {
-    assertSafe(st.assetUrl);
+    assertSafe(chosen.url);
     await new Promise((resolve, reject) => {
-      const req = https.get(st.assetUrl, { headers: { 'User-Agent': UA }, timeout: 30000 }, (res) => {
+      const req = https.get(chosen.url, { headers: { 'User-Agent': UA }, timeout: 30000 }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
           // One redirect: GitHub sends the asset to its CDN. The scheme and host are checked
@@ -207,7 +222,7 @@ async function download(currentVersion, onProgress = () => {}, shouldAbort = () 
       });
       function handle(res) {
         if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode + ' for the installer')); }
-        const total = Number(res.headers['content-length'] || st.assetSize || 0);
+        const total = Number(res.headers['content-length'] || chosen.size || 0);
         const out = fs.createWriteStream(tmp);
         res.on('data', (c) => {
           if (shouldAbort()) { req.destroy(new Error('cancelled')); return; }
@@ -229,7 +244,7 @@ async function download(currentVersion, onProgress = () => {}, shouldAbort = () 
   }
 
   const actual = hash.digest('hex');
-  const expectedSize = Number(st.assetSize || 0);
+  const expectedSize = Number(chosen.size || 0);
   if (expectedSize && received < expectedSize) {
     try { fs.rmSync(tmp, { force: true }); } catch (_) {}
     return { ok: false, error: 'the download stopped early: ' + received + ' of ' + expectedSize + ' bytes' };
@@ -242,7 +257,7 @@ async function download(currentVersion, onProgress = () => {}, shouldAbort = () 
     try {
       const sums = await get(st.sumsUrl, { headers: { Accept: 'text/plain' } });
       const map = parseSums(sums.body.toString('utf8'));
-      expected = map.get(String(st.assetName).toLowerCase()) || '';
+      expected = map.get(String(chosen.name).toLowerCase()) || '';
     } catch (e) {
       try { fs.rmSync(tmp, { force: true }); } catch (_) {}
       return { ok: false, error: 'the hash file could not be read: ' + ((e && e.message) || e) };
@@ -250,15 +265,15 @@ async function download(currentVersion, onProgress = () => {}, shouldAbort = () 
   }
   if (!expected) {
     try { fs.rmSync(tmp, { force: true }); } catch (_) {}
-    return { ok: false, error: 'the release has no SHA256SUMS.txt entry for ' + st.assetName };
+    return { ok: false, error: 'the release has no SHA256SUMS.txt entry for ' + chosen.name };
   }
   if (expected !== actual) {
     try { fs.rmSync(tmp, { force: true }); } catch (_) {}
     return { ok: false, error: 'the downloaded file does not match its published hash', expected, actual };
   }
   try { fs.renameSync(tmp, dest); } catch (e) { return { ok: false, error: 'could not keep the download: ' + e.message }; }
-  writeState({ downloadedAt: new Date().toISOString(), downloadedFile: dest, downloadedSha256: actual });
-  return { ok: true, file: dest, bytes: received, sha256: actual };
+  writeState({ downloadedAt: new Date().toISOString(), downloadedFile: dest, downloadedSha256: actual, downloadedKind: useApp ? 'app' : 'installer' });
+  return { ok: true, file: dest, bytes: received, sha256: actual, kind: useApp ? 'app' : 'installer' };
 }
 
 /**
@@ -301,9 +316,59 @@ async function install(file) {
   });
 }
 
+/**
+ * Can this process write into the app folder? A per-machine install under Program Files
+ * cannot, and that is the case that has to go through the elevated helper instead.
+ */
+function canWrite(dir) {
+  const probe = path.join(dir, '.poof-write-' + Date.now());
+  try {
+    fs.writeFileSync(probe, 'x');
+    fs.rmSync(probe, { force: true });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * Replace the app files with the ones in the verified zip. Nothing outside the app folder
+ * is touched, and the archive is checked against the hash recorded at download time.
+ */
+async function installApp(file, appDir) {
+  const st = readState();
+  if (!file || !fs.existsSync(file)) return { ok: false, error: 'the update is not on disk' };
+  if (!st.downloadedSha256) return { ok: false, error: 'this file was never verified' };
+  let hash;
+  try { hash = await hashFile(file); } catch (e) { return { ok: false, error: 'the update could not be read: ' + ((e && e.message) || e) }; }
+  if (hash !== st.downloadedSha256) return { ok: false, error: 'the update changed on disk after it was verified' };
+  try {
+    const zip = require('./zip');
+    const out = zip.extract(file, appDir);
+    return { ok: true, files: out.files.length, bytes: out.bytes, dir: appDir };
+  } catch (e) {
+    return { ok: false, error: 'the update could not be unpacked: ' + ((e && e.message) || e) };
+  }
+}
+
+/** Start a helper as administrator: a per-machine install needs it to write into its own folder. */
+function spawnElevated(exe, args) {
+  const ps = 'Start-Process -FilePath ' + JSON.stringify(exe) + ' -ArgumentList ' +
+    JSON.stringify(args.map((a) => '"' + String(a).replace(/"/g, '\"') + '"').join(' ')) + ' -Verb RunAs -WindowStyle Hidden';
+  return new Promise((resolve) => {
+    try {
+      const child = require('child_process').spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, stdio: 'ignore' });
+      child.on('error', (e) => resolve({ ok: false, error: String((e && e.message) || e) }));
+      child.on('close', (code) => resolve({ ok: code === 0, code, error: code === 0 ? '' : 'the elevated helper exited with ' + code }));
+    } catch (e) {
+      resolve({ ok: false, error: String((e && e.message) || e) });
+    }
+  });
+}
+
 function cancel() {
   // The download loop watches shouldAbort; this is the flag the IPC flips.
   cancel.flag = true;
 }
 
-module.exports = { check, dot, download, install, hashFile, fetchText, readState, writeState, isNewer, parseSums, stateFile, REPO, cancel, assertSafe, HOSTS };
+module.exports = { check, dot, download, install, installApp, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, stateFile, REPO, cancel, assertSafe, HOSTS };
