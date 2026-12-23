@@ -29,11 +29,15 @@ function Get-View([string]$v) {
 
 function Test-Exists([string]$v) {
     $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hiveMap[$hive], (Get-View $v))
-    $k = $base.OpenSubKey($sub)
-    $found = $k -ne $null
-    if ($k) { $k.Close() }
-    $base.Close()
-    return $found
+    try {
+        $k = $base.OpenSubKey($sub, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadSubTree, [System.Security.AccessControl.RegistryRights]::ReadPermissions)
+        if ($k) { $k.Close(); return $true }
+        return $false
+    } catch {
+        # Access denied is not absence: the key is there and we cannot read it. Saying
+        # "gone" here is how a denied key used to be reported as deleted.
+        return $true
+    } finally { $base.Close() }
 }
 
 function Remove-Key([string]$v) {
@@ -58,6 +62,7 @@ function Take-Ownership([string]$v) {
     $targets = @()
     if ($parentPath -ne '') { $targets += $parentPath }
     $targets += $sub
+    $touched = $false
     foreach ($t in $targets) {
         try {
             $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hiveMap[$hive], (Get-View $v))
@@ -70,16 +75,21 @@ function Take-Ownership([string]$v) {
                 $acl = New-Object System.Security.AccessControl.RegistrySecurity
                 $acl.SetOwner($admins)
                 $acl.SetAccessRuleProtection($false, $false)
-                $acl.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule($admins, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+                # RegistryInheritanceFlags has ContainerInherit and InheritOnly, no ObjectInherit.
+                # The old flags string threw, so the takeover failed without changing anything.
+                $acl.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule($admins, 'FullControl', 'ContainerInherit', 'None', 'Allow')))
                 $k.SetAccessControl($acl)
                 $k.Close()
                 $base.Close()
-                return $true
+                # Every target is done, not just the first: a Deny on the key itself is what
+                # blocks the delete, and the parent's DACL cannot clear it.
+                $touched = $true
+                continue
             }
             $base.Close()
         } catch { $out.error = $_.Exception.Message }
     }
-    return $false
+    return $touched
 }
 
 $views = if ($View -eq 'auto') { @('64','32') } else { @($View) }

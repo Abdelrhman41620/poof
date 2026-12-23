@@ -277,6 +277,18 @@ async function runPendingCleanup(manifestFile) {
 async function runSelftest() {
   const out = { version: app.getVersion(), at: new Date().toISOString(), platform: process.platform, checks: [] };
   const push = (name, ok, detail) => out.checks.push({ name, ok: !!ok, detail: detail == null ? '' : String(detail) });
+  try {
+    await selftestChecks(out, push);
+  } catch (e) {
+    // A check that throws must not take the result file with it. Without this, a crash
+    // after the last successful check left a short list and no reason why.
+    push('selftest-crashed', false, String((e && e.stack) || e).slice(0, 600));
+  }
+  fs.writeFileSync(path.join(paths.base, 'selftest.json'), JSON.stringify(out, null, 2), 'utf8');
+  return out;
+}
+
+async function selftestChecks(out, push) {
   push('windows', isWin, process.platform);
   const a = await elevate.detect(true);
   push('administrator', a.isAdmin, a.info && a.info.user);
@@ -334,9 +346,12 @@ async function runSelftest() {
     const denyRoot = 'HKCU\\Software\\POOF Selftest Deny ' + Date.now();
     const made = await ps('selftest-reg-deny.ps1', ['-Root', denyRoot]);
     const child = denyRoot + '\\Denied';
+    const applied = !!(made && made.ok && made.denyApplied);
     const del = await registry.deleteKey(child, 'auto', { confirmed: true });
     const still = await new Promise((res) => execFile('reg', ['query', child], (err) => res(!err)));
-    push('registry-deny', !!(made && made.ok) && del.status === 'deleted' && !still, 'made=' + !!(made && made.ok) + ' delete=' + del.status + ' remains=' + still);
+    // Every step is in the detail, so a failure says which one it was and why.
+    push('registry-deny', applied && del.status === 'deleted' && !still,
+      'denyApplied=' + applied + (made && made.error ? ' (' + made.error + ')' : '') + ' delete=' + del.status + ' remains=' + still);
     await new Promise((res) => execFile('reg', ['delete', denyRoot, '/f'], () => res()));
   } catch (e) { push('registry-deny', false, e && e.message); }
 
@@ -422,24 +437,29 @@ async function runSelftest() {
       steps: [{ id: 'uninstaller', kind: 'run-uninstaller', label: 'slow', selected: true, exe: 'powershell.exe', args: ['-NoProfile', '-Command', 'Start-Sleep -Seconds 8'] }]
     };
     const started = Date.now();
-    const pending = runJob('execute-plan', { plan: slow, selfDir: app.getAppPath() }, 120000);
-    await new Promise((r) => setTimeout(r, 1500));
-    sendCancel();
     try {
-      const r10 = await pending;
+      const pending = runJob('execute-plan', { plan: slow, selfDir: app.getAppPath() }, 120000);
+      await new Promise((r) => setTimeout(r, 1500));
+      sendCancel();
+      const timeout = new Promise((res) => setTimeout(() => res({ timedOut: true }), 20000));
+      const r10 = await Promise.race([pending, timeout]);
       const took = Date.now() - started;
-      push('worker-cancel', !!r10 && r10.blocked === 'uninstaller' && took < 6000, 'blocked=' + (r10 && r10.blocked) + ' took=' + took + 'ms');
-    } catch (e) { push('worker-cancel', false, e && e.message); }
+      if (r10 && r10.timedOut) push('worker-cancel', false, 'the executor did not answer within 20s of the cancel');
+      else push('worker-cancel', !!r10 && r10.blocked === 'uninstaller' && took < 6000, 'blocked=' + (r10 && r10.blocked) + ' took=' + took + 'ms');
+    } catch (e) {
+      // A rejected job still says what happened; a missing check says nothing at all.
+      push('worker-cancel', false, 'the job was rejected: ' + ((e && e.message) || e));
+    }
   } else {
     push('worker-cancel', false, 'windows only');
   }
   eventTap = null;
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
 
-  const fw = await firmware.info();
-  push('firmware-read', !fw.error, fw.biosVendor || '');
-  fs.writeFileSync(path.join(paths.base, 'selftest.json'), JSON.stringify(out, null, 2), 'utf8');
-  return out;
+  try {
+    const fw = await firmware.info();
+    push('firmware-read', !fw.error, fw.biosVendor || '');
+  } catch (e) { push('firmware-read', false, (e && e.message) || e); }
 }
 
 if (process.argv.includes('--selftest')) {
