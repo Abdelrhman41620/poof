@@ -20,6 +20,8 @@ function norm(p) {
   if (!p) return '';
   let s = String(p).trim().replace(/\//g, '\\');
   s = s.replace(/^\\\\\?\\UNC\\/, '\\\\').replace(/^\\\\\?\\/, '');
+  // Windows strips trailing dots and spaces from every segment, so "C:\Windows." is "C:\Windows".
+  s = s.split('\\').map((seg) => seg.replace(/[. ]+$/, '')).join('\\');
   if (s.length > 3) s = s.replace(/\\+$/, '');
   return s.toLowerCase();
 }
@@ -55,6 +57,11 @@ function assessPath(target, opts = {}) {
   const out = { level: 'ok', reason: '', path: raw };
   if (!raw) return { ...out, level: 'invalid', reason: 'nothing to remove' };
   if (/[*?]/.test(raw)) return { ...out, level: 'invalid', reason: 'wildcards are not a path' };
+  // Device paths and the DOS device namespace resolve to something other than what they say.
+  const lowered = raw.toLowerCase();
+  if (lowered.startsWith('\\\\.\\') || lowered.indexOf('globalroot') !== -1) {
+    return { ...out, level: 'invalid', reason: 'device paths are not accepted' };
+  }
   if (!/^[a-zA-Z]:\\/.test(raw) && !/^\\\\/.test(raw)) return { ...out, level: 'invalid', reason: 'not an absolute path' };
 
   const n = norm(raw);

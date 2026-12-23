@@ -16,11 +16,29 @@ foreach ($p in $paths) {
     $out.registered++
 }
 if ($out.registered -gt 0) {
-    Set-ItemProperty -Path $regPath -Name PendingFileRenameOperations -Value ([string[]]$entries.ToArray()) -Type MultiString
+    try {
+        Set-ItemProperty -Path $regPath -Name PendingFileRenameOperations -Value ([string[]]$entries.ToArray()) -Type MultiString -ErrorAction Stop
+    } catch {
+        $out.error = 'could not write PendingFileRenameOperations: ' + $_.Exception.Message
+        $out.registered = 0
+    }
+    $written = @()
+    try { $written = @((Get-ItemProperty -Path $regPath -Name PendingFileRenameOperations -ErrorAction Stop).PendingFileRenameOperations) } catch { $written = @() }
+    $queued = @($written | Where-Object { $_ -like '\??\*' })
+    if ($queued.Count -lt $out.registered) {
+        $out.error = 'the queue did not keep every entry (' + $queued.Count + ' of ' + $out.registered + ')'
+        $out.registered = $queued.Count
+    }
 }
 if ($m.runOnce) {
     $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce'
-    Set-ItemProperty -Path $key -Name 'POOF-PendingCleanup' -Value ([string]$m.runOnce)
-    $out.runOnce = $true
+    try {
+        Set-ItemProperty -Path $key -Name 'POOF-PendingCleanup' -Value ([string]$m.runOnce) -ErrorAction Stop
+        $check = (Get-ItemProperty -Path $key -Name 'POOF-PendingCleanup' -ErrorAction Stop).'POOF-PendingCleanup'
+        $out.runOnce = [bool]$check
+        if (-not $out.runOnce) { $out.error = ($out.error + ' run-once entry did not stick').Trim() }
+    } catch {
+        $out.error = ($out.error + ' run-once entry failed: ' + $_.Exception.Message).Trim()
+    }
 }
 $out | ConvertTo-Json -Compress

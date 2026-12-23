@@ -31,6 +31,7 @@ jobs:
         run: npm run dist:dir
 
       - name: Stamp the icon and the requireAdministrator manifest
+        shell: bash
         run: >
           npx resedit-cli
           --in build/win-unpacked/POOF.exe
@@ -49,7 +50,7 @@ jobs:
         run: Move-Item -Force build/win-unpacked/POOF.stamped.exe build/win-unpacked/POOF.exe
 
       - name: Build the installer from the stamped build
-        run: npx electron-builder --win nsis --prepackaged build/win-unpacked --config electron-builder.yml
+        run: npx electron-builder --win nsis --prepackaged build/win-unpacked --config electron-builder.yml --publish never
 
       - name: Smoke test the installer that will ship
         shell: pwsh

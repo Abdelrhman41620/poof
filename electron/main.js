@@ -299,9 +299,13 @@ if (process.argv.includes('--selftest')) {
     app.setAppUserModelId('com.vyron.poof');
     app.whenReady().then(async () => {
       paths.ensure();
-      if (isWin) await elevate.detect();
+      if (isWin) {
+        await elevate.detect();
+        try { quarantine.expireOld(settings.get().purgeAfterDays); } catch (_) {}
+      }
       createWindow();
     });
     app.on('window-all-closed', () => app.quit());
+    app.on('will-quit', async () => { try { await restore.restoreFrequency(); } catch (_) {} });
   }
 }

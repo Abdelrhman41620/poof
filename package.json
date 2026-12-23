@@ -8,7 +8,7 @@
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/",
+    "test": "node --test",
     "dist:win": "electron-builder --win nsis --config electron-builder.yml",
     "dist:dir": "electron-builder --win --dir --config electron-builder.yml"
   },

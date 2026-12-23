@@ -30,12 +30,25 @@ function buildPlan(app, scan, opts = {}) {
     });
   }
 
+  if (app.isStore) {
+    steps.push({
+      id: 'appx',
+      kind: 'remove-appx',
+      label: 'Remove the Microsoft Store package',
+      detail: app.keyPath || app.name,
+      package: app.keyPath,
+      selected: true
+    });
+  }
+
   const pathItems = [];
   const seen = new Set();
-  const addPath = (p, reason) => {
+  const addPath = (p, reason, weak) => {
     if (!p) return;
     const clean = String(p).trim().replace(/^"|"$/g, '');
     if (!clean) return;
+    // WindowsApps is owned by TrustedInstaller and is removed by the Appx API, never by hand.
+    if (clean.toLowerCase().indexOf('\\windowsapps') !== -1) return;
     const n = safety.norm(clean);
     if (seen.has(n)) return;
     seen.add(n);
@@ -43,15 +56,16 @@ function buildPlan(app, scan, opts = {}) {
     if (guard.level === 'invalid') { warnings.push({ target: clean, reason: guard.reason }); return; }
     if (!exists(clean)) return;
     const m = measure(clean);
+    const risk = weak && guard.level === 'ok' ? 'caution' : guard.level;
     pathItems.push({
       path: clean, reason, bytes: m.bytes, files: m.files, exists: true,
-      risk: guard.level, riskReason: guard.reason,
-      selected: guard.level === 'ok'
+      risk, riskReason: weak ? 'matched the publisher, not this program' : guard.reason,
+      selected: risk === 'ok'
     });
   };
 
   if (app.installLocation) addPath(app.installLocation, 'install folder');
-  for (const p of (scan && scan.paths) || []) addPath(p.path, p.reason);
+  for (const p of (scan && scan.paths) || []) addPath(p.path, p.reason, p.weak);
 
   if (pathItems.length) {
     steps.push({ id: 'paths', kind: 'delete-path', label: 'Remove files and folders', items: pathItems, selected: true });
@@ -59,28 +73,29 @@ function buildPlan(app, scan, opts = {}) {
 
   const keyItems = [];
   const seenKeys = new Set();
-  const addKey = (k, reason) => {
+  const addKey = (k, reason, weak) => {
     if (!k) return;
     const n = k.toLowerCase();
     if (seenKeys.has(n)) return;
     seenKeys.add(n);
     const guard = safety.assessRegKey(k);
     if (guard.level === 'invalid') { warnings.push({ target: k, reason: guard.reason }); return; }
+    const risk = weak && guard.level === 'ok' ? 'caution' : guard.level;
     keyItems.push({
       key: k, reason, view: k.toLowerCase().includes('wow6432node') ? '32' : 'auto',
-      risk: guard.level, riskReason: guard.reason,
-      selected: guard.level === 'ok'
+      risk, riskReason: weak ? 'matched the publisher, not this program' : guard.reason,
+      selected: risk === 'ok'
     });
   };
   addKey(app.keyPath, 'uninstall entry');
-  for (const k of (scan && scan.keys) || []) addKey(k.key, k.reason);
+  for (const k of (scan && scan.keys) || []) addKey(k.key, k.reason, k.weak);
 
   if (keyItems.length) {
     steps.push({ id: 'registry', kind: 'delete-registry', label: 'Clean registry keys', items: keyItems, selected: true });
   }
 
   if (scan && scan.services && scan.services.length) {
-    steps.push({ id: 'services', kind: 'delete-service', label: 'Remove background services', items: scan.services.map((s) => ({ ...s, selected: true })), selected: true });
+    steps.push({ id: 'services', kind: 'delete-service', label: 'Remove background services', items: scan.services.map((s) => ({ ...s, risk: 'caution', riskReason: 'a service the program installed', selected: true })), selected: true });
   }
   if (scan && scan.tasks && scan.tasks.length) {
     steps.push({ id: 'tasks', kind: 'delete-task', label: 'Remove scheduled tasks', items: scan.tasks.map((t) => ({ ...t, selected: true })), selected: true });

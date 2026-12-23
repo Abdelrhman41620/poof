@@ -10,18 +10,23 @@ const paths = require('./paths');
 const { runJson } = require('./ps');
 const verify = require('./verify');
 
+// Arguments are always passed as an array. Windows quoting is the child's problem, not
+// ours: a name with a space must reach the program as one argument, not as a literal quote.
 function runExe(exe, args, opts = {}) {
   return new Promise((resolve) => {
-    let cmd = exe;
-    let argv = args ? args.split(/\s+/).filter(Boolean) : [];
-    if (!argv.length && args) argv = [args];
-    const child = spawn(cmd, argv, { windowsHide: false, detached: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    const argv = Array.isArray(args) ? args.map(String) : (args ? [String(args)] : []);
+    const child = spawn(exe, argv, { windowsHide: true, detached: false, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
-    const timer = setTimeout(() => { try { child.kill(); } catch (_) {} }, opts.timeout || 900000);
+    let killed = false;
+    const timer = setTimeout(() => { killed = true; try { child.kill(); } catch (_) {} }, opts.timeout || 900000);
+    const poll = opts.shouldAbort ? setInterval(() => {
+      if (opts.shouldAbort() && !killed) { killed = true; try { child.kill(); } catch (_) {} }
+    }, 400) : null;
+    const done = (code) => { clearTimeout(timer); if (poll) clearInterval(poll); resolve({ code, out, killed }); };
     child.stdout && child.stdout.on('data', (d) => { out += d.toString(); });
     child.stderr && child.stderr.on('data', (d) => { out += d.toString(); });
-    child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: String(e.message) }); });
-    child.on('close', (code) => { clearTimeout(timer); resolve({ code, out }); });
+    child.on('error', () => done(-1));
+    child.on('close', (code) => done(code));
   });
 }
 
@@ -123,9 +128,28 @@ async function executePlan(plan, ctx = {}, onEvent = () => {}) {
     }
     onEvent({ kind: 'phase', phase: 'uninstaller' });
     push({ kind: 'uninstaller-start', exe: unStep.exe, args: unStep.args });
-    const run = await runExe(unStep.exe, unStep.args, { timeout: 900000 });
-    push({ kind: 'uninstaller', ok: run.code === 0, code: run.code, output: String(run.out || '').slice(-4000) });
+    const run = await runExe(unStep.exe, unStep.args, { timeout: 900000, shouldAbort: aborted });
+    push({ kind: 'uninstaller', ok: run.code === 0 && !run.killed, code: run.code, killed: !!run.killed, output: String(run.out || '').slice(-4000) });
+    if (run.killed || run.code !== 0) {
+      result.blocked = 'uninstaller';
+      result.blockedReason = run.killed
+        ? 'The uninstaller was stopped, so nothing else was touched.'
+        : "The program's own uninstaller failed (exit code " + run.code + '), so POOF stopped instead of force-deleting underneath it.';
+      result.finishedAt = new Date().toISOString();
+      onEvent({ kind: 'blocked', reason: 'uninstaller', detail: { code: run.code, killed: !!run.killed } });
+      return result;
+    }
     await new Promise((r) => setTimeout(r, 1200));
+  }
+
+  const appxStep = plan.steps.find((st) => st.kind === 'remove-appx');
+  if (appxStep && appxStep.selected !== false) {
+    onEvent({ kind: 'phase', phase: 'package' });
+    const res = await runJson('remove-appx.ps1', ['-Package', appxStep.package], { timeout: 300000 });
+    const ok = !!(res && res.ok);
+    if (ok) result.counts.deleted++;
+    push({ kind: 'appx', ok, package: appxStep.package, message: (res && (res.message || res.error)) || '' });
+    if (!ok) result.counts.failed++;
   }
 
   const pathStep = stepOf('paths', 'delete-path');
@@ -170,6 +194,13 @@ async function executePlan(plan, ctx = {}, onEvent = () => {}) {
     for (const item of regStep.items) {
       if (item.selected === false) continue;
       if (aborted()) { result.aborted = true; break; }
+      if (plan.options.registryBackup !== false) {
+        const b = result.registryBackups.find((x) => x.key === item.key);
+        if (!b || !b.ok) {
+          push({ kind: 'registry', key: item.key, status: 'kept-no-backup', reason: 'the .reg backup failed, so the key was left alone' });
+          continue;
+        }
+      }
       const r = await registry.deleteKey(item.key, item.view || 'auto', { confirmed: plan.options.confirmRisky === true });
       if (r.status === 'deleted') result.counts.keys++;
       push({ kind: 'registry', key: item.key, status: r.status, reason: r.reason || r.error || '', attempts: r.attempts || [] });
@@ -181,8 +212,8 @@ async function executePlan(plan, ctx = {}, onEvent = () => {}) {
     onEvent({ kind: 'phase', phase: 'services' });
     for (const s of svcStep.items) {
       if (s.selected === false) continue;
-      await runExe('sc.exe', `stop "${s.name}"`, { timeout: 60000 });
-      const del = await runExe('sc.exe', `delete "${s.name}"`, { timeout: 60000 });
+      await runExe('sc.exe', ['stop', s.name], { timeout: 60000 });
+      const del = await runExe('sc.exe', ['delete', s.name], { timeout: 60000 });
       const ok = del.code === 0;
       if (ok) result.counts.services++;
       push({ kind: 'service', name: s.name, ok, output: String(del.out || '').trim() });
@@ -195,7 +226,7 @@ async function executePlan(plan, ctx = {}, onEvent = () => {}) {
     for (const t of taskStep.items) {
       if (t.selected === false) continue;
       const full = (t.path.endsWith('\\') ? t.path : t.path + '\\') + t.name;
-      const del = await runExe('schtasks.exe', `/Delete /TN "${full}" /F`, { timeout: 60000 });
+      const del = await runExe('schtasks.exe', ['/Delete', '/TN', full, '/F'], { timeout: 60000 });
       const ok = del.code === 0;
       if (ok) result.counts.tasks++;
       push({ kind: 'task', name: full, ok, output: String(del.out || '').trim() });
@@ -212,7 +243,7 @@ async function executePlan(plan, ctx = {}, onEvent = () => {}) {
         const r = await files.removePath(s.command, { selfDir: ctx.selfDir });
         ok = r.status === 'deleted' || r.status === 'missing';
       } else {
-        const del = await runExe('reg.exe', `delete "${s.key}" /v "${s.name}" /f`, { timeout: 30000 });
+        const del = await runExe('reg.exe', ['delete', s.key, '/v', s.name, '/f'], { timeout: 30000 });
         ok = del.code === 0;
       }
       if (ok) result.counts.startup++;
@@ -253,6 +284,10 @@ async function executePlan(plan, ctx = {}, onEvent = () => {}) {
   if (stillThere) {
     result.counts.failed += stillThere;
     push({ kind: 'verify', ok: false, message: stillThere + ' item(s) are still present after removal' });
+  }
+
+  if (plan.options.restorePoint && !plan.options.skipRestorePoint) {
+    await restore.restoreFrequency();
   }
 
   result.finishedAt = new Date().toISOString();

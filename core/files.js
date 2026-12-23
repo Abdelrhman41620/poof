@@ -58,97 +58,118 @@ async function deleteOnce(target, escalate) {
   return res;
 }
 
+/**
+ * Runs the ladder that core/delete-plan.js plans, one step at a time, and stops the moment
+ * core/verify.js says the path is gone. The order lives in the planner, so the tests and the
+ * executor cannot drift apart.
+ */
 async function removePath(target, opts = {}) {
   const events = opts.onEvent || (() => {});
   const guard = safety.assessPath(target, { selfDir: opts.selfDir, quarantineDir: opts.quarantineDir });
-  if (guard.level === 'invalid') {
-    return { path: target, status: 'invalid', reason: guard.reason, deleted: 0 };
-  }
+  if (guard.level === 'invalid') return { path: target, status: 'invalid', reason: guard.reason, deleted: 0 };
   if (guard.level === 'danger' && !opts.confirmed) {
     return { path: target, status: 'needs-confirmation', reason: guard.reason, risk: guard, deleted: 0 };
   }
   if (!exists(target)) return { path: target, status: 'missing', deleted: 0 };
 
-  const size = measure(target);
+  // Sizes arrive from the plan, which measured them in the worker. Measuring here would
+  // block the process that owns the window for as long as the walk takes.
+  const size = opts.bytesHint != null
+    ? { bytes: opts.bytesHint, files: opts.filesHint || 0 }
+    : { bytes: 0, files: 0 };
   events({ kind: 'file-start', path: target, bytes: size.bytes, files: size.files });
 
+  const holders = opts.hasHolders ? await locks.findHolders(target) : [];
   const plan = planDelete(target, {
-    exists: true, risk: guard.level, confirmed: !!opts.confirmed,
-    isAdmin: opts.isAdmin !== false, hasHolders: !!opts.hasHolders, isDir: isDir(target)
+    exists: true,
+    risk: guard.level,
+    confirmed: !!opts.confirmed,
+    isAdmin: opts.isAdmin !== false,
+    hasHolders: holders.length > 0,
+    isDir: isDir(target)
   });
   events({ kind: 'delete-plan', path: target, steps: plan.steps.map((x) => x.id) });
 
-  let result = await deleteOnce(target, true);
-  if (result.status === 'deleted' || result.status === 'missing') {
-    const check = verify.checkPath(target);
-    if (check.state === 'removed') {
-      events({ kind: 'file-done', path: target, status: 'deleted', bytes: size.bytes });
-      return { path: target, status: 'deleted', deleted: result.deleted || size.files, bytes: size.bytes, escalations: result.escalations || [], verified: check };
+  const done = (status, extra) => Object.assign({
+    path: target,
+    status,
+    bytes: size.bytes,
+    deleted: size.files,
+    escalations: [],
+    ladder: plan.steps.map((x) => x.id)
+  }, extra || {});
+
+  let last = null;
+  for (const step of plan.steps) {
+    if (opts.shouldAbort && opts.shouldAbort()) return done('aborted', { reason: 'stopped by the user' });
+
+    if (step.id === 'delete' || step.id === 'take-ownership' || step.id === 'clear-attributes' || step.id === 'retry-delete') {
+      last = await deleteOnce(target, step.id !== 'delete');
+      if (verify.checkPath(target).state === 'removed') {
+        events({ kind: 'file-done', path: target, status: 'deleted', bytes: size.bytes, method: step.id });
+        return done('deleted', { escalations: (last && last.escalations) || [], method: step.id });
+      }
+      continue;
     }
-    // The call said deleted and the path is still there. Trust the check.
-    events({ kind: 'verify-failed', path: target, state: check.state });
-    result = { status: 'locked', deleted: result.deleted || 0 };
+
+    if (step.id === 'posix-unlink') {
+      const posix = await posixDelete(target);
+      if (posix.ok && verify.checkPath(target).state === 'removed') {
+        events({ kind: 'file-done', path: target, status: 'deleted', bytes: size.bytes, method: 'posix' });
+        return done('deleted', { escalations: ['posix-unlink'], method: 'posix', note: 'Unlinked while still open; the space returns when the holding process closes it.' });
+      }
+      events({ kind: 'posix-failed', path: target, failed: posix.failed });
+      continue;
+    }
+
+    if (step.id === 'close-holders') {
+      const stoppable = holders.filter((h) => locks.isStoppable(h).ok);
+      const blocked = holders.filter((h) => !locks.isStoppable(h).ok);
+      events({ kind: 'file-locked', path: target, holders, stoppable: stoppable.length });
+      if (opts.stopHolders === false) continue;
+      for (const h of stoppable) {
+        const r = await locks.stopHolder(h, { force: opts.forceKill !== false });
+        events({ kind: 'process-stop', pid: h.pid, name: h.name, stopped: r.stopped, reason: r.reason });
+      }
+      if (blocked.length) events({ kind: 'holders-protected', path: target, names: blocked.map((b) => b.name) });
+      await new Promise((r) => setTimeout(r, 500));
+      last = await deleteOnce(target, true);
+      if (verify.checkPath(target).state === 'removed') {
+        events({ kind: 'file-done', path: target, status: 'deleted', bytes: size.bytes, method: 'stopped-holders' });
+        return done('deleted', { escalations: ['stopped-holders'], method: 'stopped-holders' });
+      }
+      continue;
+    }
+
+    if (step.id === 'schedule-reboot') {
+      if (opts.deferToReboot === false) continue;
+      const remaining = [];
+      const stack = [target];
+      while (stack.length) {
+        const cur = stack.pop();
+        let st;
+        try { st = fs.lstatSync(fsPath(cur)); } catch (_) { continue; }
+        if (st.isDirectory()) {
+          let entries = [];
+          try { entries = fs.readdirSync(fsPath(cur)); } catch (_) { continue; }
+          if (!entries.length) remaining.push(cur);
+          for (const e of entries) stack.push(path.join(cur, e));
+        } else remaining.push(cur);
+      }
+      events({ kind: 'file-deferred', path: target, count: remaining.length });
+      return done('pending-reboot', { pendingFiles: remaining.slice(0, 5000) });
+    }
+
+    if (step.id === 'verify') {
+      const check = verify.checkPath(target);
+      if (check.state === 'removed') return done('deleted');
+      return done('locked', { failures: (last && last.failures) || [] });
+    }
   }
 
-  // POSIX unlink: the name goes now even while a process still holds the file open,
-  // and the bytes go when that last handle closes. Nothing has to be killed for this.
-  const posix = await posixDelete(target);
-  if (posix.ok && verify.checkPath(target).state === 'removed') {
-    events({ kind: 'file-done', path: target, status: 'deleted', bytes: size.bytes, method: 'posix' });
-    return {
-      path: target, status: 'deleted', deleted: posix.deleted || size.files, bytes: size.bytes,
-      escalations: [...(result.escalations || []), 'posix-unlink'],
-      note: 'Unlinked while still open; the space returns when the holding process closes it.'
-    };
-  }
-  events({ kind: 'posix-failed', path: target, failed: posix.failed });
-
-  const holders = await locks.findHolders(target);
-  const stoppable = holders.filter((h) => locks.isStoppable(h).ok);
-  const blocked = holders.filter((h) => !locks.isStoppable(h).ok);
-  events({ kind: 'file-locked', path: target, holders, stoppable: stoppable.length });
-
-  if (stoppable.length && opts.stopHolders !== false) {
-    for (const h of stoppable) {
-      const r = await locks.stopHolder(h, { force: opts.forceKill !== false });
-      events({ kind: 'process-stop', pid: h.pid, name: h.name, stopped: r.stopped, reason: r.reason });
-    }
-    await new Promise((r) => setTimeout(r, 600));
-    result = await deleteOnce(target, true);
-    if ((result.status === 'deleted' || result.status === 'missing') && verify.checkPath(target).state === 'removed') {
-      events({ kind: 'file-done', path: target, status: 'deleted', bytes: size.bytes });
-      return { path: target, status: 'deleted', deleted: result.deleted || size.files, bytes: size.bytes, escalations: [...(result.escalations || []), 'stopped-holders'] };
-    }
-  }
-
-  if (opts.deferToReboot !== false) {
-    const remaining = [];
-    const stack = [target];
-    while (stack.length) {
-      const cur = stack.pop();
-      let st;
-      try { st = fs.lstatSync(fsPath(cur)); } catch (_) { continue; }
-      if (st.isDirectory()) {
-        let entries = [];
-        try { entries = fs.readdirSync(fsPath(cur)); } catch (_) { continue; }
-        if (!entries.length) remaining.push(cur);
-        for (const e of entries) stack.push(path.join(cur, e));
-      } else remaining.push(cur);
-    }
-    events({ kind: 'file-deferred', path: target, count: remaining.length });
-    return {
-      path: target, status: 'pending-reboot', deleted: result.deleted || 0, bytes: size.bytes,
-      pendingFiles: remaining.slice(0, 5000),
-      blockedProcesses: blocked.map((b) => ({ name: b.name, reason: locks.isStoppable(b).reason }))
-    };
-  }
-
+  if (verify.checkPath(target).state === 'removed') return done('deleted');
   events({ kind: 'file-done', path: target, status: 'locked', bytes: size.bytes });
-  return {
-    path: target, status: 'locked', deleted: result.deleted || 0, bytes: size.bytes,
-    failures: result.failures || [],
-    blockedProcesses: blocked.map((b) => ({ name: b.name, reason: locks.isStoppable(b).reason }))
-  };
+  return done('locked', { failures: (last && last.failures) || [] });
 }
 
 module.exports = { removePath, measure, exists, isDir, fsPath };

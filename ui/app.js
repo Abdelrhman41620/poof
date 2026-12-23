@@ -566,6 +566,7 @@ async function openReview(apps) {
   }
   S.plan = plans[0];
   S.plans = plans;
+  S.confirmRisky = false;
   renderReview(plans);
 }
 
@@ -605,7 +606,7 @@ function renderReview(plans) {
       h.appendChild(el('span', '', step.label));
       h.appendChild(el('span', '', items.length + ''));
       sec.appendChild(h);
-      items.slice(0, 40).forEach((it) => {
+      items.forEach((it) => {
         const row = el('div', 'item' + (it.risk === 'danger' ? ' risk' : ''));
         const box = el('div', 'box' + (it.selected !== false ? ' on' : '') + (it.risk === 'danger' ? ' danger' : ''));
         box.onclick = () => {
@@ -617,7 +618,6 @@ function renderReview(plans) {
         row.appendChild(el('div', 'tag', it.bytes ? fmtBytes(it.bytes) : (it.risk === 'danger' ? 'danger' : '')));
         sec.appendChild(row);
       });
-      if (items.length > 40) sec.appendChild(el('div', 'item', '…and ' + (items.length - 40) + ' more'));
       body.appendChild(sec);
     });
   });
@@ -648,7 +648,12 @@ function renderReview(plans) {
     sec.appendChild(h);
     const row = el('div', 'item risk');
     const box = el('div', 'box danger');
-    box.onclick = () => { box.classList.toggle('on'); $('#mGo').disabled = !box.classList.contains('on'); };
+    box.onclick = () => {
+      box.classList.toggle('on');
+      S.confirmRisky = box.classList.contains('on');
+      const go = $('#mGo');
+      if (go) go.disabled = !S.confirmRisky;
+    };
     row.appendChild(box);
     row.appendChild(el('div', 'txt', 'I know what this does. Remove it anyway.'));
     sec.appendChild(row);
@@ -680,6 +685,7 @@ function readOpts(container) {
 
 async function runPlans(plans, optsEl, skipRestorePoint) {
   const opts = readOpts(optsEl);
+  opts.confirmRisky = S.confirmRisky === true;
   if (skipRestorePoint) opts.skipRestorePoint = true;
   S.running = true;
   $('#mTitle').textContent = 'Removing…';

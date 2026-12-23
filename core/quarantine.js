@@ -18,7 +18,10 @@ async function quarantineItem(target, batchId, label) {
   paths.ensure();
   const destRoot = path.join(paths.quarantine, batchId);
   fs.mkdirSync(destRoot, { recursive: true });
-  const dest = path.join(destRoot, slug(path.basename(target)) || 'item');
+  const base = slug(path.basename(target)) || 'item';
+  let dest = path.join(destRoot, base);
+  let n = 1;
+  while (fs.existsSync(dest)) { dest = path.join(destRoot, base + '-' + (++n)); }
   try {
     fs.renameSync(fsPath(target), fsPath(dest));
   } catch (e) {
@@ -77,10 +80,24 @@ function restoreBatch(batchId) {
   return { batchId, restored: results.length - failed.length, failed };
 }
 
+// Quarantine is a promise with an end date: after purgeAfterDays the copy goes.
+function expireOld(purgeAfterDays) {
+  const days = Number(purgeAfterDays);
+  if (!days || days <= 0) return { purged: [] };
+  const cutoff = Date.now() - days * 86400000;
+  const purged = [];
+  for (const b of listBatches()) {
+    const created = b.created ? Date.parse(b.created) : NaN;
+    if (!Number.isFinite(created) || created > cutoff) continue;
+    try { purgeBatch(b.id); purged.push(b.id); } catch (_) {}
+  }
+  return { purged };
+}
+
 function purgeBatch(batchId) {
   const dir = path.join(paths.quarantine, batchId);
   fs.rmSync(dir, { recursive: true, force: true });
   return { ok: true, batchId };
 }
 
-module.exports = { quarantineItem, listBatches, restoreBatch, purgeBatch, newBatchId };
+module.exports = { quarantineItem, listBatches, restoreBatch, purgeBatch, newBatchId, expireOld };

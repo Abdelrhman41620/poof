@@ -8,6 +8,19 @@ function norm(s) {
   return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
 
+function nameTokensFor(app) {
+  const set = new Set();
+  const name = norm(app.name);
+  if (name.length >= 4) set.add(name);
+  const first = norm(String(app.name || '').split(/[\s\-_ :.,()\[\]]+/).filter(Boolean)[0] || '');
+  if (first.length >= 4) set.add(first);
+  if (app.installLocation) {
+    const b = norm(path.basename(String(app.installLocation).replace(/[\\/]+$/, '')));
+    if (b.length >= 4) set.add(b);
+  }
+  return [...set];
+}
+
 function tokensFor(app) {
   const set = new Set();
   const name = norm(app.name);
@@ -62,7 +75,9 @@ async function scanFolders(app) {
       if (SKIP_DIRS.has(e.name.toLowerCase())) continue;
       const s = score(e.name, tokens);
       if (s >= 80) {
-        found.push({ path: full, label: root.label, score: s, reason: 'folder name matches "' + e.name + '"' });
+        // A folder that only matches the publisher belongs to a sibling product, not this one.
+        const weak = score(e.name, nameTokensFor(app)) < 80;
+        found.push({ path: full, label: root.label, score: s, weak, reason: (weak ? 'same publisher, different product: ' : 'folder name matches ') + '"' + e.name + '"' });
         skip.add(safety.norm(full));
       }
     }
@@ -87,7 +102,10 @@ async function scanRegistry(app) {
     for (const name of names) {
       if (SKIP_DIRS.has(name.toLowerCase())) continue;
       const s = score(name, tokens);
-      if (s >= 80) out.push({ key: h.reg + '\\' + name, score: s, reason: 'vendor key "' + name + '"' });
+      if (s >= 80) {
+        const weak = score(name, nameTokensFor(app)) < 80;
+        out.push({ key: h.reg + '\\' + name, score: s, weak, reason: (weak ? 'vendor key, different product: ' : 'vendor key ') + '"' + name + '"' });
+      }
     }
   }
   const uninstallRoots = [
@@ -122,7 +140,10 @@ async function scanShortcuts(app) {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) { walk(full, depth + 1); continue; }
       const base = e.name.replace(/\.lnk$/i, '');
-      if (score(base, tokens) >= 80) out.push({ path: full, reason: 'shortcut "' + e.name + '"' });
+      if (score(base, tokens) >= 80) {
+        const weak = score(base, nameTokensFor(app)) < 80;
+        out.push({ path: full, weak, reason: (weak ? 'shortcut for a sibling product: ' : 'shortcut ') + '"' + e.name + '"' });
+      }
     }
   };
   for (const d of dirs) walk(d, 0);
