@@ -85,6 +85,12 @@ function fmtBytes(n) {
   while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }
   return (i === 0 ? x : x.toFixed(x < 10 ? 1 : 0)) + ' ' + u[i];
 }
+/* A size that is zero is a size, not a missing number: "0 B" says what was measured, where a
+ * dash reads as something that failed. */
+function fmtSize(n) {
+  const v = Number(n) || 0;
+  return v ? fmtBytes(v) : '0 ' + t('B');
+}
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 /* An installed date is a date, so it is written in the language the window is in. The day and
  * the year are numbers either way; only the month is a word. */
@@ -367,53 +373,67 @@ function appRow(app, i) {
  * panel counts, so the panel is filled from the plan itself: building it here, once per program,
  * is what makes the two numbers the same number instead of two guesses about the same program. */
 const PLAN_CACHE = new Map();
-/* A build can fail for a reason that passes: the worker was cancelled by a scan that finished,
- * the first scan was still holding it, or the machine was busy. Remembering that as a failure
- * left three dashes on screen for a program that has a plan, so a failed build is retried
- * instead, with a growing pause, and the panel says which state it is in. */
+// True while the program list is being read: a plan build waits for it rather than racing it.
+let SCANNING = false;
 const PLAN_RETRY_MS = [1500, 4000, 10000, 20000, 30000];
 const PLAN_TIMEOUT_MS = 120000;
-function planFor(app) {
-  const hit = PLAN_CACHE.get(app.id);
-  if (hit && hit.plan) return hit.plan;
-  if (hit && hit.pending) return null;
-  if (hit && hit.retryAt && Date.now() < hit.retryAt) return null;
-  const entry = { pending: true, tries: (hit && hit.tries) || 0 };
+/* One build per program, shared by the panel and the review dialog. Two ways to ask the same
+ * question is how the two came to disagree: the panel kept its own cache and its own error
+ * handling, so a build that failed for the panel left it saying "not counted" while the dialog
+ * built the same plan a moment later. Everything asks here now. */
+function buildPlanFor(app) {
+  const cur = PLAN_CACHE.get(app.id);
+  if (cur && cur.wait) return cur.wait;
+  const entry = { plan: (cur && cur.plan) || null, tries: (cur && cur.tries) || 0 };
+  const repaint = () => { if (S.selected && S.selected.id === app.id && String(S.view).startsWith('library:')) renderDetail(); };
+  const attempt = () => {
+    // A plan asked for while the program list is still being scanned waits for the scan to be
+    // over. The worker runs one job at a time, and a scan that is cancelled takes every job in
+    // flight with it - which is exactly the moment a row first becomes clickable.
+    if (SCANNING) return new Promise((r) => setTimeout(r, 250)).then(attempt);
+    const late = new Promise((_, reject) => { entry.timer = setTimeout(() => reject(new Error('the plan build did not answer')), PLAN_TIMEOUT_MS); });
+    return Promise.race([Promise.resolve().then(() => api.plan.build(app, {}, S.apps)), late])
+      .then((plan) => {
+        if (entry.timer) clearTimeout(entry.timer);
+        if (!plan) throw new Error('the plan came back empty');
+        entry.plan = plan;
+        entry.failed = '';
+        entry.retryAt = 0;
+        repaint();
+        return plan;
+      })
+      .catch((e) => {
+        if (entry.timer) clearTimeout(entry.timer);
+        entry.wait = null;
+        entry.plan = null;
+        entry.tries += 1;
+        entry.failed = String((e && e.message) || e);
+        const wait = PLAN_RETRY_MS[Math.min(entry.tries - 1, PLAN_RETRY_MS.length - 1)];
+        entry.retryAt = Date.now() + wait;
+        // The reason goes to the console as well as the panel, so a run can say why instead of
+        // showing a word and leaving everyone to guess.
+        try { console.error('[plan] ' + app.id + ' :: ' + entry.failed); } catch (_) {}
+        repaint();
+        const again = setTimeout(() => { const now = PLAN_CACHE.get(app.id); if (now && !now.plan) repaint(); }, wait + 60);
+        if (again && again.unref) again.unref();
+        throw e;
+      });
+  };
   PLAN_CACHE.set(app.id, entry);
-  const showing = () => S.selected && S.selected.id === app.id && String(S.view).startsWith('library:');
-  const settle = (plan) => {
-    const cur = PLAN_CACHE.get(app.id);
-    if (cur && cur.plan) return;
-    PLAN_CACHE.set(app.id, { plan: plan, tries: (cur && cur.tries) || 0 });
-    if (showing()) renderDetail();
-  };
-  const retry = (why) => {
-    const cur = PLAN_CACHE.get(app.id) || {};
-    if (cur.plan) return;
-    const tries = (cur.tries || 0) + 1;
-    const wait = PLAN_RETRY_MS[Math.min(tries - 1, PLAN_RETRY_MS.length - 1)];
-    PLAN_CACHE.set(app.id, { failed: true, why: why, tries: tries, retryAt: Date.now() + wait });
-    if (showing()) renderDetail();
-    const again = setTimeout(() => {
-      const now = PLAN_CACHE.get(app.id);
-      if (!now || now.plan) return;
-      planFor(app);
-      if (showing()) renderDetail();
-    }, wait + 60);
-    if (again && again.unref) again.unref();
-  };
-  let timer = null;
-  const late = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error('the plan build did not answer')), PLAN_TIMEOUT_MS);
-  });
-  Promise.race([Promise.resolve().then(() => api.plan.build(app, {}, S.apps)), late])
-    .then((plan) => {
-      if (timer) clearTimeout(timer);
-      if (!plan || !plan.totals) throw new Error('the plan came back without totals');
-      settle(plan);
-    })
-    .catch((e) => { if (timer) clearTimeout(timer); retry(String((e && e.message) || e)); });
-  return null;
+  entry.wait = attempt();
+  entry.wait.catch(() => {});
+  return entry.wait;
+}
+
+/* What the panel shows while the build runs or after it failed: a word, never a dash. */
+function planState(app) {
+  const entry = PLAN_CACHE.get(app.id);
+  if (entry && entry.plan) return { plan: entry.plan };
+  if (!entry || (!entry.wait && (!entry.retryAt || Date.now() >= entry.retryAt))) {
+    buildPlanFor(app).catch(() => {});
+    return { word: 'counting' };
+  }
+  return { word: entry.failed ? 'not counted' : 'counting', why: entry.failed || '' };
 }
 
 function renderDetail() {
@@ -442,18 +462,17 @@ function renderDetail() {
 
   const stats = el('div', 'stats');
   const st = (v, l) => { const s = el('div', 'stat'); s.appendChild(el('b', '', v)); s.appendChild(el('span', '', l)); stats.appendChild(s); return s; };
-  const plan = planFor(app);
-  const totals = plan && plan.totals;
-  const state = PLAN_CACHE.get(app.id) || {};
+  const st8 = planState(app);
+  const totals = st8.plan && st8.plan.totals;
   // A number here has to be the number the plan will act on, never the one the first scan
   // guessed at. Until it is measured the panel says so in a word: a dash is not a number and
   // reads as a failure, and the build is still running when it shows.
-  const word = state.failed ? t('not counted') : t('counting');
+  const word = t(st8.word || 'counting');
   const shown = (n, fmt) => (totals ? fmt(n) : word);
   const disk = st(shown(totals && totals.bytes, fmtBytes), t('on disk'));
   const folders = st(shown(totals && totals.paths, String), t('folders'));
   const keys = st(shown(totals && totals.keys, String), t('keys'));
-  if (state.failed && state.why) [disk, folders, keys].forEach((n) => { n.title = state.why; });
+  if (st8.why) [disk, folders, keys].forEach((n) => { n.title = st8.why; n.dataset.why = st8.why; });
   card.appendChild(stats);
 
   const review = el('button', 'btn primary');
@@ -470,7 +489,7 @@ function renderDetail() {
     card.appendChild(open);
   }
 
-  const kv = (k, v) => { const r = el('div', 'kv'); r.appendChild(el('span', '', k)); r.appendChild(el('span', '', v)); card.appendChild(r); };
+  const kv = (k, v) => { const r = el('div', 'kv'); r.appendChild(el('span', '', k)); r.appendChild(el('span', '', v)); card.appendChild(r); return r; };
   kv(t('Scope'), app.scope === 'machine' ? t('All users') : app.scope === 'user' ? t('This user') : t('Store package'));
   // Architecture is x64, arm64 or nothing: a package's architecture is a fact its manifest
   // carries, and answering the question with the word "package" answered nothing.
@@ -485,12 +504,26 @@ function renderDetail() {
     uninstaller: t('found from its uninstaller'),
     source: t('found from its install source')
   }[app.locationFrom] || '';
-  const locValue = app.installLocation
-    ? app.installLocation + (locFrom ? ' · ' + locFrom : '')
-    : app.locationGuess
-      ? app.locationGuess + ' · ' + t('found by its name') + ' · ' + t('nothing is removed from it')
-      : t('This program did not record where it lives.');
-  kv(t('Location'), locValue);
+  const locPath = app.installLocation || app.locationGuess || '';
+  const locKind = app.installLocation ? (locFrom ? 'derived' : 'recorded') : (app.locationGuess ? 'guess' : 'none');
+  const locNote = app.installLocation
+    ? locFrom
+    : app.locationGuess ? t('found by its name') + ' · ' + t('nothing is removed from it') : '';
+  const locRow = kv(t('Location'), '');
+  const locVal = locRow.lastChild;
+  // Which kind of location this is, on the element itself: a check can tell a recorded path from
+  // a guess from "none recorded" without reading either language's words. The path sits in its
+  // own element so the note beside it cannot turn the path's own order into a failure.
+  locVal.dataset.loc = locKind;
+  if (locPath) {
+    const p = el('span', 'locpath', locPath);
+    p.dataset.loc = locKind;
+    locVal.appendChild(p);
+  }
+  // The note is its own line. Beside a Latin path in a right-to-left row the two ran together
+  // and the path broke around it; one under the other reads in either language.
+  if (locNote) locVal.appendChild(el('span', 'locnote', locNote));
+  if (!locPath) locVal.appendChild(el('span', 'locnone', t('This program did not record where it lives.')));
   d.appendChild(card);
 
   const notes = el('div', 'card notes');
@@ -1313,8 +1346,7 @@ function sweepRow(it) {
   // Anything with a path has a size, even when it is zero: an empty folder is 0 B, and a dash
   // beside "2 files" reads as a number that failed rather than a number that is zero. Only an
   // item with nothing on disk to measure (a registry key, a startup entry) has no size at all.
-  const zeroSize = '0 ' + t('B');
-  row.appendChild(el('div', 'v', it.path ? (it.bytes ? fmtBytes(it.bytes) : zeroSize) : (it.bytes ? fmtBytes(it.bytes) : '—')));
+  row.appendChild(el('div', 'v', it.path ? fmtSize(it.bytes) : (it.bytes ? fmtBytes(it.bytes) : '—')));
   return row;
 }
 
@@ -1347,7 +1379,7 @@ function renderSweepSide(d) {
   // With nothing ticked the button used to read "Clean 0 B" and sit greyed out, which tells
   // him nothing. Say what to do instead.
   clean.appendChild(el('span', '', sel.length
-    ? t('Clean ') + fmtBytes(sumBytes(sel)) + (hidden ? ' · ' + hidden + ' ' + t('hidden by the filter') : '')
+    ? t('Clean ') + fmtSize(sumBytes(sel)) + (hidden ? ' · ' + hidden + ' ' + t('hidden by the filter') : '')
     : t('Clean')));
   clean.disabled = !sel.length || st.state === 'scanning';
   clean.onclick = cleanSweep;
@@ -1970,7 +2002,9 @@ async function openReview(apps) {
   let plans = [];
   try {
     for (const app of apps) {
-      const p = await api.plan.build(app, {}, S.apps);
+      // The same build the panel reads, so the two can never disagree about the same program.
+      const p = await buildPlanFor(app);
+      if (!p) throw new Error('the plan came back empty');
       plans.push(p);
     }
   } catch (e) {
@@ -2318,9 +2352,11 @@ function closeModal() {
 /* ---------------- boot ---------------- */
 async function loadApps(force) {
   let res;
+  SCANNING = true;
   try {
     res = await api.apps.scan({ includeStore: true });
   } catch (e) {
+    SCANNING = false;
     S.apps = [];
     S.scanError = (e && e.message) || 'the scan failed';
     renderMain();
@@ -2328,6 +2364,7 @@ async function loadApps(force) {
     toast('Could not read the program list: ' + S.scanError);
     return;
   }
+  SCANNING = false;
   if (res && res.error && !(res.apps || []).length) {
     S.apps = [];
     S.scanError = res.error;

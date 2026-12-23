@@ -50,7 +50,16 @@ async function main() {
       say('launch: ' + a.name);
       app = await _electron.launch(a.opts);
       page = await app.firstWindow();
-      if (page) { say('launch ok: ' + a.name); break; }
+      if (page) {
+        // The window's own errors are evidence: a build that fails says why there, and a run
+        // that only reports a word leaves everyone guessing.
+        page.on('console', (m) => {
+          try { if (m.type() === 'error') say('window console: ' + String(m.text()).slice(0, 400)); } catch (_) {}
+        });
+        page.on('pageerror', (e) => { try { say('window error: ' + String((e && e.message) || e).slice(0, 400)); } catch (_) {} });
+        say('launch ok: ' + a.name);
+        break;
+      }
       launchErrors.push({ attempt: a.name, error: 'no window' });
       await app.close().catch(() => {});
       app = null;
@@ -342,7 +351,9 @@ async function main() {
           if (hit) { dateEl = hit; break; }
         }
         const panelDateEl = panelLeaves.find((el) => isDate(textOf(el)));
-        const pathEl = panelLeaves.find((el) => /^[A-Za-z]:\\/.test(textOf(el)));
+        const locEl = panel.querySelector('.kv [data-loc]');
+        const locKind = locEl ? locEl.getAttribute('data-loc') : '';
+        const pathEl = panel.querySelector('.kv .locpath') || (locEl && /^[A-Za-z]:\\/.test(textOf(locEl)) ? locEl : null);
 
         const out = { name, checks: {} };
         const judge = (key, el, why) => {
@@ -353,7 +364,15 @@ async function main() {
         };
         judge('rowName', nameEl, 'the first row shows no program name');
         judge('detailTitle', titleEl, 'the detail panel does not show the name of the program that is selected');
-        judge('location', pathEl, 'the detail panel shows no install path');
+        if (locKind === 'none') {
+          // The selected program recorded no location and the panel says so in words: that is
+          // the right answer, so the check passes and records which answer it got.
+          out.checks.location = { ok: true, kind: 'none', text: locEl ? textOf(locEl) : '' };
+          out.notes = (out.notes || []).concat(['location: the selected program recorded none, and the panel says so: ' + (locEl ? textOf(locEl) : '')]);
+        } else {
+          judge('location', pathEl, 'the detail panel shows no install path and does not say why');
+          if (out.checks.location) out.checks.location.kind = locKind || 'unknown';
+        }
 
         // A date reads day, month, year right to left, so the day is the rightmost word.
         const dateJudge = (el, why) => {
@@ -500,15 +519,47 @@ async function main() {
         report.failures.push({ step: 'panel-vs-plan', error: 'the review dialog never listed its totals after 90 seconds; what was on screen: ' + JSON.stringify(onScreen) });
       }
       say('panel vs plan: panel ' + JSON.stringify(panelStats) + ' plan ' + JSON.stringify(planStats));
-      if (!panelStats) report.failures.push({ step: 'panel-vs-plan', error: 'the detail panel never finished counting, so it was still guessing' });
+      // The panel carries the build's own error text; a failure line without it is tea leaves.
+      const panelWhy = await page.evaluate(() => {
+        const b = document.querySelector('.detail .stat b[data-why]');
+        return b ? String(b.getAttribute('data-why') || '') : '';
+      }).catch(() => '');
+      if (panelWhy) say('panel vs plan: the panel says why: ' + panelWhy);
+      if (!panelStats) report.failures.push({ step: 'panel-vs-plan', error: 'the detail panel never finished counting, so it was still guessing' + (panelWhy ? '; the panel says why: ' + panelWhy : ' (the panel carried no reason)') });
       else {
         for (const i of [0, 1, 2]) {
           if ((panelStats[i] || '') !== (planStats[i] || '')) {
-            report.failures.push({ step: 'panel-vs-plan', error: 'panel and plan disagree at ' + i + ': panel "' + panelStats[i] + '", plan "' + planStats[i] + '"' });
+            report.failures.push({ step: 'panel-vs-plan', error: 'panel and plan disagree at ' + i + ': panel "' + panelStats[i] + '", plan "' + planStats[i] + '"' + (panelWhy ? '; the panel says why: ' + panelWhy : '') });
           }
         }
       }
       if (!(await modalGone())) report.failures.push({ step: 'panel-vs-plan', error: 'the review dialog could not be closed' });
+
+      // A plan asked for while the list is being rescanned has to arrive: that is the moment a
+      // row is clickable and the worker is busy with something else, which is where the panel
+      // used to fail and never recover.
+      try {
+        const started = await page.evaluate(() => {
+          const b = Array.from(document.querySelectorAll('.btn')).find((x) => /Rescan|إعادة الفحص/.test(x.textContent || ''));
+          if (!b) return false;
+          b.click();
+          const rows = Array.from(document.querySelectorAll('.rows .row'));
+          const target = rows[rows.length - 1];
+          if (!target) return false;
+          target.click();
+          return true;
+        });
+        let resolved = null;
+        for (let i = 0; i < 140 && !resolved; i++) {
+          await page.waitForTimeout(500);
+          const now = await page.evaluate(() => Array.from(document.querySelectorAll('.detail .stat b')).map((x) => (x.textContent || '').replace(/\s+/g, '')));
+          if (now.length >= 3 && now.every((v) => v && /\d/.test(v) && v.indexOf('…') === -1 && v.indexOf('—') === -1)) resolved = now;
+        }
+        const whyNow = await page.evaluate(() => { const b = document.querySelector('.detail .stat b[data-why]'); return b ? String(b.getAttribute('data-why') || '') : ''; }).catch(() => '');
+        say('panel during a rescan: resolved ' + JSON.stringify(resolved) + (whyNow ? ' (panel says: ' + whyNow + ')' : ''));
+        if (!started) report.notes.push('panel during a rescan: skipped, the Rescan button or the rows were not there');
+        else if (!resolved) report.failures.push({ step: 'panel-during-scan', error: 'a plan asked for while the list was being rescanned never resolved' + (whyNow ? '; the panel says why: ' + whyNow : '') });
+      } catch (e) { report.failures.push({ step: 'panel-during-scan', error: String((e && e.message) || e) }); }
 
       await view('sweep');
       // The size cell is a number and its unit, and in Arabic the unit is a word: it must not
