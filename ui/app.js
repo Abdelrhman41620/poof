@@ -1115,9 +1115,12 @@ function renderSweep(main) {
     tileEl.type = 'button';
     tileEl.title = k.label;
     tileEl.onclick = () => {
-      // Click the tile to see only that kind; click it again to see everything.
+      // Click the tile to see only that kind; click it again to see everything. The list moves
+      // into view and back to its top, so the change happens where he is looking.
       st.filter = st.filter === k.kind ? '' : k.kind;
       renderMain();
+      const l = document.querySelector('.sweep-list');
+      if (l) l.scrollTop = 0;
     };
     const top = el('div', 'top');
     top.appendChild(icon(k.icon));
@@ -1557,7 +1560,7 @@ async function cleanSweep() {
   st.clean = {};
   st.cleanDone = 0;
   st.cleanCurrent = '';
-  for (const it of items) st.clean[cleanKey(it)] = t('queued');
+  for (const it of items) st.clean[cleanKey(it)] = 'queued';
   // The total is the number of rows that can actually move: a registry key and a startup
   // value are rows too, and counting only paths left the bar short and the counter stuck.
   st.cleanTotal = Object.keys(st.clean).length;
@@ -1568,11 +1571,29 @@ async function cleanSweep() {
   const fill = el('i');
   bar.appendChild(fill);
   const count = el('div', 'clean-count', '0 / ' + items.length);
+  const totalBytes = sumBytes(items);
+  const bytesEl = el('div', 'clean-bytes', fmtSize(0) + ' / ' + fmtSize(totalBytes));
   const now = el('div', 'clean-now', t('queued'));
   top.appendChild(bar);
   top.appendChild(count);
+  top.appendChild(bytesEl);
   top.appendChild(now);
   body.appendChild(top);
+  let doneBytes = 0;
+  const counted = new Set();
+
+  // A run he cannot stop is not a run he controls. The executor stops between items and says
+  // what it had already done, so the stop lands somewhere honest.
+  const foot = $('#mFoot');
+  foot.innerHTML = '';
+  const stopBtn = el('button', 'btn', t('Stop'));
+  stopBtn.onclick = async () => {
+    stopBtn.disabled = true;
+    stopBtn.textContent = t('Stopping…');
+    try { await api.sweep.cancel(); } catch (_) {}
+  };
+  foot.appendChild(el('div', 'safe', t('What is already removed stays removed')));
+  foot.appendChild(stopBtn);
 
   const log = el('div', 'plog clean-log');
   const rowRefs = new Map();
@@ -1586,15 +1607,25 @@ async function cleanSweep() {
   }
   body.appendChild(log);
 
-  const setState = (key, state) => {
+  // The code is stored and only the text is translated: keeping the translated word here is
+  // what left the counter and the row classes stuck at zero in Arabic.
+  const setState = (key, code) => {
     if (!key || !st.clean.hasOwnProperty(key)) return;
-    st.clean[key] = state;
+    st.clean[key] = code;
     const ref = rowRefs.get(key);
     if (ref) {
-      ref.tag.className = 'st ' + state;
-      ref.tag.textContent = t(state);
+      ref.tag.className = 'st ' + code;
+      ref.tag.textContent = t(code);
     }
-    if (state === 'gone' || state === 'failed') {
+    if ((code === 'gone' || code === 'failed') && !counted.has(key)) {
+      counted.add(key);
+      if (code === 'gone') {
+        const it = items.find((i) => cleanKey(i) === key);
+        doneBytes += (it && it.bytes) || 0;
+      }
+      bytesEl.textContent = fmtSize(doneBytes) + ' / ' + fmtSize(totalBytes);
+    }
+    if (code === 'gone' || code === 'failed') {
       st.cleanDone = Object.values(st.clean).filter((v) => v === 'gone' || v === 'failed').length;
       count.textContent = st.cleanDone + ' / ' + st.cleanTotal;
       fill.style.width = Math.round((st.cleanDone / Math.max(1, st.cleanTotal)) * 100) + '%';
@@ -1606,10 +1637,10 @@ async function cleanSweep() {
     if (e.kind === 'file-start') {
       st.cleanCurrent = e.path || '';
       now.textContent = e.path || '';
-      setState('p:' + e.path, t('working'));
+      setState('p:' + e.path, 'working');
       return;
     }
-    if (e.kind === 'file-done') { setState('p:' + e.path, e.status === 'deleted' || e.status === 'quarantined' ? t('gone') : t('failed')); return; }
+    if (e.kind === 'file-done') { setState('p:' + e.path, e.status === 'deleted' || e.status === 'quarantined' ? 'gone' : 'failed'); return; }
     if (e.kind === 'phase') { now.textContent = t('phase.' + String(e.phase)); return; }
     if (e.kind === 'step') {
       const s0 = e.entry || {};
@@ -1619,7 +1650,7 @@ async function cleanSweep() {
         : '';
       if (key && st.clean.hasOwnProperty(key)) {
         const good = s0.ok === true || ['deleted', 'quarantined', 'removed'].includes(s0.status);
-        setState(key, good ? t('gone') : (s0.status === 'missing' ? t('gone') : t('failed')));
+        setState(key, good || s0.status === 'missing' ? 'gone' : 'failed');
       }
     }
   }) : () => {};
@@ -1690,8 +1721,10 @@ async function cleanSweep() {
 
     const counts = (r && r.counts) || {};
     const removed = (counts.deleted || 0) + (counts.quarantined || 0) + (counts.pending || 0);
-    openModal(removed ? t('Cleaned') : t('Nothing was removed'),
-      removed + ' ' + t('items') + ' · ' + (counts.failed ? counts.failed + ' ' + t('Left behind') : t('Nothing deleted')));
+    const stopped = !!(r && r.aborted);
+    openModal(stopped ? t('Stopped') : (removed ? t('Cleaned') : t('Nothing was removed')),
+      removed + ' ' + t('items') + ' · ' + (counts.failed ? counts.failed + ' ' + t('Left behind') : t('Nothing deleted'))
+        + (stopped ? ' · ' + t('you stopped it') : ''));
     const b = $('#mBody');
     b.appendChild(el('div', 'plog', (r && r.bytesFreed ? fmtBytes(r.bytesFreed) + ' ' + t('Reclaimed') : t('Nothing could be measured'))));
     // The same rows, with what happened to each one: the record of the work, not a claim.
@@ -2176,7 +2209,7 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
   opts.confirmRisky = S.confirmRisky === true;
   if (skipRestorePoint) opts.skipRestorePoint = true;
   S.running = true;
-  $('#mTitle').textContent = 'Removing…';
+  $('#mTitle').textContent = t('Removing…');
   $('#mSub').textContent = opts.dryRun ? t('Dry run — nothing is being changed.') : t('Closing the app, then releasing its files.');
   const body = $('#mBody');
   body.innerHTML = '';
@@ -2184,6 +2217,43 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
   const bar = el('i');
   prog.appendChild(bar);
   body.appendChild(prog);
+
+  // What is happening right now: which item, how many of how many, and the bytes done so far.
+  // A removal that jumps from a click to a finished dialog leaves him nothing to watch.
+  let totalItems = 0;
+  let totalBytes = 0;
+  const bytesByPath = new Map();
+  for (const p of plans) {
+    totalBytes += (p.totals && p.totals.bytes) || 0;
+    for (const stp of p.steps || []) {
+      for (const it of stp.items || []) {
+        totalItems += 1;
+        if (it.path) bytesByPath.set(String(it.path).toLowerCase(), it.bytes || 0);
+      }
+    }
+  }
+  const live = el('div', 'clean-top');
+  const count = el('div', 'clean-count', '0 / ' + totalItems);
+  const bytesEl = el('div', 'clean-bytes', fmtSize(0) + ' / ' + fmtSize(totalBytes));
+  const now = el('div', 'clean-now', t('starting'));
+  live.appendChild(count);
+  live.appendChild(bytesEl);
+  live.appendChild(now);
+  body.appendChild(live);
+  let doneItems = 0;
+  let doneBytes = 0;
+  const seen = new Set();
+  const tick = (path) => {
+    const key = String(path || '').toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    doneItems += 1;
+    doneBytes += bytesByPath.get(key) || 0;
+    count.textContent = doneItems + ' / ' + totalItems;
+    bytesEl.textContent = fmtSize(doneBytes) + ' / ' + fmtSize(totalBytes);
+    bar.style.width = Math.round((doneItems / Math.max(1, totalItems)) * 100) + '%';
+  };
+
   const log = el('div', 'plog');
   body.appendChild(log);
 
@@ -2192,16 +2262,19 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
   foot.appendChild(el('div', 'safe', t('You can stop at any point')));
   let userStopped = false;
   const stop = el('button', 'btn', t('Stop'));
-  stop.onclick = () => { userStopped = true; stop.disabled = true; stop.textContent = 'Stopping…'; api.plan.abort(); };
+  stop.onclick = () => { userStopped = true; stop.disabled = true; stop.textContent = t('Stopping…'); api.plan.abort(); };
   foot.appendChild(stop);
 
   const off = api.on ? api.on('plan:event', (e) => {
     if (e.kind === 'phase') log.appendChild(line('', '— ' + String(e.phase).replace(/-/g, ' ')));
+    else if (e.kind === 'file-start') { now.textContent = e.path || ''; }
+    else if (e.kind === 'file-done') { tick(e.path); }
     else if (e.kind === 'step') {
       const s = e.entry;
       const bad = s.ok === false || [t('failed'), 'denied', 'locked', 'still-present'].includes(s.status);
       const good = s.ok === true || ['deleted', 'quarantined', 'removed'].includes(s.status);
       log.appendChild(line(bad ? 'r' : good ? 'g' : '', (s.status || s.kind) + '  ' + (s.path || s.key || s.name || s.message || '')));
+      if (s.path) { now.textContent = s.path; tick(s.path); }
     } else if (e.kind === 'process-stop') log.appendChild(line('y', 'closed ' + e.name + ' ' + (e.stopped ? '' : '(' + e.reason + ')')));
     log.scrollTop = log.scrollHeight;
   }) : () => {};
@@ -2209,7 +2282,6 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
   const results = [];
   try {
     for (let i = 0; i < plans.length; i++) {
-      bar.style.width = Math.round((i / plans.length) * 100) + '%';
       const r = await api.plan.execute(plans[i], Object.assign({}, opts), S.apps);
       if (r && r.blocked === 'restore-point') {
         off();

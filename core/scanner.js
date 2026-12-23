@@ -53,6 +53,23 @@ const PLUMBING = [
   /\bservice\b/, /\bhelper\b/, /smart (audio|sound)/, /realtek/, /synaptics/
 ];
 
+/**
+ * An uninstall entry is not a program just because Windows lists it.
+ *
+ * Drivers, services and components register one under a name that is the key's own name, with
+ * no icon, no recorded size and no link: CrossDevice, DockerDesktop and eaanticheat are that
+ * shape. A program a person opens has words in its name, and an installer that puts a program
+ * on a machine records a size or an icon. Both have to be absent before this says component.
+ */
+function looksLikeComponent(app) {
+  const name = String(app.name || '').trim();
+  if (!name || /\s/.test(name)) return false;
+  const key = String(app.keyPath || '').split('\\').pop().toLowerCase();
+  if (!key || key !== name.toLowerCase()) return false;
+  const noSize = !(Number(app.sizeKB) > 0);
+  return noSize && !app.icon && !app.urlInfo;
+}
+
 function classify(app) {
   if (app.isStore) return 'store';
   const pub = String(app.publisher || '').toLowerCase();
@@ -61,6 +78,7 @@ function classify(app) {
   // Microsoft, and the Windows components that name themselves.
   if (MS_PUBLISHERS.some((p) => pub === p || pub.startsWith(p))) return 'system';
   if (SYS_NAMES.some((s) => name.startsWith(s))) return 'system';
+  if (looksLikeComponent(app)) return 'system';
   if (!app.publisher && !app.installLocation) return 'system';
 
   // A game, a browser, a media player, an office suite: his, whoever publishes it.

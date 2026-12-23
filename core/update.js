@@ -179,10 +179,10 @@ async function check(currentVersion) {
   }
   const tag = String(release.tag_name || release.name || '');
   const assets = Array.isArray(release.assets) ? release.assets : [];
-  const setup = assets.find((a) => /^POOF-Setup-.*\.exe$/i.test(a.name));
-  // The app update: just the files POOF is made of, no Electron runtime, no installer.
-  const appZip = assets.find((a) => /^POOF-App-.*\.zip$/i.test(a.name));
-  const sums = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a.name));
+  const picked = pickAssets(assets);
+  const setup = picked.setup;
+  const appZip = picked.appZip;
+  const sums = picked.sums;
   const newer = isNewer(tag, current);
 
   const now = new Date().toISOString();
@@ -221,13 +221,36 @@ async function check(currentVersion) {
     asset: setup ? { name: setup.name, url: setup.browser_download_url, size: setup.size } : null,
     app: appZip ? { name: appZip.name, url: appZip.browser_download_url, size: appZip.size } : null,
     // What will actually be downloaded: the small app zip when the release has one.
-    kind: appZip ? 'app' : 'installer',
-    size: appZip ? appZip.size : (setup ? setup.size : 0),
+    kind: picked.kind,
+    size: picked.size,
     sums: sums ? { name: sums.name, url: sums.browser_download_url } : null,
     notes: patch.releaseNotes,
     releaseUrl: patch.releaseUrl,
     downloaded,
     error: newer && !setup && !appZip ? 'the release has no files attached' : ''
+  };
+}
+
+/**
+ * Which file a release offers, and which one POOF will download.
+ *
+ * The app zip is the whole point of the small update: the files POOF is made of, with no
+ * Electron runtime and no installer. A release that has only the Setup exe still updates, but
+ * it downloads the installer, and this is the function that says so - the screen, the download
+ * and the tests all read the same answer instead of three guesses.
+ */
+function pickAssets(assets) {
+  const list = Array.isArray(assets) ? assets : [];
+  const setup = list.find((a) => /^POOF-Setup-.*\.exe$/i.test(String((a && a.name) || ''))) || null;
+  const appZip = list.find((a) => /^POOF-App-.*\.zip$/i.test(String((a && a.name) || ''))) || null;
+  const sums = list.find((a) => /^SHA256SUMS\.txt$/i.test(String((a && a.name) || ''))) || null;
+  return {
+    setup,
+    appZip,
+    sums,
+    kind: appZip ? 'app' : 'installer',
+    size: appZip ? Number(appZip.size) || 0 : (setup ? Number(setup.size) || 0 : 0),
+    name: appZip ? appZip.name : (setup ? setup.name : '')
   };
 }
 
@@ -518,4 +541,4 @@ function cancel() {
   cancel.flag = true;
 }
 
-module.exports = { check, dot, download, install, installApp, cleanupPrevious, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS };
+module.exports = { check, dot, download, install, installApp, cleanupPrevious, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS, pickAssets };

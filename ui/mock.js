@@ -87,21 +87,20 @@ const MOCK = {
       if (opts && opts.dryRun) {
         return { app: plan.app, counts: { deleted: 0, quarantined: 0, pending: 0, refused: 0, failed: 0, keys: 0, processes: 0, services: 0, tasks: 0, startup: 0, shortcuts: 0 }, bytesFreed: 0, steps: [], verification: PLAN_STEPS.filter((s) => s.items).flatMap((s) => s.items.map((i) => ({ target: i.path || i.key, state: 'kept' }))), report: null };
       }
-      const script = [
-        ['g', 'restore point created'],
-        ['g', 'registry backup: 4 keys exported to .reg'],
-        ['g', 'GlassWire Control Service - stopped'],
-        ['y', 'C:\\Program Files\\GlassWire - access denied, took ownership'],
-        ['g', 'C:\\Program Files\\GlassWire - 1,204 files unlinked'],
-        ['g', 'C:\\ProgramData\\GlassWire - moved to quarantine'],
-        ['y', 'GlassWire.exe held 2 files - closed it, retried'],
-        ['g', 'HKLM\\SOFTWARE\\GlassWire - deleted in both views'],
-        ['g', 'HKLM\\...\\Uninstall\\GlassWire 3.9 - deleted'],
-        ['g', 'startup entry and 1 shortcut removed']
-      ];
-      for (let i = 0; i < script.length; i++) {
-        await new Promise((r) => setTimeout(r, 480));
-        emit({ kind: 'step', entry: { kind: 'path', status: script[i][1].split(' - ')[0], path: script[i][1] } });
+      // The demo drives the same events the executor sends, with the plan's own items: the
+      // counter, the bytes and the current line are then the real thing, not a script of text.
+      const items = [];
+      for (const stp of plan.steps || []) for (const it of stp.items || []) items.push(it);
+      emit({ kind: 'phase', phase: 'restore-point' });
+      await new Promise((r) => setTimeout(r, 300));
+      emit({ kind: 'phase', phase: 'registry-backup' });
+      await new Promise((r) => setTimeout(r, 300));
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const target = it.path || it.key || it.name || '';
+        emit({ kind: 'file-start', path: target });
+        await new Promise((r) => setTimeout(r, 320));
+        emit({ kind: 'step', entry: { kind: it.path ? 'path' : 'key', status: it.path ? 'deleted' : 'deleted', path: it.path || '', key: it.key || '', message: target } });
       }
       await new Promise((r) => setTimeout(r, 400));
       return {

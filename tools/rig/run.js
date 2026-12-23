@@ -262,6 +262,40 @@ async function main() {
         () => { const t = document.body.textContent || ''; return /Updates/.test(t) && /Behaviour|Behavior/.test(t); });
       await clickText(/check for updates/);
       await page.waitForTimeout(7000);
+      // The frame has to be evidence, not a screenshot of words: the size on screen has to be
+      // the app zip's size, which is what a small update means. A release carrying only the
+      // Setup exe fails this, and test/update-assets.test.js proves that case on its own.
+      const upd = await page.evaluate(async () => {
+        const api = window.poof || window.__mock;
+        if (!api || !api.update || !api.update.check) return { error: 'the window has no update check' };
+        try {
+          const r = await api.update.check();
+          return { ok: !!r.ok, kind: r.kind || '', size: Number(r.size) || 0, latest: r.latest || '', current: r.current || '', newer: !!r.newer, app: (r.app && r.app.name) || '', error: r.error || '' };
+        } catch (e) { return { error: String((e && e.message) || e) }; }
+      });
+      say('update check: ' + JSON.stringify(upd));
+      const shownSize = await page.evaluate(() => {
+        const row = Array.from(document.querySelectorAll('.set-card')).map((c) => (c.textContent || '').replace(/\s+/g, ' ')).find((t) => /downloads|already downloaded/.test(t)) || '';
+        const m = /(?:downloads|already downloaded)[^0-9]{0,8}([\d.,]+)\s*(B|KB|MB|GB)/i.exec(row);
+        if (!m) return null;
+        const n = parseFloat(m[1].replace(/,/g, ''));
+        const unit = m[2].toUpperCase();
+        const mult = unit === 'GB' ? Math.pow(1024, 3) : unit === 'MB' ? Math.pow(1024, 2) : unit === 'KB' ? 1024 : 1;
+        return { text: m[0], bytes: Math.round(n * mult) };
+      }).catch(() => null);
+      say('update check: the screen says ' + JSON.stringify(shownSize));
+      if (upd.error) {
+        report.failures.push({ step: '13-update-check', error: 'the update check could not run: ' + upd.error });
+      } else if (!upd.ok) {
+        report.failures.push({ step: '13-update-check', error: 'the update check failed against the release feed: ' + (upd.error || 'no reason given') });
+      } else if (!upd.newer) {
+        report.notes.push('13-update-check: this build is the latest release, so there was no download size to check');
+      } else {
+        if (upd.kind !== 'app') report.failures.push({ step: '13-update-check', error: 'the release has no app zip, so POOF would download the ' + upd.size + '-byte installer: ' + (upd.app || 'no app asset') });
+        else if (!(upd.size > 0) || upd.size > 5 * 1024 * 1024) report.failures.push({ step: '13-update-check', error: 'the app zip it would download is ' + upd.size + ' bytes, which is not the small update' });
+        if (!shownSize) report.failures.push({ step: '13-update-check', error: 'the screen does not say what it would download' });
+        else if (Math.abs(shownSize.bytes - upd.size) > Math.max(2048, upd.size * 0.02)) report.failures.push({ step: '13-update-check', error: 'the screen says ' + shownSize.text + ' but the app zip is ' + upd.size + ' bytes' });
+      }
       await shot('13-update-check', 'the update check against the real release feed, with the size it would download',
         () => /latest version|is available|downloads/.test(document.body.textContent || ''));
     } catch (e) { report.failures.push({ step: 'settings', error: String((e && e.message) || e) }); }
@@ -587,6 +621,75 @@ async function main() {
       await page.waitForTimeout(800);
     } catch (e) { report.failures.push({ step: 'arabic', error: String((e && e.message) || e) }); }
 
+    // Every tile has to open the view it promises, with the items behind its own number, and
+    // the way back has to work. A tile that only decorates a number is a defect.
+    try {
+      await view('sweep');
+      await page.waitForTimeout(1200);
+      const tiles = await page.evaluate(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const out = [];
+        const tilesNow = () => Array.from(document.querySelectorAll('.tile'));
+        const rowsNow = () => document.querySelectorAll('.sw-row').length;
+        const total = rowsNow();
+        const count = tilesNow().length;
+        for (let i = 0; i < count; i++) {
+          const el = tilesNow()[i];
+          if (!el) break;
+          const label = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          const m = /([\d,]+)\s*found/.exec(label);
+          el.click();
+          await wait(320);
+          const filtered = rowsNow();
+          const chip = document.querySelector('.sw-sect .chip');
+          const chipText = chip ? (chip.textContent || '').trim() : '';
+          if (chip) chip.click();
+          await wait(260);
+          out.push({ label, expected: m ? parseInt(m[1].replace(/,/g, ''), 10) : null, filtered, chipText, back: rowsNow() });
+        }
+        return { total, count, out };
+      });
+      say('sweep tiles: ' + JSON.stringify(tiles));
+      if (!tiles.count) report.failures.push({ step: 'sweep-tiles', error: 'the sweep screen has no tiles to click' });
+      for (const t of tiles.out) {
+        if (!t.chipText) { report.failures.push({ step: 'sweep-tiles', error: 'clicking "' + t.label + '" did not open a filtered view (no filter chip appeared)' }); continue; }
+        if (!t.filtered) report.failures.push({ step: 'sweep-tiles', error: 'clicking "' + t.label + '" showed an empty list' });
+        else if (t.expected !== null && t.expected <= 8 && t.filtered !== t.expected) report.failures.push({ step: 'sweep-tiles', error: 'the tile says ' + t.expected + ' found but the filtered list shows ' + t.filtered });
+        if (!t.back || t.back < t.filtered) report.failures.push({ step: 'sweep-tiles', error: 'clearing the filter after "' + t.label + '" did not bring the full list back (' + t.back + ' rows)' });
+      }
+      // One frame of a filtered view, so the filtered list can be seen and not only counted.
+      const oneTile = tiles.out.find((t) => t.filtered > 0);
+      if (oneTile) {
+        await page.evaluate(() => { const b = Array.from(document.querySelectorAll('.tile')).find((x) => /found/.test(x.textContent || '')); if (b) b.click(); });
+        await page.waitForTimeout(600);
+        await shot('18-sweep-tile-filter', 'a sweep tile opened: only the items behind that number, with the way back beside them',
+          () => !!document.querySelector('.sw-sect .chip') && document.querySelectorAll('.sw-row').length > 0);
+        await page.evaluate(() => { const c = document.querySelector('.sw-sect .chip'); if (c) c.click(); });
+        await page.waitForTimeout(400);
+      }
+    } catch (e) { report.failures.push({ step: 'sweep-tiles', error: String((e && e.message) || e) }); }
+
+    // The three names he flagged are not programs Windows records as installed. The rule that
+    // let them in is fixed; this proves it on the machine, and if one survives it reports the
+    // fields that let it through instead of just the name.
+    try {
+      const named = await page.evaluate(async () => {
+        const api = window.poof || window.__mock;
+        if (!api || !api.apps || !api.apps.scan) return { error: 'the window has no app scan' };
+        const res = await api.apps.scan({ includeStore: true });
+        const apps = (res && res.apps) || [];
+        const want = ['crossdevice', 'dockerdesktop', 'eaanticheat'];
+        const hits = apps.filter((a) => want.indexOf(String(a.name || '').toLowerCase().replace(/\s+/g, '')) !== -1);
+        return {
+          scanned: apps.length,
+          hits: hits.map((a) => ({ name: a.name, publisher: a.publisher || '', category: a.category || '', location: a.installLocation || '', icon: !!a.icon, sizeKB: a.sizeKB || 0, keyPath: a.keyPath || '' }))
+        };
+      });
+      say('library names: ' + JSON.stringify(named));
+      if (named.error) report.failures.push({ step: 'library-names', error: named.error });
+      else if (named.hits && named.hits.length) report.failures.push({ step: 'library-names', error: 'the library still lists ' + JSON.stringify(named.hits) });
+    } catch (e) { report.failures.push({ step: 'library-names', error: String((e && e.message) || e) }); }
+
     const admin = await page.evaluate(() => {
       const pill = document.getElementById('adminPill');
       return pill ? { title: pill.title || '', limited: /limited/.test(pill.className) } : null;
@@ -614,6 +717,20 @@ async function main() {
           const file = path.join(OUT, slug(name) + '.png');
           await p2.screenshot({ path: file });
           report.shots.push({ name, file, note: 'demo data (not this machine): a state a runner cannot produce, for layout and wording only' });
+          // A cleaning run has to show the work: which item, how many of how many, the bytes so
+          // far, and a way to stop. This is the frame a person watches while it happens.
+          if (demo === 'running') {
+            const run = await p2.evaluate(() => {
+              const txt = (sel) => { const el = document.querySelector(sel); return el ? (el.textContent || '').trim() : ''; };
+              const foot = Array.from(document.querySelectorAll('#mFoot .btn')).map((b) => (b.textContent || '').trim());
+              return { count: txt('.clean-count'), bytes: txt('.clean-bytes'), now: txt('.clean-now'), foot, bar: !!document.querySelector('.clean-top .bar i, .progress i') };
+            });
+            say('cleaning frame: ' + JSON.stringify(run));
+            if (!/^\d+\s*\/\s*\d+$/.test(run.count.replace(/\s+/g, ' '))) report.failures.push({ step: '92-demo-running', error: 'the cleaning screen does not say how many of how many: ' + JSON.stringify(run.count) });
+            if (!/\d/.test(run.bytes)) report.failures.push({ step: '92-demo-running', error: 'the cleaning screen does not say how many bytes are done: ' + JSON.stringify(run.bytes) });
+            if (!run.now) report.failures.push({ step: '92-demo-running', error: 'the cleaning screen does not say which item it is on' });
+            if (!run.foot.some((b) => /stop|إيقاف/i.test(b))) report.failures.push({ step: '92-demo-running', error: 'the cleaning screen has no way to stop it: ' + JSON.stringify(run.foot) });
+          }
           ok = true;
         } catch (e) {
           if (attempt === 1) report.failures.push({ step: name, error: String((e && e.message) || e) });
