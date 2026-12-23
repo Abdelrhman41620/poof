@@ -486,16 +486,19 @@ async function main() {
             .filter((el) => (el.textContent || '').trim().indexOf('\u2026') === 0);
           return cut.length === 0;
         });
-      // The panel and the plan have to be the same numbers. The panel is filled from the plan
-      // now, and this is what proves it on the machine instead of in my head.
+      // The panel and the plan have to be the same numbers. The panel shows what the list
+      // already knows first and marks it as an estimate; this waits for the plan's own figures
+      // and then requires them to match the dialog's.
       let panelStats = null;
-      // Long enough for a build that failed once to be retried and to land: a transient failure
-      // must not read as a broken panel.
+      let panelSource = '';
       for (let i = 0; i < 120; i++) {
-        panelStats = await page.evaluate(() => Array.from(document.querySelectorAll('.detail .stat b')).map((s) => (s.textContent || '').replace(/\s+/g, '')));
-        if (panelStats.length >= 3 && panelStats.every((v) => v && v.indexOf('…') === -1 && v.indexOf('—') === -1)) break;
+        const now = await page.evaluate(() => ({
+          source: (document.querySelector('.detail .stats') || { dataset: {} }).dataset.source || '',
+          vals: Array.from(document.querySelectorAll('.detail .stat b')).map((s) => (s.textContent || '').replace(/\s+/g, ''))
+        }));
+        panelSource = now.source;
+        if (now.source === 'plan' && now.vals.length >= 3) { panelStats = now.vals; break; }
         await page.waitForTimeout(500);
-        panelStats = null;
       }
       await page.evaluate(() => {
         const b = Array.from(document.querySelectorAll('.detail .btn')).find((x) => /مراجعة|Review/i.test(x.textContent || ''));
@@ -525,7 +528,7 @@ async function main() {
         return b ? String(b.getAttribute('data-why') || '') : '';
       }).catch(() => '');
       if (panelWhy) say('panel vs plan: the panel says why: ' + panelWhy);
-      if (!panelStats) report.failures.push({ step: 'panel-vs-plan', error: 'the detail panel never finished counting, so it was still guessing' + (panelWhy ? '; the panel says why: ' + panelWhy : ' (the panel carried no reason)') });
+      if (!panelStats) report.failures.push({ step: 'panel-vs-plan', error: 'the panel never showed the plan\'s own numbers (it was still on the estimate after 60s)' + (panelWhy ? '; the panel says why: ' + panelWhy : ' (the panel carried no reason)') });
       else {
         for (const i of [0, 1, 2]) {
           if ((panelStats[i] || '') !== (planStats[i] || '')) {
@@ -552,8 +555,11 @@ async function main() {
         let resolved = null;
         for (let i = 0; i < 140 && !resolved; i++) {
           await page.waitForTimeout(500);
-          const now = await page.evaluate(() => Array.from(document.querySelectorAll('.detail .stat b')).map((x) => (x.textContent || '').replace(/\s+/g, '')));
-          if (now.length >= 3 && now.every((v) => v && /\d/.test(v) && v.indexOf('…') === -1 && v.indexOf('—') === -1)) resolved = now;
+          const now = await page.evaluate(() => ({
+            source: (document.querySelector('.detail .stats') || { dataset: {} }).dataset.source || '',
+            vals: Array.from(document.querySelectorAll('.detail .stat b')).map((x) => (x.textContent || '').replace(/\s+/g, ''))
+          }));
+          if (now.source === 'plan' && now.vals.length >= 3) resolved = now.vals;
         }
         const whyNow = await page.evaluate(() => { const b = document.querySelector('.detail .stat b[data-why]'); return b ? String(b.getAttribute('data-why') || '') : ''; }).catch(() => '');
         say('panel during a rescan: resolved ' + JSON.stringify(resolved) + (whyNow ? ' (panel says: ' + whyNow + ')' : ''));
@@ -650,18 +656,31 @@ async function main() {
         } else if (picked !== 'ok') {
           report.failures.push({ step: 'panel-retry', error: 'the retry could not be tested: ' + picked });
         } else {
-          await p3.waitForTimeout(2600);
-          const midway = await p3.evaluate(() => Array.from(document.querySelectorAll('.detail .stat b')).map((x) => (x.textContent || '').trim()));
-          let after = null;
-          for (let i = 0; i < 40 && !after; i++) {
+          // The panel has to answer on the click, from what the list already knows, whatever the
+          // plan is doing. This reads it a moment after the click, with two builds failing on
+          // purpose in between, and requires numbers rather than a word or a dash.
+          await p3.waitForTimeout(1800);
+          const first = await p3.evaluate(() => ({
+            source: (document.querySelector('.detail .stats') || { dataset: {} }).dataset.source || '',
+            vals: Array.from(document.querySelectorAll('.detail .stat b')).map((x) => (x.textContent || '').trim())
+          }));
+          const numbers = first.vals.length >= 3 && first.vals.every((v) => /\d/.test(v) && v.indexOf('—') === -1 && v.indexOf('…') === -1);
+          let refined = null;
+          for (let i = 0; i < 40 && !refined; i++) {
             await p3.waitForTimeout(500);
-            const now = await p3.evaluate(() => Array.from(document.querySelectorAll('.detail .stat b')).map((x) => (x.textContent || '').replace(/\s+/g, '')));
-            if (now.length >= 3 && now.every((v) => v && /\d/.test(v) && v.indexOf('…') === -1 && v.indexOf('—') === -1)) after = now;
+            const now = await p3.evaluate(() => ({
+              source: (document.querySelector('.detail .stats') || { dataset: {} }).dataset.source || '',
+              vals: Array.from(document.querySelectorAll('.detail .stat b')).map((x) => (x.textContent || '').replace(/\s+/g, ''))
+            }));
+            if (now.source === 'plan' && now.vals.length >= 3) refined = now.vals;
           }
-          say('panel retry: while failing ' + JSON.stringify(midway) + ', after ' + JSON.stringify(after));
-          const spoke = midway.length >= 3 && midway.every((v) => v && v.indexOf('—') === -1 && v.indexOf('…') === -1);
-          if (!spoke) report.failures.push({ step: 'panel-retry', error: 'while the build was failing the panel showed a dash instead of a word: ' + JSON.stringify(midway) });
-          if (!after) report.failures.push({ step: 'panel-retry', error: 'the panel never got its numbers back after a failed build, so one failure leaves it counting forever: ' + JSON.stringify(midway) });
+          say('panel retry: on the click ' + JSON.stringify(first) + ', after the build ' + JSON.stringify(refined));
+          if (!numbers) {
+            report.failures.push({ step: 'panel-retry', error: 'the panel showed no numbers on the click: it read ' + JSON.stringify(first.vals) + ' (source ' + (first.source || 'none') + ')' });
+          } else if (first.source !== 'estimate') {
+            report.failures.push({ step: 'panel-retry', error: 'the panel showed numbers on the click but did not mark them as the recorded figures: source ' + (first.source || 'none') });
+          }
+          if (!refined) report.failures.push({ step: 'panel-retry', error: 'the plan never replaced the recorded figures, so the panel never showed what the removal will act on' });
         }
       } finally {
         await retryApp.close().catch(() => {});

@@ -499,6 +499,8 @@ body.scrolling .plog .l { animation: none !important; }
    in the language on screen and must not drag the path around with it. */
 .kv .locpath { unicode-bidi: plaintext; }
 .kv .locnote { display: block; color: #8e87a8; margin-top: 2px; }
+/* The line under the three numbers while they are the recorded figures rather than the plan's. */
+.stats-note { color: #7e7899; font-size: 10.5px; margin: -4px 0 10px; }
 .kv b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .safe { font-size: 10.5px; color: #7e7899; text-align: center; margin-top: 9px; }
 

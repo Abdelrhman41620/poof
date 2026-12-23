@@ -425,15 +425,29 @@ function buildPlanFor(app) {
   return entry.wait;
 }
 
-/* What the panel shows while the build runs or after it failed: a word, never a dash. */
+/* What the list already knows about a program, so the panel can answer on the click instead of
+ * waiting for a removal plan. A plan walks the folders to add them up, which is the right cost
+ * before a removal and the wrong cost for three numbers on a screen he just opened. */
+function knownTotals(app) {
+  return {
+    bytes: Number(app.sizeBytes) || 0,
+    paths: app.installLocation ? 1 : 0,
+    // A store package has no uninstall key; the library knows the one key a normal program
+    // leaves, and the plan counts the rest.
+    keys: app.isStore ? 0 : (app.keyPath ? 1 : 0),
+    measured: app.sizeSource === 'measured'
+  };
+}
+
+/* The plan, if it has arrived. Asks for it when there is none and nothing is in flight: the
+ * panel never waits on the answer, it shows what it knows and lets the plan refine it. */
 function planState(app) {
   const entry = PLAN_CACHE.get(app.id);
   if (entry && entry.plan) return { plan: entry.plan };
   if (!entry || (!entry.wait && (!entry.retryAt || Date.now() >= entry.retryAt))) {
     buildPlanFor(app).catch(() => {});
-    return { word: 'counting' };
   }
-  return { word: entry.failed ? 'not counted' : 'counting', why: entry.failed || '' };
+  return { plan: null, why: (entry && entry.failed) || '' };
 }
 
 function renderDetail() {
@@ -463,17 +477,23 @@ function renderDetail() {
   const stats = el('div', 'stats');
   const st = (v, l) => { const s = el('div', 'stat'); s.appendChild(el('b', '', v)); s.appendChild(el('span', '', l)); stats.appendChild(s); return s; };
   const st8 = planState(app);
+  const known = knownTotals(app);
   const totals = st8.plan && st8.plan.totals;
-  // A number here has to be the number the plan will act on, never the one the first scan
-  // guessed at. Until it is measured the panel says so in a word: a dash is not a number and
-  // reads as a failure, and the build is still running when it shows.
-  const word = t(st8.word || 'counting');
-  const shown = (n, fmt) => (totals ? fmt(n) : word);
-  const disk = st(shown(totals && totals.bytes, fmtBytes), t('on disk'));
-  const folders = st(shown(totals && totals.paths, String), t('folders'));
-  const keys = st(shown(totals && totals.keys, String), t('keys'));
+  // What the list already knows, on the click. The plan walks the folders and takes as long as
+  // that takes, so the panel does not wait for it: it shows the recorded numbers now and the
+  // plan replaces them when it lands. A number he can see beats a word that means "wait".
+  const bytes = totals ? totals.bytes : known.bytes;
+  const disk = st(totals ? fmtBytes(bytes) : '≈ ' + fmtSize(bytes), t('on disk'));
+  const folders = st(String(totals ? totals.paths : known.paths), t('folders'));
+  const keys = st(String(totals ? totals.keys : known.keys), t('keys'));
+  stats.dataset.source = totals ? 'plan' : 'estimate';
   if (st8.why) [disk, folders, keys].forEach((n) => { n.title = st8.why; n.dataset.why = st8.why; });
   card.appendChild(stats);
+  if (!totals) {
+    // The number above is from the program's own records; say so while it stands, and say what
+    // will replace it, so it is never mistaken for the plan's own count.
+    card.appendChild(el('div', 'stats-note', t('counted from what Windows records; the removal plan confirms it')));
+  }
 
   const review = el('button', 'btn primary');
   review.appendChild(icon('i-spark'));
