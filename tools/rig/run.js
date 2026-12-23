@@ -36,7 +36,9 @@ async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   // A runner is not a desktop. These are tried in order and the first that gives a window
   // wins; every failure is kept, because a rig that cannot start has to say why.
-  const env = Object.assign({}, process.env, { POOF_RIG: '1', ELECTRON_ENABLE_LOGGING: '1' });
+  // The pause is what makes a real removal photographable: without it a temp tree is gone in
+  // milliseconds and the frame would be the finished dialog again.
+  const env = Object.assign({}, process.env, { POOF_RIG: '1', POOF_RIG_PAUSE_MS: '600', ELECTRON_ENABLE_LOGGING: '1' });
   const attempts = [
     { name: 'app path as an argument, cwd at the repo', opts: { args: ['.', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'], cwd: ROOT, env } },
     { name: 'absolute app path', opts: { args: [ROOT, '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'], env } },
@@ -732,6 +734,131 @@ async function main() {
       else if (named.hits && named.hits.length) report.failures.push({ step: 'library-names', error: 'the library still lists ' + JSON.stringify(named.hits) });
     } catch (e) { report.failures.push({ step: 'library-names', error: String((e && e.message) || e) }); }
 
+    // A real removal, on this machine, photographed while it is removing something. The paths
+    // are a temp tree the rig makes; the dialog is the app's own; the events are the executor's.
+    try {
+      const tmp = fs.mkdtempSync(path.join(require('os').tmpdir(), 'poof-clean-'));
+      const items = [];
+      let plannedFiles = 0;
+      for (let i = 0; i < 6; i++) {
+        const dir = path.join(tmp, 'folder-' + i);
+        fs.mkdirSync(dir, { recursive: true });
+        for (let f = 0; f < 8; f++) fs.writeFileSync(path.join(dir, 'f' + f + '.txt'), 'x'.repeat(2048));
+        items.push({ kind: 'cache', action: 'delete-path', path: dir, name: 'rig folder ' + i, bytes: 8 * 2048, files: 8, reason: 'rig fixture', i18n: { k: 'cache', label: 'rig folder ' + i, why: 'rig fixture', files: 8 } });
+        plannedFiles += 8;
+      }
+      const started = await page.evaluate((its) => (typeof window.__rigClean === 'function' ? window.__rigClean(its) : -1), items);
+      say('real clean: started with ' + started + ' items');
+      if (started < 0) {
+        report.failures.push({ step: '19-real-clean', error: 'the app has no rig clean hook, so a real removal could not be photographed' });
+      } else {
+        const readRun = () => page.evaluate(() => {
+          const txt = (sel) => { const el = document.querySelector(sel); return el ? (el.textContent || '').trim() : ''; };
+          return {
+            dialog: !!document.querySelector('#scrim.on'),
+            title: txt('#mTitle'),
+            count: txt('.clean-count'),
+            bytes: txt('.clean-bytes'),
+            now: txt('.clean-now'),
+            foot: Array.from(document.querySelectorAll('#mFoot .btn')).map((b) => (b.textContent || '').trim())
+          };
+        });
+        let mid = null;
+        for (let i = 0; i < 200 && !mid; i++) {
+          const st = await readRun();
+          const m = /^(\d+)\s*\/\s*(\d+)$/.exec(String(st.count).replace(/\s+/g, ' '));
+          if (m && Number(m[1]) >= 1 && Number(m[1]) < Number(m[2])) mid = st;
+          else await page.waitForTimeout(100);
+        }
+        say('real clean mid-run: ' + JSON.stringify(mid));
+        if (!mid) report.failures.push({ step: '19-real-clean', error: 'the removal finished before it could be photographed mid-run, so the frame is not evidence of the work' });
+        else {
+          const problems = [];
+          if (!mid.dialog) problems.push('no dialog');
+          if (!/^\d+\s*\/\s*\d+$/.test(String(mid.count).replace(/\s+/g, ' '))) problems.push('no n / m counter');
+          if (!/\d/.test(String(mid.bytes))) problems.push('no bytes so far');
+          if (!mid.now) problems.push('no current item');
+          if (!mid.foot.some((b) => /stop|إيقاف/i.test(b))) problems.push('no Stop');
+          for (const pb of problems) report.failures.push({ step: '19-real-clean', error: 'the running removal does not show ' + pb });
+          await shot('19-real-clean', 'a real removal on this machine, caught while it is removing something: the counter, the bytes so far, the item and Stop',
+            () => !!document.querySelector('#scrim.on') && !!document.querySelector('.clean-count'));
+        }
+        // Let it finish and check the result against the disk, not against the plan.
+        let done = null;
+        for (let i = 0; i < 300 && !done; i++) {
+          const st = await readRun();
+          if (st.title && !/removing|جارٍ الإزالة/i.test(st.title)) done = st;
+          else await page.waitForTimeout(200);
+        }
+        const left = items.filter((it) => fs.existsSync(it.path));
+        say('real clean result: ' + JSON.stringify(done) + ', folders left ' + left.length + ' of ' + items.length);
+        if (!done) report.failures.push({ step: '19-real-clean', error: 'the removal never reported an end' });
+        if (left.length) report.failures.push({ step: '19-real-clean', error: 'the dialog finished but ' + left.length + ' of the folders are still on disk: ' + JSON.stringify(left.map((l) => l.path)) });
+        await shot('19b-real-clean-done', 'the same removal finished: what it says it removed', () => !!document.querySelector('#scrim.on'));
+
+        // ---- the stopped run: stop it after the first item and check what it claims ----
+        const tmp2 = fs.mkdtempSync(path.join(require('os').tmpdir(), 'poof-stop-'));
+        const items2 = [];
+        for (let i = 0; i < 6; i++) {
+          const dir = path.join(tmp2, 'folder-' + i);
+          fs.mkdirSync(dir, { recursive: true });
+          for (let f = 0; f < 8; f++) fs.writeFileSync(path.join(dir, 'f' + f + '.txt'), 'x'.repeat(2048));
+          items2.push({ kind: 'cache', action: 'delete-path', path: dir, name: 'stop folder ' + i, bytes: 8 * 2048, files: 8, reason: 'rig fixture', i18n: { k: 'cache', label: 'stop folder ' + i, why: 'rig fixture', files: 8 } });
+        }
+        await page.evaluate((its) => window.__rigClean(its), items2);
+        let stopped = false;
+        for (let i = 0; i < 200 && !stopped; i++) {
+          const st = await readRun();
+          const m = /^(\d+)\s*\/\s*(\d+)$/.exec(String(st.count).replace(/\s+/g, ' '));
+          if (m && Number(m[1]) >= 1 && Number(m[1]) < Number(m[2])) {
+            const clicked = await page.evaluate(() => {
+              const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /stop|إيقاف/i.test(x.textContent || ''));
+              if (!b) return false;
+              b.click();
+              return true;
+            });
+            stopped = clicked;
+            break;
+          }
+          await page.waitForTimeout(100);
+        }
+        if (!stopped) report.failures.push({ step: '20-stopped-clean', error: 'the removal could not be stopped mid-run, so the stopped state was not tested' });
+        else {
+          let end = null;
+          for (let i = 0; i < 300 && !end; i++) {
+            const st = await readRun();
+            if (st.title && !/removing|جارٍ الإزالة|stopping|جارٍ الإيقاف/i.test(st.title)) end = st;
+            else await page.waitForTimeout(200);
+          }
+          const survivors = items2.filter((it) => fs.existsSync(it.path));
+          say('stopped run: ' + JSON.stringify(end) + ', folders left ' + survivors.length + ' of ' + items2.length);
+          if (!end) report.failures.push({ step: '20-stopped-clean', error: 'the stopped removal never reported an end' });
+          else if (!/stopped|أُوقف/i.test(end.title)) report.failures.push({ step: '20-stopped-clean', error: 'the screen does not say it was stopped: ' + JSON.stringify(end.title) });
+          if (!survivors.length) report.failures.push({ step: '20-stopped-clean', error: 'every folder was removed even though the run was stopped, so the stop did nothing' });
+          // The report has to say the same thing: aborted, and only the steps that were reached.
+          const reportsDir = path.join(process.env.LOCALAPPDATA || path.join(require('os').tmpdir(), 'POOF'), 'POOF', 'Reports');
+          let newest = null;
+          try {
+            const files = fs.readdirSync(reportsDir).filter((f) => f.endsWith('.json')).map((f) => ({ f, t: fs.statSync(path.join(reportsDir, f)).mtimeMs })).sort((a, b) => b.t - a.t);
+            if (files.length) newest = JSON.parse(fs.readFileSync(path.join(reportsDir, files[0].f), 'utf8'));
+          } catch (_) {}
+          if (!newest) report.failures.push({ step: '20-stopped-clean', error: 'no report was written for the stopped run' });
+          else {
+            const res = newest.result || {};
+            say('stopped report: aborted ' + res.aborted + ', steps ' + (res.steps || []).length);
+            if (res.aborted !== true) report.failures.push({ step: '20-stopped-clean', error: 'the report does not record that the run was stopped' });
+            const reached = (res.steps || []).filter((x) => x && (x.status === 'deleted' || x.status === 'quarantined')).length;
+            if (reached > items2.length) report.failures.push({ step: '20-stopped-clean', error: 'the report lists more removals than there were items' });
+          }
+          await shot('20-stopped-clean', 'a removal stopped part way: it says it was stopped and what was already removed', () => !!document.querySelector('#scrim.on'));
+          await page.evaluate(() => { const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /done|تم/i.test(x.textContent || '')); if (b) b.click(); });
+          await page.waitForTimeout(600);
+        }
+      }
+      try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
+      try { fs.rmSync(tmp2, { recursive: true, force: true }); } catch (_) {}
+    } catch (e) { report.failures.push({ step: '19-real-clean', error: String((e && e.message) || e) }); }
+
     const admin = await page.evaluate(() => {
       const pill = document.getElementById('adminPill');
       return pill ? { title: pill.title || '', limited: /limited/.test(pill.className) } : null;
@@ -742,7 +869,7 @@ async function main() {
   } finally {
     // Demo states get their own instance. Navigating the real window away from the app can end
     // the app, and that must not cost us the real screenshots.
-    for (const [demo, name] of [['noadmin', '90-demo-no-admin'], ['review', '91-demo-review'], ['running', '92-demo-running'], ['pending', '93-demo-pending'], ['ar-sweep', '94-demo-arabic-sweep']]) {
+    for (const [demo, name] of [['noadmin', '90-demo-no-admin'], ['review', '91-demo-review'], ['running', '92-demo-running'], ['ar-running', '95-demo-arabic-running'], ['stopped', '96-demo-stopped'], ['pending', '93-demo-pending'], ['ar-sweep', '94-demo-arabic-sweep']]) {
       let ok = false;
       for (let attempt = 0; attempt < 2 && !ok; attempt++) {
         let demoApp = null;
@@ -757,7 +884,7 @@ async function main() {
           await p2.goto(require('url').pathToFileURL(path.join(ROOT, 'ui', 'index.html')).href + '?demo=' + demo);
           await p2.waitForTimeout(2200);
           const file = path.join(OUT, slug(name) + '.png');
-          if (demo === 'running') {
+          if (demo === 'running' || demo === 'ar-running') {
             // The frame has to be the cleaning run itself: the dialog, the counter, the bytes,
             // the item it is on and a way to stop. Wait for it, judge it, break it once to prove
             // the judge works, and only then photograph it.
@@ -793,6 +920,24 @@ async function main() {
               b.textContent = '';
               return true;
             });
+            if (demo === 'ar-running') {
+              // Every new string in this dialog has to be Arabic: a translated counter is how the
+              // 0 / N bug got in, and an English word in an Arabic dialog is the same fault.
+              const latin = await p2.evaluate(() => {
+                const nodes = [document.querySelector('#mTitle'), document.querySelector('#mSub'), document.querySelector('#mFoot'), document.querySelector('.clean-top')];
+                const bad = [];
+                for (const n of nodes) {
+                  if (!n) continue;
+                  const words = (n.textContent || '').split(/\s+/).filter((w) => /^[A-Za-z][A-Za-z]{2,}$/.test(w) && !/^[A-Za-z]:\\/.test(w));
+                  for (const w of words) bad.push(w);
+                }
+                return bad;
+              });
+              say('arabic cleaning: latin words ' + JSON.stringify(latin));
+              if (latin.length) report.failures.push({ step: '95-demo-arabic-running', error: 'the cleaning dialog shows English in Arabic: ' + JSON.stringify(latin) });
+              const arabic = await p2.evaluate(() => /[\u0600-\u06FF]/.test((document.querySelector('#mTitle') || {}).textContent || ''));
+              if (!arabic) report.failures.push({ step: '95-demo-arabic-running', error: 'the cleaning dialog title is not Arabic' });
+            }
             if (!broke) report.failures.push({ step: '92-demo-running', error: 'there was no Stop to remove, so the cleaning check could not be made to fail on purpose' });
             else {
               const broken = judge(await read());
@@ -800,6 +945,21 @@ async function main() {
               await p2.evaluate(() => { const b = document.querySelector('[data-rig-text]'); if (b) { b.style.display = ''; b.textContent = b.dataset.rigText || ''; delete b.dataset.rigText; } });
               await p2.waitForTimeout(200);
             }
+          }
+          if (demo === 'stopped') {
+            // After Stop the screen has to say it was stopped and what it had already removed.
+            let end = null;
+            for (let i = 0; i < 40 && !end; i++) {
+              const st = await p2.evaluate(() => {
+                const txt = (sel) => { const el = document.querySelector(sel); return el ? (el.textContent || '').trim() : ''; };
+                return { dialog: !!document.querySelector('#scrim.on'), title: txt('#mTitle'), sub: txt('#mSub'), body: (txt('#mBody') || '').replace(/\s+/g, ' ').trim().slice(0, 200), rows: Array.from(document.querySelectorAll('.clean-log .l')).length };
+              });
+              if (st.dialog && /stopped|أُوقف/i.test(st.title)) end = st;
+              else await p2.waitForTimeout(500);
+            }
+            say('stopped frame: ' + JSON.stringify(end));
+            if (!end) report.failures.push({ step: '96-demo-stopped', error: 'the screen never said the removal was stopped' });
+            else if (!/\d/.test(end.body || '')) report.failures.push({ step: '96-demo-stopped', error: 'the stopped screen does not say how much was removed: ' + JSON.stringify(end) });
           }
           await p2.screenshot({ path: file });
           report.shots.push({ name, file, note: 'demo data (not this machine): a state a runner cannot produce, for layout and wording only' });

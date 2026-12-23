@@ -95,7 +95,20 @@ const MOCK = {
       await new Promise((r) => setTimeout(r, 300));
       emit({ kind: 'phase', phase: 'registry-backup' });
       await new Promise((r) => setTimeout(r, 300));
+      MOCK_ABORT = false;
       for (let i = 0; i < items.length; i++) {
+        if (MOCK_ABORT) {
+          // A stopped run says so and reports only what it reached.
+          return {
+            app: plan.app,
+            counts: { deleted: i, quarantined: 0, pending: 0, refused: 0, failed: 0, keys: 0, processes: 0, services: 0, tasks: 0, startup: 0, shortcuts: 0 },
+            bytesFreed: items.slice(0, i).reduce((a, b) => a + (b.bytes || 0), 0),
+            steps: items.slice(0, i).map((x) => ({ kind: 'path', path: x.path, status: 'deleted' })),
+            verification: [],
+            report: { html: '' },
+            aborted: true
+          };
+        }
         const it = items[i];
         const target = it.path || it.key || it.name || '';
         emit({ kind: 'file-start', path: target });
@@ -123,7 +136,7 @@ const MOCK = {
         report: { html: '' }
       };
     },
-    abort: async () => ({ ok: true })
+    abort: async () => { MOCK_ABORT = true; return { ok: true }; }
   },
   tools: {
     startup: async () => STARTUP,
@@ -239,6 +252,25 @@ window.addEventListener('load', () => {
         const btns = Array.from(document.querySelectorAll('.set-card .btn.primary'));
         if (btns[0]) btns[0].click();
       }, 300);
+    } else if (demo === 'stopped') {
+      // The same run, stopped part way: what he sees when he presses Stop.
+      setTimeout(() => {
+        const row = document.querySelector('.row');
+        if (row) row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        setTimeout(() => { const go = document.querySelector('#mGo'); if (go) go.click(); }, 900);
+        setTimeout(() => {
+          const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /Stop|إيقاف/.test(x.textContent || ''));
+          if (b) b.click();
+        }, 3200);
+      }, 700);
+    } else if (demo === 'ar-running') {
+      // The cleaning screen in Arabic: the same run, in the language he uses.
+      if (typeof window.setLanguage === 'function') window.setLanguage('ar');
+      setTimeout(() => {
+        const row = document.querySelector('.row');
+        if (row) row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        setTimeout(() => { const go = document.querySelector('#mGo'); if (go) go.click(); }, 900);
+      }, 700);
     } else if (demo === 'review' || demo === 'running') {
       const row = document.querySelector('.row');
       if (row) row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
@@ -263,6 +295,7 @@ const SWEEP_ITEMS = [
   { id: 'sw-10', kind: 'startup', action: 'delete-startup-value', name: 'GameSirConnect', key: 'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run', valueName: 'GameSirConnect', bytes: 0, files: 0, risk: 'ok', selected: true, i18n: { k: 'startup', file: 'C:\\Program Files\\GameSir\\connect.exe' }, reason: 'it starts C:\\Program Files\\GameSir\\connect.exe, which does not exist' }
 ];
 
+let MOCK_ABORT = false;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 MOCK.sweep = {

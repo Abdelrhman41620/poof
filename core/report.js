@@ -48,6 +48,7 @@ td.s.deleted,td.s.ok,td.s.quarantined{color:#1a7f4b}
 td.s.failed,td.s.denied,td.s.locked{color:#b3261e}
 td.s.refused{color:#8a6d00}
 h2{font-size:16px;margin:28px 0 8px}
+.stop{background:#fff6e5;border:1px solid #f0d9a8;color:#7a5b00;border-radius:10px;padding:10px 14px;margin:0 0 18px}
 td.s.removed{color:#1a7f4b}
 td.s.kept{color:#666}
 td.s.still\ present{color:#b3261e}
@@ -55,6 +56,7 @@ td.s.after\ restart{color:#8a6d00}
 </style></head><body>
 <h1>${esc(result.app.name)} ${esc(result.app.version || '')}</h1>
 <div class="meta">${esc(result.startedAt)} · POOF ${esc(require('../package.json').version)}</div>
+${result.aborted ? '<p class="stop">Stopped by you before it finished. The tables below are what happened, not what was planned: anything not listed here was never reached.</p>' : ''}
 <div class="grid">
 <div class="card"><b>${fmtBytes(result.bytesFreed)}</b>reclaimed</div>
 <div class="card"><b>${result.counts.quarantined}</b>quarantined</div>

@@ -278,6 +278,10 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
     for (const item of pathStep.items) {
       if (item.selected === false) continue;
       if (aborted()) { result.aborted = true; break; }
+      // The rig photographs a real removal while it is happening, and a real removal of a few
+      // small folders is over in milliseconds. This pause exists only when the rig asks for it.
+      const rigPause = Number(process.env.POOF_RIG_PAUSE_MS || 0);
+      if (rigPause > 0) await new Promise((r) => setTimeout(r, rigPause));
       if (!files.exists(item.path)) { push({ kind: 'path', cleanId: item.cleanId || '', path: item.path, status: 'missing' }); continue; }
       // Another installed program living inside this folder makes it shared, not leftover.
       const shared = sharedOwner(item.path, plan, ctx.apps);

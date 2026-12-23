@@ -3,6 +3,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('poof', {
   info: () => ipcRenderer.invoke('app:info'),
+  // True only when the app was started by the screenshot rig. The rig drives a real removal
+  // through the app's own dialog; nothing in a person's copy can reach the hook that uses this.
+  rig: process.env.POOF_RIG === '1',
   admin: {
     check: (force) => ipcRenderer.invoke('admin:check', force),
     relaunch: () => ipcRenderer.invoke('admin:relaunch')

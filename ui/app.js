@@ -1763,6 +1763,24 @@ async function cleanSweep() {
   }
 }
 
+/* The rig photographs a real removal through the app's own dialog: it hands over real paths and
+ * the clean runs exactly as it does for a person. Only present when the app was started by the
+ * rig (api.rig), so a normal copy has no such door. */
+if (api && api.rig) {
+  window.__rigClean = (items) => {
+    S.sweep.items = (items || []).map((i, n) => Object.assign({ id: 'rig-' + n, risk: 'ok', selected: true, bytes: 0, files: 0 }, i));
+    S.sweep.sel = new Set(S.sweep.items.map((i) => i.id));
+    S.sweep.filter = '';
+    S.sweep.state = 'done';
+    S.sweep.result = S.sweep.result || { totals: { byKind: {} } };
+    // No restore point: the rig removes a temp tree on a machine it does not own.
+    S.settings.restorePoint = false;
+    setView('sweep');
+    cleanSweep();
+    return S.sweep.items.length;
+  };
+}
+
 function askDanger(items) {
   return new Promise((resolve) => {
     let settled = false;
@@ -2277,7 +2295,13 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
   foot.appendChild(stop);
 
   const off = api.on ? api.on('plan:event', (e) => {
-    if (e.kind === 'phase') log.appendChild(line('', '— ' + String(e.phase).replace(/-/g, ' ')));
+    // The phase name is a word on screen like any other: it goes through the table, and the
+    // raw code is only the fallback when the table has no line for it.
+    if (e.kind === 'phase') {
+      const key = 'phase.' + String(e.phase);
+      const word = t(key);
+      log.appendChild(line('', '— ' + (word === key ? String(e.phase).replace(/-/g, ' ') : word)));
+    }
     else if (e.kind === 'file-start') { now.textContent = e.path || ''; }
     else if (e.kind === 'file-done') { tick(e.path); }
     else if (e.kind === 'step') {
@@ -2366,8 +2390,13 @@ function line(cls, text) {
 }
 
 function renderResult(results, opts) {
-  $('#mTitle').textContent = opts.dryRun ? t('Dry run finished') : t('Finished');
-  $('#mSub').textContent = opts.dryRun ? t('Nothing was changed. This is what would have happened.') : t('Every item checked, then reported.');
+  // A stopped run is not a finished one. The executor says so, and the screen has to say it too:
+  // "Finished, every item checked" over a run he stopped is a lie about what happened.
+  const stopped = results.some((r) => r && r.aborted === true);
+  $('#mTitle').textContent = stopped ? t('Stopped') : (opts.dryRun ? t('Dry run finished') : t('Finished'));
+  $('#mSub').textContent = stopped
+    ? t('You stopped it. This is what had already been removed.')
+    : (opts.dryRun ? t('Nothing was changed. This is what would have happened.') : t('Every item checked, then reported.'));
   const body = $('#mBody');
   body.innerHTML = '';
 
