@@ -340,13 +340,19 @@ function appRow(app, i) {
   }
   nm.appendChild(ic);
   const txt = el('div');
+  // Names, publishers and versions are Latin text whatever the interface language is. In a
+  // right-to-left row an unisolated string is cut at its start, so the row showed
+  // "rosoft Office LTSC Professional Plus 2021" instead of "Microsoft Office ...".
+  txt.dir = 'ltr';
   txt.appendChild(el('b', '', app.name));
   txt.appendChild(el('small', '', (app.publisher || t('Unknown publisher')) + (app.version ? ' · ' + app.version : '')));
   nm.appendChild(txt);
 
   row.appendChild(nm);
   row.appendChild(el('div', 'c', fmtBytes(app.sizeBytes)));
-  row.appendChild(el('div', 'c', fmtDate(app.installDate)));
+  const when = el('div', 'c', fmtDate(app.installDate));
+  when.dir = 'ltr';
+  row.appendChild(when);
   row.onclick = () => { S.selected = app; renderMain(); renderDetail(); };
   row.ondblclick = () => openReview([app]);
   return row;
@@ -1263,7 +1269,8 @@ function renderSweepSide(d) {
   };
   kv(t('Files read'), (st.progress.files || 0).toLocaleString());
   kv(t('Items found'), (st.progress.items || 0).toLocaleString());
-  kv(t('Elapsed'), Math.floor((st.progress.elapsed || 0) / 1000) + 's');
+  // "0s" is English: the unit goes through the same table as everything else.
+  kv(t('Elapsed'), t('{n}s', { n: Math.floor((st.progress.elapsed || 0) / 1000) }));
   d.appendChild(counters);
 }
 

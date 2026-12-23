@@ -29,6 +29,12 @@ const registry = require('../core/registry');
 
 const isWin = process.platform === 'win32';
 
+// The rig launches one instance per screen it photographs. They are not the person's app, so
+// each gets its own data folder: two Chromium profiles cannot share one directory.
+if (process.env.POOF_RIG === '1' && process.env.POOF_RIG_USERDATA) {
+  try { app.setPath('userData', process.env.POOF_RIG_USERDATA); } catch (_) {}
+}
+
 /* ---------------- background worker ----------------
  * Scanning the registry, walking leftover folders and building a plan all happen in a
  * worker thread. The window never waits on them, and cancelling terminates the worker,
@@ -927,7 +933,10 @@ if (cli.maybeRun(process.argv)) {
     app.quit();
   });
 } else {
-  const gotLock = app.requestSingleInstanceLock();
+  // The rig photographs several states at once by launching more than one instance. Those are
+  // not the person's app: an environment variable only the rig sets tells them apart, and the
+  // lock is untouched for everybody else.
+  const gotLock = process.env.POOF_RIG === '1' ? true : app.requestSingleInstanceLock();
   if (!gotLock) {
     app.quit();
   } else {

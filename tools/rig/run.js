@@ -183,14 +183,33 @@ async function main() {
 
     try {
       // The language lives in Settings, so the segment is only there.
+      if (!(await modalGone())) report.failures.push({ step: '14-arabic-library', error: 'a dialog was open over Settings' });
       await view('settings');
-      await clickText(/العربية/);
-      await page.waitForTimeout(1800);
-      const lang = await page.evaluate(() => document.documentElement.lang).catch(() => '');
-      if (lang !== 'ar') say('the language segment did not take: document lang is ' + lang);
+      const clicked = await clickText(/العربية/);
+      await page.waitForTimeout(1500);
+      let lang = await page.evaluate(() => document.documentElement.lang).catch(() => '');
+      say('arabic: segment click ' + (clicked ? 'hit' : 'missed') + ', lang is ' + lang);
+      if (lang !== 'ar') {
+        lang = await page.evaluate(async () => {
+          if (typeof window.setLanguage === 'function') await window.setLanguage('ar');
+          return document.documentElement.lang;
+        }).catch(() => '');
+        say('arabic: after calling setLanguage directly, lang is ' + lang);
+      }
       await view('library:all');
       await shot('14-arabic-library', 'Arabic: the library, right to left, every label translated',
-        () => document.documentElement.lang === 'ar' && /[\u0600-\u06FF]/.test(document.body.textContent || ''));
+        () => {
+          if (document.documentElement.lang !== 'ar') return false;
+          if (!/[\u0600-\u06FF]/.test(document.body.textContent || '')) return false;
+          // Right to left: the rail has to be on the right half of the window.
+          const rail = document.getElementById('rail');
+          if (!rail) return false;
+          const r = rail.getBoundingClientRect();
+          if (r.left < window.innerWidth / 2) return false;
+          // A Latin program name must keep its beginning: its text container is isolated ltr.
+          const names = Array.from(document.querySelectorAll('.row .n > div, .row b'));
+          return names.every((el) => getComputedStyle(el).direction === 'ltr');
+        });
       await view('sweep');
       await shot('15-arabic-sweep', 'Arabic: the sweep screen and its result',
         () => document.documentElement.lang === 'ar' && /[\u0600-\u06FF]/.test(document.body.textContent || ''));
@@ -213,7 +232,12 @@ async function main() {
       for (let attempt = 0; attempt < 2 && !ok; attempt++) {
         let demoApp = null;
         try {
-          demoApp = await _electron.launch({ args: ['.', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'], cwd: ROOT, env: Object.assign({}, process.env, { POOF_RIG: '1' }) });
+          const userData = path.join(require('os').tmpdir(), 'poof-rig-' + demo + '-' + Date.now());
+          demoApp = await _electron.launch({
+            args: ['.', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
+            cwd: ROOT,
+            env: Object.assign({}, process.env, { POOF_RIG: '1', POOF_RIG_USERDATA: userData })
+          });
           const p2 = await demoApp.firstWindow();
           await p2.goto(require('url').pathToFileURL(path.join(ROOT, 'ui', 'index.html')).href + '?demo=' + demo);
           await p2.waitForTimeout(2200);

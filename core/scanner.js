@@ -94,6 +94,28 @@ function readableName(a) {
   return '(name missing)';
 }
 
+/**
+ * A readable publisher.
+ *
+ * Some entries carry the certificate's distinguished name - "CN=Microsoft Windows, O=Microsoft
+ * Corporation, L=Redmond, S=Washington, C=US" - and that is not something a person reads. The
+ * organisation is the publisher; if there is none, the common name.
+ */
+function readablePublisher(a) {
+  const raw = String((a && a.publisher) || '').trim();
+  if (!raw) return '';
+  if (!/\b(CN|O|OU|L|S|C)=/i.test(raw)) return raw;
+  const pick = (k) => {
+    const m = new RegExp('(?:^|[,;]\\s*)' + k + '=([^,;]+)', 'i').exec(raw);
+    return m ? m[1].trim().replace(/^"|"$/g, '') : '';
+  };
+  const org = pick('O') || pick('OU');
+  const cn = pick('CN');
+  const name = org || cn;
+  if (!name) return raw;
+  return GUIDISH.test(name) ? raw : name;
+}
+
 function normalise(a) {
   const sizeKB = Number(a.sizeKB) || 0;
   const measured = a.installLocation ? sizes.get(a.installLocation) : null;
@@ -101,7 +123,7 @@ function normalise(a) {
     id: a.id,
     name: readableName(a),
     version: a.version || '',
-    publisher: a.publisher || '',
+    publisher: readablePublisher(a),
     installLocation: a.installLocation || '',
     uninstallString: a.uninstallString || '',
     quietUninstallString: a.quietUninstallString || '',
@@ -156,4 +178,4 @@ async function scanApps(opts = {}) {
 
 function cached() { return cache; }
 
-module.exports = { scanApps, cached, classify, readableName };
+module.exports = { scanApps, cached, classify, readableName, readablePublisher };

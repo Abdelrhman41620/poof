@@ -107,6 +107,7 @@ window.POOF_AR = {
   'Reclaimed': 'تم توفيره',
   'After restart': 'بعد إعادة التشغيل',
   'Elapsed': 'الوقت',
+  '{n}s': '{n} ث',
   'Items found': 'العناصر الموجودة',
   'Open report': 'فتح التقرير',
   'Export CSV': 'تصدير CSV',
