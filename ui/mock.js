@@ -194,7 +194,11 @@ window.addEventListener('load', () => {
   if (!demo) return;
   document.body.classList.add('no-anim');
   setTimeout(() => {
-    if (demo === 'settings') {
+    if (demo === 'reports') {
+      S.view = 'reports';
+      renderRail();
+      renderMain();
+    } else if (demo === 'settings') {
       document.querySelectorAll('.rail .nav')[document.querySelectorAll('.rail .nav').length - 1].click();
     } else if (demo === 'startup') {
       const navs = Array.from(document.querySelectorAll('.rail .nav'));
@@ -276,7 +280,20 @@ MOCK.sweep = {
     }
     const total = SWEEP_ITEMS.reduce((a, i) => a + (i.bytes || 0), 0);
     emit({ kind: 'sweep-progress', phase: 'finished', items: SWEEP_ITEMS.length, bytes: total, files: 24188, elapsed: 84000, done: true });
-    return { state: 'finished', items: SWEEP_ITEMS, totals: { items: SWEEP_ITEMS.length, bytes: total, files: 24188, byKind }, skipped: [], errors: [], durationMs: 84000 };
+    return {
+      state: 'finished',
+      items: SWEEP_ITEMS,
+      totals: { items: SWEEP_ITEMS.length, bytes: total, files: 24188, byKind },
+      skipped: [],
+      errors: [],
+      durationMs: 84000,
+      drives: ['C:', 'D:', 'E:'],
+      drivesWhy: '',
+      cloudSkipped: [
+        { path: 'C:\\Users\\Abdelrhman\\OneDrive\\Documents', why: 'its files may live in the cloud, so it was not measured' },
+        { path: 'C:\\Users\\Abdelrhman\\OneDrive\\Pictures', why: 'its files may live in the cloud, so it was not measured' }
+      ]
+    };
   },
   cancel: async () => ({ ok: true }),
   clean: async () => ({ counts: { deleted: 6, quarantined: 0, failed: 0 }, bytesFreed: 5900000000 })
@@ -289,6 +306,25 @@ const DL = {
   sha256: '4f'.repeat(32),
   at: new Date(Date.now() - 7200e3).toISOString(),
   path: 'C:\\Users\\Abdelrhman\\AppData\\Local\\POOF\\Updates\\POOF-App-4.3.2.zip'
+};
+MOCK.net = {
+  summary: async () => ({
+    requests: 3,
+    bytes: 190600,
+    firstAt: new Date(Date.now() - 86400e3).toISOString(),
+    lastAt: new Date(Date.now() - 3600e3).toISOString(),
+    hosts: [
+      { host: 'api.github.com', requests: 2, bytes: 4200, failed: 0, lastAt: new Date(Date.now() - 3600e3).toISOString() },
+      { host: 'objects.githubusercontent.com', requests: 1, bytes: 186400, failed: 0, lastAt: new Date(Date.now() - 3600e3).toISOString() }
+    ]
+  }),
+  clear: async () => ({ ok: true })
+};
+MOCK.reports = {
+  list: async () => ([
+    { id: '1797995225098', at: new Date(Date.now() - 1800e3).toISOString(), size: 41200, app: 'GlassWire 3.9', version: '3.9.763', counts: { deleted: 6, quarantined: 2, failed: 1, refused: 1 }, bytesFreed: 412000000, json: 'C:\\Reports\\a.json', html: 'C:\\Reports\\a.html' },
+    { id: '1797991225098', at: new Date(Date.now() - 86400e3).toISOString(), size: 31800, app: 'BlueStacks 5', version: '5.21.150', counts: { deleted: 4, quarantined: 0, failed: 0, refused: 0 }, bytesFreed: 5170000000, json: 'C:\\Reports\\b.json', html: 'C:\\Reports\\b.html' }
+  ])
 };
 MOCK.downloads = {
   list: async () => [DL],

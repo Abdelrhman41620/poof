@@ -37,7 +37,9 @@ const S = {
     progress: { pct: 0, phase: '', items: 0, bytes: 0, files: 0, current: '', elapsed: 0, drive: '' }
   },
   update: { dot: 'none', state: null, checking: false, downloading: false, progress: { received: 0, total: 0 } },
-  downloads: null
+  downloads: null,
+  reports: null,
+  net: null
 };
 
 /* Every visible string goes through here. The English text is the key; the Arabic lives
@@ -636,8 +638,41 @@ function renderQuarantine(main) {
 function renderReports(main) {
   main.appendChild(head(t('Reports'), t('One file per removal: what was removed, what was kept, and why.')));
   const rows = el('div', 'tool-rows');
-  rows.appendChild(el('div', 'empty', t('Reports open from the summary at the end of every removal.')));
   main.appendChild(rows);
+  // The page used to say "reports open from the summary" and nothing else, which is no answer
+  // at all when somebody goes to Reports looking for a report. It lists what is on disk.
+  if (S.reports === null) {
+    S.reports = [];
+    if (api && api.reports) {
+      api.reports.list().then((l) => {
+        S.reports = Array.isArray(l) ? l : [];
+        if (S.view === 'reports') renderMain();
+      }).catch(() => {});
+    }
+  }
+  const list = S.reports || [];
+  if (!list.length) {
+    rows.appendChild(el('div', 'empty', t('No reports yet. One is written at the end of every removal, and it stays here.')));
+    return;
+  }
+  for (const r of list) {
+    const row = el('div', 'trow');
+    const box = el('div', 'txt');
+    box.appendChild(el('b', '', (r.app || t('Removal')) + (r.version ? ' ' + r.version : '')));
+    const bits = [];
+    if (r.at) bits.push(new Date(r.at).toLocaleString());
+    if (r.bytesFreed) bits.push(fmtBytes(r.bytesFreed) + ' ' + t('reclaimed'));
+    if (r.counts) bits.push(String((r.counts.deleted || 0) + (r.counts.quarantined || 0)) + ' ' + t('removed'));
+    if (r.counts && (r.counts.failed || r.counts.refused)) bits.push(String((r.counts.failed || 0) + (r.counts.refused || 0)) + ' ' + t('left behind'));
+    box.appendChild(el('small', '', bits.join(' · ')));
+    row.appendChild(box);
+    const open = el('button', 'btn');
+    open.appendChild(icon('i-doc'));
+    open.appendChild(el('span', '', t('Open report')));
+    open.onclick = () => api.tools.report(r.html);
+    row.appendChild(open);
+    rows.appendChild(row);
+  }
 }
 
 /* ---------------- settings ---------------- */
@@ -893,6 +928,11 @@ function renderSweep(main) {
     txt.appendChild(title);
     txt.appendChild(sub);
     txt.appendChild(live);
+    const notes = [];
+    const res = st.result || null;
+    if (res && res.drivesWhy) notes.push(t('Only {drives} could be swept: {why}', { drives: (res.drives || []).join(', '), why: res.drivesWhy }));
+    if (res && (res.cloudSkipped || []).length) notes.push(t('{n} folder(s) were not measured because their files may live in the cloud.', { n: res.cloudSkipped.length }));
+    for (const n of notes) txt.appendChild(el('p', 'note', n));
   } else {
     txt.appendChild(title);
     txt.appendChild(sub);
@@ -1649,6 +1689,41 @@ function renderSettings(main) {
     : [row(t('Nothing downloaded'), t('A downloaded update is kept here, so the same version is never fetched twice.'), null)];
   dlRows.push(row(t('Clear the downloads'), t('Deletes the update files POOF has already downloaded.'), clearBtn));
   section(t('Downloads'), dlRows);
+
+  // What the app has asked the network for. He asked a direct question and this is the number.
+  if (S.net === null) {
+    S.net = { requests: 0, bytes: 0, hosts: [] };
+    if (api && api.net) {
+      api.net.summary().then((n) => {
+        S.net = n || { requests: 0, bytes: 0, hosts: [] };
+        if (S.view === 'settings') renderMain();
+      }).catch(() => {});
+    }
+  }
+  const net = S.net || { requests: 0, bytes: 0, hosts: [] };
+  const netClear = el('button', 'btn');
+  netClear.appendChild(icon('i-trash'));
+  netClear.appendChild(el('span', '', t('Clear')));
+  netClear.disabled = !net.requests;
+  netClear.onclick = async () => {
+    if (!api || !api.net) return;
+    try {
+      await api.net.clear();
+      S.net = { requests: 0, bytes: 0, hosts: [] };
+      toast('Cleared');
+      if (S.view === 'settings') renderMain();
+    } catch (e) {
+      toast('Could not clear the count: {why}', { why: (e && e.message) || e });
+    }
+  };
+  const hostLine = (net.hosts || []).map((h) => h.host + ' · ' + h.requests + ' × ' + fmtBytes(h.bytes)).join('   ');
+  section(t('Network'), [
+    row(t('Requests'), t('Every outbound request POOF has made: the update check and its download, nothing else.'),
+      el('span', 'pill', String(net.requests || 0))),
+    row(t('Data'), (net.lastAt ? t('last request ') + new Date(net.lastAt).toLocaleString() : t('none yet')) + (hostLine ? ' · ' + hostLine : ''),
+      el('span', 'pill', fmtBytes(net.bytes || 0))),
+    row(t('Clear the count'), t('Starts the number again. It does not change anything else.'), netClear)
+  ]);
 
   section(t('Behaviour'), [
     row(t('Language'), t('Interface language'), seg('language', [['en', 'English'], ['ar', 'العربية']])),

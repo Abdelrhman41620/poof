@@ -23,6 +23,8 @@ const settings = require('../core/settings');
 const guard = require('../core/guard');
 const update = require('../core/update');
 const downloads = require('../core/downloads');
+const runlog = require('../core/runlog');
+const netcount = require('../core/netcount');
 const registry = require('../core/registry');
 
 const isWin = process.platform === 'win32';
@@ -293,6 +295,7 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
   }, 3600000);
   const rep = writeReport(result, plan);
   result.report = rep;
+  result.log = runlog.writeRun('sweep-clean', plan, result);
   result.skippedUninstall = uninstallItems.length;
   result.refusedDanger = refusedDanger;
   return result;
@@ -328,6 +331,33 @@ ipcMain.handle('update:cancel', async () => { updateAbort = true; return { ok: t
 
 // The downloads POOF is keeping: what is on disk, how big it is, and a way to clear it.
 ipcMain.handle('downloads:list', async () => downloads.list());
+ipcMain.handle('net:summary', async () => netcount.summary());
+ipcMain.handle('net:clear', async () => netcount.clear());
+ipcMain.handle('reports:list', async () => {
+  paths.ensure();
+  let files = [];
+  try { files = fs.readdirSync(paths.reports).filter((f) => /\.json$/i.test(f)); } catch (_) { files = []; }
+  const out = [];
+  for (const f of files) {
+    const full = path.join(paths.reports, f);
+    let rec = null;
+    try { rec = JSON.parse(fs.readFileSync(full, 'utf8')); } catch (_) { rec = null; }
+    let st = null;
+    try { st = fs.statSync(full); } catch (_) { st = null; }
+    out.push({
+      id: f.replace(/\.json$/i, ''),
+      at: (st && st.mtime ? st.mtime.toISOString() : ''),
+      size: (st && st.size) || 0,
+      app: (rec && rec.result && rec.result.app && rec.result.app.name) || (rec && rec.plan && rec.plan.app && rec.plan.app.name) || '',
+      version: (rec && rec.result && rec.result.app && rec.result.app.version) || '',
+      counts: (rec && rec.result && rec.result.counts) || null,
+      bytesFreed: (rec && rec.result && rec.result.bytesFreed) || 0,
+      json: full,
+      html: full.replace(/\.json$/i, '.html')
+    });
+  }
+  return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+});
 ipcMain.handle('downloads:clear', async () => ({ ok: true, removed: downloads.clear() }));
 
 ipcMain.handle('update:install', async () => {
@@ -410,6 +440,7 @@ ipcMain.handle('plan:execute', async (_e, payload = {}) => {
   }, 3600000);
   const rep = writeReport(result, plan);
   result.report = rep;
+  result.log = runlog.writeRun('remove', plan, result);
   return result;
 });
 

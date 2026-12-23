@@ -68,6 +68,13 @@ contextBridge.exposeInMainWorld('poof', {
     list: () => ipcRenderer.invoke('downloads:list'),
     clear: () => ipcRenderer.invoke('downloads:clear')
   },
+  net: {
+    summary: () => ipcRenderer.invoke('net:summary'),
+    clear: () => ipcRenderer.invoke('net:clear')
+  },
+  reports: {
+    list: () => ipcRenderer.invoke('reports:list')
+  },
   on: (channel, cb) => {
     const allowed = ['plan:event', 'admin:changed', 'update:event'];
     if (!allowed.includes(channel)) return () => {};

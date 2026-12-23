@@ -15,6 +15,7 @@ const path = require('path');
 const safety = require('./safety');
 const { cleanId } = require('./cleanid');
 const { runJson } = require('./ps');
+const cloud = require('./cloud');
 
 const DAY = 86400000;
 const PROFILE = process.env.USERPROFILE || '';
@@ -61,6 +62,9 @@ function sizeOf(p, opts = {}) {
   const budget = { files: 0, limit: opts.limit || 250000, deadline: Date.now() + (opts.ms || 2500) };
   const out = { bytes: 0, files: 0, dirs: 0, newest: 0, truncated: false };
   if (!p || !exists(p)) return out;
+  // Never walk into a folder whose files may live in the cloud: that walk is what pulls them
+  // down over the network.
+  if (opts.cloudRoots && cloud.isCloud(p, opts.cloudRoots)) { out.cloud = true; return out; }
   const stack = [p];
   while (stack.length) {
     if (opts.shouldAbort && opts.shouldAbort()) { out.truncated = true; return out; }
@@ -95,6 +99,7 @@ function sizeOf(p, opts = {}) {
 /** Newest mtime anywhere under p, with a time budget, so freshness cannot be fooled by depth. */
 function newestDeep(p, opts = {}) {
   const deadline = Date.now() + (opts.ms || 400);
+  if (opts.cloudRoots && cloud.isCloud(p, opts.cloudRoots)) return 0;
   let newest = 0;
   const stack = [p];
   while (stack.length) {
@@ -170,17 +175,45 @@ function withinAllowedRoot(target, drives) {
   return parts.length >= 2;
 }
 
-/** The fixed drives on this machine. Removable and network drives are never swept. */
+/**
+ * The fixed drives on this machine. Removable and network drives are never swept.
+ *
+ * Two things used to go wrong here and both were silent. A failed script fell back to the
+ * system drive, so a machine with D: and E: was swept on C: alone; and a one-drive machine
+ * came back as an object rather than an array, which was thrown away the same way. Now both
+ * shapes are read, and an empty answer is said out loud instead of being papered over.
+ */
+/** What the script answered, as a list of drives. One volume comes back as an object. */
+function readDrives(res) {
+  const list = Array.isArray(res) ? res : (res && (res.letter || res.Letter) ? [res] : []);
+  return list
+    .filter((d) => d && (d.letter || d.Letter) && !/^(a|b):$/i.test(String(d.letter || d.Letter)))
+    .map((d) => ({
+      letter: String(d.letter || d.Letter).toUpperCase(),
+      label: d.label || d.Label || '',
+      size: d.size || d.Size || 0,
+      free: d.free || d.Free || 0,
+      system: !!(d.system || d.System)
+    }));
+}
+
 async function fixedDrives() {
+  let res = null;
+  let why = '';
   try {
-    const res = await runJson('drives.ps1', [], { timeout: 30000 });
-    if (Array.isArray(res) && res.length) {
-      return res
-        .filter((d) => d && d.letter && !/^(a|b):$/i.test(d.letter))
-        .map((d) => ({ letter: String(d.letter).toUpperCase(), label: d.label || '', size: d.size || 0, free: d.free || 0, system: !!d.system }));
-    }
-  } catch (_) {}
-  return [{ letter: SYSTEM_DRIVE, label: '', size: 0, free: 0, system: true }];
+    res = await runJson('drives.ps1', [], { timeout: 30000 });
+  } catch (e) {
+    why = 'the drive list could not be read: ' + ((e && e.message) || e);
+  }
+  if (res && res.__error) why = 'the drive list could not be read: ' + res.__error;
+  const drives = readDrives(res);
+  if (!drives.length) {
+    return {
+      drives: [{ letter: SYSTEM_DRIVE, label: '', size: 0, free: 0, system: true }],
+      why: why || 'Windows did not list any fixed drive, so only ' + SYSTEM_DRIVE + ' was swept'
+    };
+  }
+  return { drives, why };
 }
 
 /* ------------------------------------------------------------------ rules */
@@ -298,10 +331,26 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     return false;
   };
 
-  const drives = opts.drives && opts.drives.length
-    ? opts.drives.map((d) => (typeof d === 'string' ? { letter: d.toUpperCase(), system: d.toUpperCase() === SYSTEM_DRIVE } : d))
-    : await fixedDrives();
+  let drivesWhy = '';
+  let drives = [];
+  if (opts.drives && opts.drives.length) {
+    drives = opts.drives.map((d) => (typeof d === 'string' ? { letter: d.toUpperCase(), system: d.toUpperCase() === SYSTEM_DRIVE } : d));
+  } else {
+    const found = await fixedDrives();
+    drives = found.drives;
+    drivesWhy = found.why;
+    if (drivesWhy) errors.push(drivesWhy);
+  }
   const driveLetters = drives.map((d) => d.letter);
+  // Folders whose contents may live in the cloud are never walked: measuring them can pull
+  // the files down over the network.
+  const cloudRoots = await cloud.list();
+  const cloudSkipped = [];
+  const noteCloud = (p) => {
+    if (!cloud.isCloud(p, cloudRoots)) return false;
+    if (!cloudSkipped.some((c) => c.path === p)) cloudSkipped.push({ path: p, why: 'its files may live in the cloud, so it was not measured' });
+    return true;
+  };
   const totals = { items: 0, bytes: 0, files: 0 };
   let lastEmit = 0;
   let currentDrive = SYSTEM_DRIVE;
@@ -355,7 +404,8 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     if (shouldAbort() || overBudget()) return finish('stopped');
     if (!c.path || !exists(c.path)) continue;
     if (isLink(c.path)) continue;
-    const m = sizeOf(c.path, { shouldAbort });
+    if (noteCloud(c.path)) { emit('cache', c.path); continue; }
+    const m = sizeOf(c.path, { shouldAbort, cloudRoots });
     if (!m.files) continue;
     push({
       kind: 'cache',
@@ -511,9 +561,10 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       if (safety.assessPath(full, { selfDir: opts.selfDir }).level !== 'ok') continue;
       // Freshness has to look deep: a folder's own timestamp does not move when files
       // several levels down change, and a program writing into it keeps it alive.
-      const newest = Math.max(newestInside(full, 1), newestDeep(full, { ms: 400 }));
+      if (noteCloud(full)) continue;
+      const newest = Math.max(newestInside(full, 1), newestDeep(full, { ms: 400, cloudRoots }));
       if (!newest || daysAgo(newest) < limits.minOrphanDays) continue;
-      const m = sizeOf(full, { shouldAbort, ms: 1500 });
+      const m = sizeOf(full, { shouldAbort, ms: 1500, cloudRoots });
       push({
         kind: 'orphan',
         action: 'delete-path',
@@ -695,7 +746,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       const normName = norm(name);
       const claimed = normName.length >= 4 && ([...appPaths].some((ap) => ap && ap.endsWith('\\' + normName)) || matchesInstalled(name));
       if (claimed) continue;
-      const m = sizeOf(full, { shouldAbort, ms: 4000 });
+      const m = sizeOf(full, { shouldAbort, ms: 4000, cloudRoots });
       if (!m.files) continue;
       const newest = m.newest || 0;
       if (newest && daysAgo(newest) < limits.minOrphanDays) continue;
@@ -729,13 +780,14 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     // A running program does not write into its own folder, so folder timestamps alone
     // would call a daily-used app unused. The executable's own access time is the second
     // signal, and the later of the two wins.
-    let newest = Math.max(newestInside(loc, 2), newestDeep(loc, { ms: 300 }));
+    if (noteCloud(loc)) { emit('unused', loc); continue; }
+    let newest = Math.max(newestInside(loc, 2), newestDeep(loc, { ms: 300, cloudRoots }));
     const exeHit = String(a.uninstallString || '').match(/[A-Za-z]:\\[^"]+?\.exe/i);
     if (exeHit) {
       try { const st = fs.statSync(exeHit[0]); newest = Math.max(newest, st.atimeMs || 0, st.mtimeMs || 0); } catch (_) {}
     }
     if (!newest || daysAgo(newest) < limits.minUnusedDays) continue;
-    const m = sizeOf(loc, { shouldAbort, ms: 1500 });
+    const m = sizeOf(loc, { shouldAbort, ms: 1500, cloudRoots });
     push({
       kind: 'unused-app',
       action: 'uninstall',
@@ -768,6 +820,8 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     return {
       state,
       drives: driveLetters,
+      drivesWhy,
+      cloudSkipped,
       startedAt: new Date(started).toISOString(),
       finishedAt: new Date().toISOString(),
       durationMs: Date.now() - started,
@@ -779,4 +833,4 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
   }
 }
 
-module.exports = { sweep, looksLikeInstaller, withinAllowedRoot, fixedDrives, sizeOf, newestInside, humanDays, CACHE_DIRS, SYSTEM_DRIVE };
+module.exports = { sweep, looksLikeInstaller, withinAllowedRoot, fixedDrives, readDrives, sizeOf, newestInside, humanDays, CACHE_DIRS, SYSTEM_DRIVE };

@@ -429,8 +429,12 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .ring .mid { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
 .ring .mid b { font-size: 25px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .ring .mid span { display: block; font-size: 9px; letter-spacing: 0.14em; color: #7e7899; text-transform: uppercase; margin-top: 3px; }
+/* The hero's buttons sit at the top right, so the words get out of their way instead of
+ * running underneath them. */
+.hero > div:nth-child(2) { min-width: 0; padding-right: 150px; }
 .hero h2 { font-size: 18px; font-weight: 750; letter-spacing: -0.015em; }
 .hero p { color: #a49dbd; font-size: 12px; margin-top: 5px; line-height: 1.55; }
+.hero .note { color: #b9b2cf; font-size: 11.5px; margin-top: 6px; line-height: 1.5; }
 .live { display: flex; align-items: center; gap: 8px; margin-top: 12px; min-width: 0; font-size: 11.5px; color: #8e87a8; }
 .live .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px rgba(99,217,156,0.14); flex: 0 0 auto; }
 .live svg { width: 14px; height: 14px; flex: 0 0 auto; }

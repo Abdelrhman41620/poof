@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const paths = require('./paths');
 const downloads = require('./downloads');
+const netcount = require('./netcount');
 
 const REPO = 'Abdelrhman41620/poof';
 const API = 'https://api.github.com/repos/' + REPO + '/releases/latest';
@@ -69,12 +70,18 @@ function assertSafe(url) {
   return u;
 }
 
+/** The host of a URL, for the request counter. */
+function hostOf(url) {
+  try { return new URL(url).hostname; } catch (_) { return 'unknown'; }
+}
+
 /** One request, following redirects, with a hard timeout. */
 function get(url, opts = {}) {
   const depth = opts.depth || 0;
   return new Promise((resolve, reject) => {
     if (depth > 5) return reject(new Error('too many redirects'));
-    try { assertSafe(url); } catch (e) { return reject(e); }
+    let host = '';
+    try { host = assertSafe(url).hostname; } catch (e) { return reject(e); }
     const req = https.get(url, {
       headers: Object.assign({ 'User-Agent': UA, Accept: 'application/vnd.github+json' }, opts.headers || {}),
       timeout: opts.timeout || 20000
@@ -85,11 +92,17 @@ function get(url, opts = {}) {
       }
       if (res.statusCode !== 200) {
         res.resume();
+        try { netcount.add(host, 0, false); } catch (_) {}
         return reject(new Error('HTTP ' + res.statusCode + ' from ' + url));
       }
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve({ headers: res.headers, body: Buffer.concat(chunks) }));
+      res.on('end', () => {
+        const body = Buffer.concat(chunks);
+        // Counted here, where the request actually finishes: this is the number the screen shows.
+        try { netcount.add(host, body.length, true); } catch (_) {}
+        resolve({ headers: res.headers, body });
+      });
       res.on('error', reject);
     });
     req.on('timeout', () => { req.destroy(new Error('the request timed out')); });
@@ -275,6 +288,7 @@ async function download(currentVersion, onProgress = () => {}, shouldAbort = () 
         res.on('data', (c) => {
           if (shouldAbort()) { req.destroy(new Error('cancelled')); return; }
           received += c.length;
+          try { netcount.bytes(hostOf(chosen.url), c.length); } catch (_) {}
           hash.update(c);
           onProgress({ received, total });
         });
