@@ -33,6 +33,15 @@ jobs:
       - name: Build the unpacked app
         run: npm run dist:dir
 
+      # npm ci runs with --ignore-scripts, so Electron's own postinstall never fetched the
+      # runtime. Without this the rig has no app to launch and reports "Electron failed to
+      # install correctly".
+      - name: Install the Electron runtime the rig drives
+        shell: pwsh
+        run: |
+          node node_modules/electron/install.js
+          npx electron --version
+
       # The app itself, launched and driven. Nothing here is a browser mock: this is the real
       # main process, the real window and the real screens. The screenshots come back as an
       # artifact so they can be opened and looked at after the run.
@@ -48,8 +57,22 @@ jobs:
         with:
           name: poof-screenshots
           path: shots/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
+
+      # An empty artifact used to pass as a green run, which is how a rig that never started
+      # looked like a rig that found nothing. A run with no photographs is a failed run.
+      - name: The rig must have photographed the app
+        shell: pwsh
+        run: |
+          $png = @(Get-ChildItem shots -Filter *.png -ErrorAction SilentlyContinue)
+          $report = "shots\rig-report.json"
+          if (-not (Test-Path $report)) { throw "the rig wrote no report - it never launched the app" }
+          if ($png.Count -lt 15) { throw "only $($png.Count) screenshots - the rig did not walk the app" }
+          $j = Get-Content $report -Raw | ConvertFrom-Json
+          $bad = @($j.failures)
+          Write-Host "screenshots: $($png.Count); failed steps: $($bad.Count)"
+          if ($bad.Count) { $bad | ForEach-Object { Write-Host "  failed: $($_.step) $($_.error)" }; throw "$($bad.Count) rig steps failed" }
 
       - name: Prove the packaged app carries its PowerShell scripts
         shell: pwsh
