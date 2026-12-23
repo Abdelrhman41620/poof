@@ -291,6 +291,44 @@ function looksLikeInstaller(name) {
  * @param {(p:object)=>void} onProgress
  * @param {()=>boolean} shouldAbort
  */
+/* Folders that are never offered as leftovers, whatever their age and whatever the installed
+ * list says. Windows' own profile folders and the shared anti-cheat and game-platform folders
+ * are not ours to judge: deleting CrossDevice breaks a Windows feature, deleting EasyAntiCheat
+ * breaks a game that ships it. */
+const NEVER_OFFER = new Set([
+  'crossdevice', 'documents', 'desktop', 'downloads', 'pictures', 'music', 'videos',
+  'favorites', 'links', 'contacts', 'saved games', 'searches', 'onedrive', 'appdata',
+  'local', 'locallow', 'roaming', 'temporary internet files', 'cookies', 'recent',
+  'easyanticheat', 'eaanticheat', 'battleye', 'battleyeanticheat', 'riot vanguard', 'vanguard',
+  'steam', 'steamlibrary', 'epic games', 'origin', 'ea games', 'ubisoft', 'ubisoft game launcher',
+  'gog galaxy', 'rockstar games', 'docker', 'dockerdesktop', 'wsl', 'windowsapps',
+  'microsoft', 'windows', 'packages', 'programs', 'common files', 'modifiablewindowsapps',
+  'reference assemblies', 'dotnet', 'msbuild', 'nuget', 'uninstall information', 'application data'
+]);
+
+/** Never offered, whoever claims it. OneDrive keeps a folder per account, so that name is a
+ * prefix test. */
+function neverOffer(name) {
+  const n = String(name || '').toLowerCase().trim();
+  if (!n) return true;
+  if (NEVER_OFFER.has(n)) return true;
+  if (n.startsWith('onedrive')) return true;
+  return false;
+}
+
+/** Does this folder look like an application directory: an executable inside it, or a
+ * version-shaped subfolder? A folder that only holds data is not ours to judge. */
+function looksLikeAppDir(dir) {
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return false; }
+  for (const e of entries.slice(0, 400)) {
+    const name = String((e && e.name) || '');
+    if (e.isFile() && /\.exe$/i.test(name)) return true;
+    if (e.isDirectory() && /^\d+(\.\d+){1,3}([._-].*)?$/.test(name)) return true;
+  }
+  return false;
+}
+
 async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false) {
   const started = Date.now();
   const deadline = opts.deadlineMs ? started + opts.deadlineMs : 0;
@@ -476,6 +514,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { continue; }
       if (!entries.length) {
         if (dir === root) continue;
+        if (neverOffer(path.basename(dir))) continue;
         let st;
         try { st = fs.lstatSync(dir); } catch (_) { continue; }
         if (daysAgo(st.mtimeMs) < 7) continue;
@@ -554,6 +593,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       const full = path.join(root, e.name);
       const n = safety.norm(full);
       if (appPaths.has(n)) continue;
+      if (neverOffer(e.name)) continue;
       if (keepNames.has(e.name.toLowerCase())) continue;
       if (matchesInstalled(e.name)) continue;
       if (publisherTokens.has(norm(e.name))) continue;
@@ -562,6 +602,9 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       // Freshness has to look deep: a folder's own timestamp does not move when files
       // several levels down change, and a program writing into it keeps it alive.
       if (noteCloud(full)) continue;
+      // Only a folder that looks like an application directory is ever an orphan. A folder
+      // that holds data, or that Windows or a game platform made, is not ours to judge.
+      if (!looksLikeAppDir(full)) continue;
       const newest = Math.max(newestInside(full, 1), newestDeep(full, { ms: 400, cloudRoots }));
       if (!newest || daysAgo(newest) < limits.minOrphanDays) continue;
       const m = sizeOf(full, { shouldAbort, ms: 1500, cloudRoots });
@@ -717,6 +760,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       // name itself says it is junk.
       if (!inner.length) {
         if (!leftoverShaped(name)) continue;
+      if (neverOffer(name)) continue;
         let st;
         try { st = fs.lstatSync(full); } catch (_) { continue; }
         if (daysAgo(st.mtimeMs) < 7) continue;
@@ -833,4 +877,4 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
   }
 }
 
-module.exports = { sweep, looksLikeInstaller, withinAllowedRoot, fixedDrives, readDrives, sizeOf, newestInside, humanDays, CACHE_DIRS, SYSTEM_DRIVE };
+module.exports = { sweep, looksLikeInstaller, withinAllowedRoot, fixedDrives, readDrives, sizeOf, newestInside, humanDays, neverOffer, looksLikeAppDir, CACHE_DIRS, SYSTEM_DRIVE };

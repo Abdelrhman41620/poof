@@ -70,7 +70,7 @@ function applyDirection() {
   if (box) box.placeholder = t('Search installed programs');
   const pill = document.getElementById('adminPill');
   if (pill && pill.querySelector('span')) {
-    pill.querySelector('span').textContent = S.admin ? t('Administrator') : t('No admin');
+    pill.querySelector('span').textContent = '';
     pill.title = S.admin ? t('Administrator') : t('Running without admin — click to restart');
   }
   if (typeof renderBanner === 'function') renderBanner();
@@ -2224,8 +2224,8 @@ function renderBanner() {
   const icon0 = icon('i-warn');
   box.appendChild(icon0);
   const txt = el('div', 'txt');
-  txt.appendChild(el('b', '', t('POOF is not running as administrator')));
-  txt.appendChild(el('span', '', t('Running without admin — click to restart')));
+  // One statement: what is true, and what it costs him. The pill says the rest.
+  txt.appendChild(el('b', '', t('Without administrator rights POOF cannot remove everything: some items will be left behind.')));
   box.appendChild(txt);
   const go = el('button', 'btn');
   go.appendChild(el('span', '', t('Restart as administrator')));
@@ -2243,8 +2243,11 @@ function setAdmin(ok) {
   p.className = 'admin' + (ok ? '' : ' limited');
   // The pill is in the title bar, so it says one short thing. The sentence that explains it
   // lives in the banner inside the window, where it has room and cannot reach the controls.
-  $('span', p).textContent = ok ? t('Administrator') : t('No admin');
+  // The pill carries the state as a colour, not as words: the banner inside the window is the
+  // one place that says it, so it is not said twice on the same screen.
+  $('span', p).textContent = '';
   p.title = ok ? t('Administrator') : t('Running without admin — click to restart');
+  p.setAttribute('aria-label', ok ? t('Administrator') : t('No admin'));
   renderBanner();
   p.onclick = async () => {
     if (ok) return;
