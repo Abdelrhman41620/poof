@@ -196,6 +196,76 @@ async function main() {
         }).catch(() => '');
         say('arabic: after calling setLanguage directly, lang is ' + lang);
       }
+      // One program has to be selected for the detail panel to have anything to show, and the
+      // panel is where two of the three bidi faults were.
+      await page.evaluate(() => { const r = document.querySelector('.row'); if (r) r.click(); });
+      await page.waitForTimeout(600);
+
+      // Two measurements, both properties of the rendered text rather than of the source: a
+      // Latin string has to keep its own order, and no element that draws Arabic letters may
+      // compute a left-to-right direction, because that draws the word backwards ("مارس" as
+      // "سرام"). The second one catches the whole family, not just the case that was reported.
+      await page.evaluate(() => {
+        window.__rigWords = (el) => {
+          const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          let node = null;
+          while (w.nextNode()) { if ((w.currentNode.nodeValue || '').trim()) { node = w.currentNode; break; } }
+          if (!node) return [];
+          const re = /\S+/g; let m; const parts = [];
+          while ((m = re.exec(node.nodeValue))) {
+            const r = document.createRange(); r.setStart(node, m.index); r.setEnd(node, m.index + m[0].length);
+            parts.push({ w: m[0], left: r.getBoundingClientRect().left });
+          }
+          return parts.sort((a, b) => a.left - b.left);
+        };
+        window.__rigLatin = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return { sel, ok: false, why: 'no element' };
+          const parts = window.__rigWords(el);
+          if (parts.length < 2) return { sel, ok: false, why: 'nothing to measure' };
+          const st = getComputedStyle(el);
+          return { sel, ok: parts[0].left < parts[parts.length - 1].left, order: parts.map((p) => p.w).join(' '), dir: st.direction, bidi: st.unicodeBidi };
+        };
+        window.__rigDate = (sel) => {
+          for (const el of Array.from(document.querySelectorAll(sel))) {
+            const parts = window.__rigWords(el);
+            if (parts.length !== 3) continue;
+            // Read right to left the day comes first, so on the screen it is the rightmost word.
+            const [a, b, c] = parts;
+            const ok = /^\d{1,2}$/.test(c.w) && /\D/.test(b.w) && /^\d{4}$/.test(a.w);
+            return { ok, words: parts.map((p) => p.w).join(' '), why: ok ? '' : 'it does not read day, month, year' };
+          }
+          return { ok: false, why: 'no dated element matched ' + sel };
+        };
+      });
+
+      const ar = await page.evaluate(() => ({
+        rowName: window.__rigLatin('.row .nm-txt b'),
+        detailName: window.__rigLatin('.detail h2'),
+        detailLocation: window.__rigLatin('.detail .kv:last-of-type span:last-child'),
+        rowDate: window.__rigDate('.row .c.when'),
+        subDate: window.__rigDate('.detail .sub .when'),
+        arabicLtr: (() => {
+          const bad = [];
+          document.querySelectorAll('body *').forEach((el) => {
+            const direct = Array.from(el.childNodes).some((n) => n.nodeType === 3 && /[\u0600-\u06FF]/.test(n.nodeValue || ''));
+            if (!direct) return;
+            if (getComputedStyle(el).direction === 'ltr') bad.push({ what: el.className || el.tagName, text: (el.textContent || '').trim().slice(0, 24) });
+          });
+          return bad;
+        })()
+      }));
+      say('arabic: measured ' + JSON.stringify(ar));
+      for (const k of ['rowName', 'detailName', 'detailLocation']) {
+        if (!ar[k] || !ar[k].ok) report.failures.push({ step: '14-arabic-library', error: 'Latin text is reordered in the ' + k + ': ' + JSON.stringify(ar[k]) });
+      }
+      for (const k of ['rowDate', 'subDate']) {
+        if (!ar[k] || !ar[k].ok) report.failures.push({ step: '14-arabic-library', error: 'the ' + k + ' is wrong: ' + JSON.stringify(ar[k]) });
+      }
+      if (ar.arabicLtr.length) {
+        report.failures.push({ step: '14-arabic-library', error: 'Arabic is drawn in a left-to-right box, which reverses its letters: ' + JSON.stringify(ar.arabicLtr) });
+      }
+
       await view('library:all');
       await shot('14-arabic-library', 'Arabic: the library, right to left, every label translated',
         () => {
@@ -206,11 +276,26 @@ async function main() {
           if (!rail) return false;
           const r = rail.getBoundingClientRect();
           if (r.left < window.innerWidth / 2) return false;
-          // A Latin program name must keep its beginning: its text container is isolated ltr.
-          const names = Array.from(document.querySelectorAll('.row .n > div, .row b'));
-          return names.every((el) => getComputedStyle(el).direction === 'ltr');
+          // No name may be cut at its front: that is what a Latin string reordered by the bidi
+          // algorithm looks like when it is truncated.
+          const cut = Array.from(document.querySelectorAll('.row .nm-txt, .row .c, .detail h2, .detail .sub, .detail .kv span:last-child'))
+            .filter((el) => (el.textContent || '').trim().indexOf('\u2026') === 0);
+          return cut.length === 0;
         });
       await view('sweep');
+      // The size cell is a number and its unit, and in Arabic the unit is a word: it must not
+      // still be the Latin one, which is what rendered as "B 144" instead of "144 B".
+      const units = await page.evaluate(() => {
+        const cells = Array.from(document.querySelectorAll('.sw-row .v, .tile em, .detail .stat b'));
+        const latin = cells.map((el) => (el.textContent || '').trim()).filter((t) => t && /(^|[\s\d])(KB|MB|GB|TB|B)$/.test(t));
+        return { checked: cells.length, latin };
+      });
+      say('arabic sweep: byte units ' + JSON.stringify(units));
+      if (!units.checked) {
+        report.failures.push({ step: '15-arabic-sweep', error: 'no size cell on the sweep screen, so the unit was not checked' });
+      } else if (units.latin.length) {
+        report.failures.push({ step: '15-arabic-sweep', error: 'a byte size still uses a Latin unit in Arabic: ' + JSON.stringify(units.latin) });
+      }
       await shot('15-arabic-sweep', 'Arabic: the sweep screen and its result',
         () => document.documentElement.lang === 'ar' && /[\u0600-\u06FF]/.test(document.body.textContent || ''));
       await clickText(/English/);

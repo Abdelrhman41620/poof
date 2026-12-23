@@ -79,14 +79,21 @@ function applyDirection() {
 function fmtBytes(n) {
   const v = Number(n) || 0;
   if (!v) return '—';
-  const u = ['B', t('KB'), t('MB'), t('GB'), 'TB'];
+  // Every unit goes through the table: a bare Latin B in Arabic is what made "144 B" read as "B 144".
+  const u = [t('B'), t('KB'), t('MB'), t('GB'), t('TB')];
   let i = 0, x = v;
   while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }
   return (i === 0 ? x : x.toFixed(x < 10 ? 1 : 0)) + ' ' + u[i];
 }
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/* An installed date is a date, so it is written in the language the window is in. The day and
+ * the year are numbers either way; only the month is a word. */
 function fmtDate(s) {
   const v = String(s || '');
-  if (/^\d{8}$/.test(v)) return v.slice(6, 8) + ' ' + ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+v.slice(4, 6)] + ' ' + v.slice(0, 4);
+  if (/^\d{8}$/.test(v)) {
+    const m = MONTHS[+v.slice(4, 6) - 1] || '';
+    return v.slice(6, 8) + ' ' + (m ? t(m) : '') + ' ' + v.slice(0, 4);
+  }
   return v || '—';
 }
 function initials(name) {
@@ -339,19 +346,17 @@ function appRow(app, i) {
     });
   }
   nm.appendChild(ic);
-  const txt = el('div');
   // Names, publishers and versions are Latin text whatever the interface language is. In a
   // right-to-left row an unisolated string is cut at its start, so the row showed
   // "rosoft Office LTSC Professional Plus 2021" instead of "Microsoft Office ...".
-  txt.dir = 'ltr';
+  const txt = el('div', 'nm-txt');
   txt.appendChild(el('b', '', app.name));
   txt.appendChild(el('small', '', (app.publisher || t('Unknown publisher')) + (app.version ? ' · ' + app.version : '')));
   nm.appendChild(txt);
 
   row.appendChild(nm);
   row.appendChild(el('div', 'c', fmtBytes(app.sizeBytes)));
-  const when = el('div', 'c', fmtDate(app.installDate));
-  when.dir = 'ltr';
+  const when = el('div', 'c when', fmtDate(app.installDate));
   row.appendChild(when);
   row.onclick = () => { S.selected = app; renderMain(); renderDetail(); };
   row.ondblclick = () => openReview([app]);
@@ -375,7 +380,12 @@ function renderDetail() {
   if (app.iconUrl) { big.textContent = ''; const img = el('img'); img.src = app.iconUrl; big.appendChild(img); }
   card.appendChild(big);
   card.appendChild(el('h2', '', app.name));
-  card.appendChild(el('div', 'sub', (app.publisher || t('Unknown publisher')) + ' · ' + fmtDate(app.installDate)));
+  const sub = el('div', 'sub');
+  sub.appendChild(el('span', '', (app.publisher || t('Unknown publisher')) + ' · '));
+  // The date is its own element so its day, month and year cannot be reordered around each
+  // other: a month name is a right-to-left word sitting between two numbers.
+  sub.appendChild(el('span', 'when', fmtDate(app.installDate)));
+  card.appendChild(sub);
 
   const stats = el('div', 'stats');
   const st = (v, l) => { const s = el('div', 'stat'); s.appendChild(el('b', '', v)); s.appendChild(el('span', '', l)); stats.appendChild(s); };
