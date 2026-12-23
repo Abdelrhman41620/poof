@@ -1829,7 +1829,6 @@ async function saveSettings() {
 
 /* The language switch re-renders what is on screen, in the new language, without a reload. */
 async function setLanguage(lang) {
-  if (S.settings.language === lang) return;
   S.settings.language = lang;
   applyDirection();
   await saveSettings();
