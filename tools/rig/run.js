@@ -1019,16 +1019,26 @@ async function main() {
     // The anti-cheat state, said in the window before anything is pressed. Both states: the game
     // open (standing down) and merely installed (not standing down).
     try {
-      await page.evaluate(() => window.__rigGuard && window.__rigGuard('active'));
-      await page.waitForTimeout(500);
-      const active = await page.evaluate(() => {
+      // The window re-reads the guard on its own timer, and on this machine that read answers
+      // "no Vanguard", which would wipe the state before the photograph. Set it and read it in
+      // one pass, and put it back if the timer got in between.
+      const setGuard = async (state) => page.evaluate((st) => {
+        if (window.__rigGuard) window.__rigGuard(st);
         const b = document.getElementById('banner');
         return { hidden: !b || b.hidden, text: b ? (b.textContent || '').trim() : '' };
-      });
+      }, state);
+      let active = await setGuard('active');
+      for (let i = 0; i < 6 && (active.hidden || !active.text); i++) {
+        await page.waitForTimeout(120);
+        active = await setGuard('active');
+      }
       if (active.hidden || !active.text) report.failures.push({ step: '27-guard-active', error: 'the banner did not show the anti-cheat state' });
       await shot('27-guard-active', 'the anti-cheat state up front, before anything is pressed: the game is open, so POOF stands down for process stops and Riot files only');
-      await page.evaluate(() => window.__rigGuard && window.__rigGuard('loaded'));
-      await page.waitForTimeout(400);
+      let loaded = await setGuard('loaded');
+      for (let i = 0; i < 6 && (loaded.hidden || !loaded.text); i++) {
+        await page.waitForTimeout(120);
+        loaded = await setGuard('loaded');
+      }
       await shot('27b-guard-loaded', 'the same machine with the game closed: Vanguard is installed and loaded, and POOF is not standing down');
       await page.evaluate(() => window.__rigGuard && window.__rigGuard(''));
       await page.waitForTimeout(300);
