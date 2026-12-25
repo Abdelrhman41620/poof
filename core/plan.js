@@ -265,9 +265,21 @@ function buildPlan(app, scan, opts = {}) {
   // what the person can do instead.
   const actionable = steps.filter((step) => step.selected !== false && (!step.items || step.items.some((i) => i.selected !== false)));
   const nothingToDo = actionable.length === 0;
+  // Why, in a word the screen can translate: no uninstaller at all, an uninstaller but no folder,
+  // or a record whose folder is gone from the disk (a ghost).
+  let noTargetReason = '';
+  if (nothingToDo) {
+    const hasUninstaller = !!(app.uninstallString || app.quietUninstallString || msiProductCode(app));
+    const saidWhere = String(app.installLocation || '').trim();
+    if (!hasUninstaller && !saidWhere) noTargetReason = 'no-uninstaller';
+    else if (!hasUninstaller) noTargetReason = 'no-uninstaller';
+    else if (!saidWhere) noTargetReason = 'no-folder';
+    else noTargetReason = 'ghost';
+  }
 
   return {
     nothingToDo,
+    noTargetReason,
     target: target ? { path: target.path, kind: target.kind, from: target.from, guess: !!target.guess } : null,
     app: {
       id: app.id, name: app.name, version: app.version, publisher: app.publisher,

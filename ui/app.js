@@ -1833,7 +1833,28 @@ async function cleanSweep() {
       sum.appendChild(row);
     }
     b.appendChild(sum);
-    if (r && r.skippedUninstall) b.appendChild(el('div', 'plog', r.skippedUninstall + ' unused app(s) were left for the library'));
+    // An app row is not a leftover to delete: it is a program to remove, and that is a different
+    // screen with a different job. It is named here with the way to it, never dropped in silence.
+    const appsLeft = (r && r.appsToRemove) || [];
+    if (appsLeft.length) {
+      const line = el('div', 'plog');
+      line.appendChild(el('div', '', t('{n} of these are programs, not leftovers. Removing a program is done from All programs, where POOF runs its uninstaller and checks what it left behind.', { n: appsLeft.length })));
+      const go = el('button', 'btn');
+      go.appendChild(el('span', '', t('Remove them in All programs')));
+      go.onclick = async () => {
+        closeModal();
+        setView('library');
+        const ids = new Set(appsLeft.map((a) => String(a.id)));
+        const records = (S.apps || []).filter((a) => ids.has(String(a.id)));
+        if (records.length) openReview(records);
+        else { toast(t('Those programs are not in the list any more; rescan and try again.')); loadApps(true); }
+      };
+      line.appendChild(go);
+      b.appendChild(line);
+    }
+    if (r && r.guardHeld && r.guardHeld.length) {
+      b.appendChild(el('div', 'plog r', t('{n} items belong to Riot, and the game is open, so POOF left them alone.', { n: r.guardHeld.length })));
+    }
     const f = $('#mFoot');
     f.innerHTML = '';
     const ok = el('button', 'btn primary', t('Done'));
@@ -2239,7 +2260,13 @@ async function openReview(apps) {
 function renderNothingToActOn(plans) {
   const names = plans.map((p) => (p.app && p.app.name) || '').filter(Boolean);
   $('#mTitle').textContent = names.length === 1 ? names[0] : count(names.length, 'programs');
-  $('#mSub').textContent = t('This entry has no folder and no uninstaller on this machine.');
+  const why = plans.map((p) => p.noTargetReason).filter(Boolean)[0] || 'no-uninstaller';
+  const WHY = {
+    'no-uninstaller': t('This entry has no uninstaller, so there is no way to remove it the way its installer would.'),
+    'no-folder': t('This entry has an uninstaller but records no folder, and nothing of it is on the disk.'),
+    'ghost': t('The folder this entry records is not on the disk any more: what is left is its registry record.')
+  };
+  $('#mSub').textContent = WHY[why] || t('This entry has no folder and no uninstaller on this machine.');
   const body = $('#mBody');
   body.innerHTML = '';
   const box = el('div', 'plog');
@@ -2252,6 +2279,27 @@ function renderNothingToActOn(plans) {
   const tip1 = el('div', 'item');
   tip1.appendChild(el('div', 'txt', t('If you know the file or folder, drop it on the window or use Browse, and POOF deletes it with the same checks.')));
   sec.appendChild(tip1);
+  const keyPath = (plans[0] && plans[0].app && plans[0].app.keyPath) || '';
+  if (keyPath) {
+    const tip3 = el('div', 'item');
+    const txt3 = el('div', 'txt', t('Or remove just its registry entry, so Windows stops listing a program that is not there.'));
+    const open = el('button', 'btn');
+    open.appendChild(el('span', '', t('Remove the entry only')));
+    open.onclick = async () => {
+      open.disabled = true;
+      const r = await api.plan.execute({
+        app: { name: (plans[0].app && plans[0].app.name) || '', keyPath },
+        steps: [{ id: 'registry', kind: 'delete-registry', label: 'Remove the entry', selected: true, items: [{ key: keyPath, view: 'auto', selected: true, risk: 'ok' }] }],
+        options: { restorePoint: false, registryBackup: true, quarantine: false, stopProcesses: false, deferToReboot: false, runUninstaller: false },
+        totals: {}
+      }, { restorePoint: false, registryBackup: true }, S.apps);
+      if (r && r.ok === false && r.empty) toast(t('Nothing was changed'));
+      else { toast(t('Entry removed')); closeModal(); loadApps(true); }
+    };
+    txt3.appendChild(open);
+    tip3.appendChild(txt3);
+    sec.appendChild(tip3);
+  }
   const tip2 = el('div', 'item');
   tip2.appendChild(el('div', 'txt', t('If the program really is installed, install it once more so it records its folder, then remove it here.')));
   sec.appendChild(tip2);

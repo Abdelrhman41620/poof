@@ -252,10 +252,19 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
   if (!isWin) throw new Error('not windows');
   const items = Array.isArray(payload.items) ? payload.items : [];
   const g = await guard.check(true);
-  if (g.running) return { blocked: true, reason: guard.blockedMessage(g), guard: g };
+  // A sweep of caches and leftovers has nothing to do with the game. Only a ticked item that is
+  // Riot's own is held back, and it is named.
+  const riotItems = g.active ? items.filter((i) => i.path && guard.isRiotPath(i.path)) : [];
+  if (g.active && riotItems.length && riotItems.length === items.length) {
+    return { blocked: true, reason: guard.blockedMessage(g), guard: g };
+  }
   const confirmedDanger = !!(payload.options && payload.options.confirmedDanger === true);
-  const usable = items.filter((i) => !(i.risk === 'danger' && !confirmedDanger));
-  const refusedDanger = items.length - usable.length;
+  // Held back for the guard: named in the result, never dropped in silence.
+  const riotHeld = riotItems.map((i) => ({ id: i.id, name: i.name, path: i.path, reason: guard.blockedMessage(g) }));
+  const usable = items
+    .filter((i) => !riotItems.includes(i))
+    .filter((i) => !(i.risk === 'danger' && !confirmedDanger));
+  const refusedDanger = items.length - usable.length - riotHeld.length;
   const uninstallItems = usable.filter((i) => i.action === 'uninstall');
   const pathItems = usable.filter((i) => i.action === 'delete-path' && i.path);
   const keyItems = usable.filter((i) => i.action === 'delete-key' && i.key);
@@ -314,8 +323,14 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
       }))
     });
   }
+  // An app row in the Sweep is not cleanable here, and it is not silently dropped either: the
+  // rows come back by id so the screen can take him to the removal that can actually do it.
+  const appsToRemove = uninstallItems.map((i) => ({ id: i.appId || i.id, name: i.name }));
   if (!plan.steps.length) {
-    return { blocked: false, counts: { deleted: 0, quarantined: 0, failed: 0 }, bytesFreed: 0, skippedUninstall: uninstallItems.length, refusedDanger };
+    return {
+      blocked: false, counts: { deleted: 0, quarantined: 0, failed: 0 }, bytesFreed: 0,
+      appsToRemove, skippedUninstall: appsToRemove.length, refusedDanger, guardHeld: riotHeld
+    };
   }
   const elev = await elevate.detect();
   const result = await runJob('execute-plan', {
@@ -327,8 +342,10 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
   const rep = writeReport(result, plan);
   result.report = rep;
   result.log = runlog.writeRun('sweep-clean', plan, result);
-  result.skippedUninstall = uninstallItems.length;
+  result.skippedUninstall = appsToRemove.length;
+  result.appsToRemove = appsToRemove;
   result.refusedDanger = refusedDanger;
+  if (riotHeld.length) result.guardHeld = riotHeld;
   return result;
 });
 
@@ -417,8 +434,19 @@ ipcMain.handle('files:delete', async (_e, payload = {}) => {
   const list = Array.isArray(payload.paths) ? payload.paths : [];
   if (!list.length) return { ok: false, items: [], error: 'nothing was chosen' };
   const g = await guard.check(true);
-  if (g.running) return { blocked: true, reason: guard.blockedMessage(g), guard: g, items: [] };
-  return deleteTargets(list);
+  // One folder he chose is not the game. Only Riot's own paths are held back, and each one that
+  // is says why; the rest of the list is deleted as asked.
+  const held = g.active ? list.filter((p) => guard.isRiotPath(p)) : [];
+  const allowed = held.length ? list.filter((p) => !guard.isRiotPath(p)) : list;
+  if (!allowed.length) {
+    return { ok: false, blocked: true, reason: guard.blockedMessage(g), guard: g, items: held.map((p) => ({ path: p, status: 'refused', reason: guard.blockedMessage(g) })) };
+  }
+  const out = await deleteTargets(allowed);
+  if (held.length) {
+    out.items = (out.items || []).concat(held.map((p) => ({ path: p, status: 'refused', reason: guard.blockedMessage(g) })));
+    out.guardHeld = held;
+  }
+  return out;
 });
 
 /* ---------------- the small window Explorer opens ----------------
@@ -491,8 +519,9 @@ async function quickPayload() {
 ipcMain.handle('quick:targets', async () => quickPayload());
 ipcMain.handle('quick:delete', async () => {
   const g = await guard.check(true);
-  if (g.running) return { blocked: true, reason: guard.blockedMessage(g) };
-  const r = await deleteTargets(quickList);
+  const list = quickList.filter((p) => !(g.active && guard.isRiotPath(p)));
+  if (!list.length && quickList.length) return { blocked: true, reason: guard.blockedMessage(g) };
+  const r = await deleteTargets(list);
   quickList = [];
   return r;
 });
@@ -693,14 +722,31 @@ ipcMain.handle('plan:build', async (_e, payload = {}) => {
 
 ipcMain.handle('plan:execute', async (_e, payload = {}) => {
   if (!isWin) throw new Error('not windows');
+  const plan = payload.plan;
+  // The guard only stands down for work that collides with the game: stopping processes, or
+  // touching Riot's own files. Removing something unrelated while Valorant is open is allowed,
+  // and the answer to an app removal is never a modal about a game he is not playing.
   const g = await guard.check(true);
-  if (g.running) {
+  const targets = [];
+  for (const step of ((plan && plan.steps) || [])) {
+    for (const it of (step.items || [])) if (it.path) targets.push(it.path);
+  }
+  if (g.active && guard.conflicts(targets)) {
     return { blocked: true, reason: guard.blockedMessage(g), guard: g };
   }
-  const plan = payload.plan;
   const options = payload.options || {};
   for (const step of plan.steps) {
     if (options[step.id] === false) step.selected = false;
+  }
+  // Nothing ticked means nothing to do: no restore point, no run, and a reason the screen can
+  // say. A restore point for a run that removes nothing costs him a checkpoint for nothing.
+  const live = (plan.steps || []).filter((s) => s.selected !== false && (!s.items || s.items.some((i) => i.selected !== false)));
+  if (!live.length) {
+    return {
+      ok: false, empty: true,
+      reason: 'there is nothing ticked in this plan, so nothing was started and no restore point was made',
+      counts: { deleted: 0, quarantined: 0, failed: 0, pending: 0, refused: 0 }, bytesFreed: 0
+    };
   }
   if (options.restorePoint === false) plan.options.restorePoint = false;
   if (options.quarantine === false) plan.options.quarantine = false;

@@ -804,3 +804,58 @@ test('a record that carries its own exe resolves to a real target', { skip: proc
   for (const step of plan.steps) for (const it of (step.items || [])) if (it.path) paths.push(it.path.toLowerCase());
   assert.ok(paths.includes(dir.toLowerCase()), 'the resolved folder is in the plan: ' + paths.join(', '));
 });
+
+
+/* ---------------- 4.7.0: the guard answers about the game, not about an installed service ------- */
+
+test('the anti-cheat guard only protects Riot, and only while the game is open', () => {
+  const guard = require('../core/guard');
+  const pf = (process.env.ProgramFiles || 'C:\\Program Files');
+  const pd = (process.env.ProgramData || 'C:\\ProgramData');
+
+  // Riot's own trees are the ones it protects.
+  assert.equal(guard.isRiotPath(pf + '\\Riot Games\\VALORANT\\live\\ShooterGame.exe'), true);
+  assert.equal(guard.isRiotPath(pf + '\\Riot Vanguard\\vgk.sys'), true);
+  assert.equal(guard.isRiotPath(pd + '\\Riot Games\\RiotClientInstalls.json'), true);
+
+  // Everything else is not its business, however installed the machine is.
+  assert.equal(guard.isRiotPath(pf + '\\Some App\\app.exe'), false);
+  assert.equal(guard.isRiotPath('C:\\Users\\someone\\Downloads\\Screenbox'), false);
+  assert.equal(guard.conflicts([pf + '\\Some App', 'C:\\Users\\someone\\Downloads\\x']), false);
+  assert.equal(guard.conflicts([pf + '\\Some App', pf + '\\Riot Games\\VALORANT']), true);
+});
+
+test('a boot-start anti-cheat service is not "the game is open"', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'ps', 'vanguard.ps1'), 'utf8');
+  // The service state answers whether Vanguard is installed, and vgc/vgk are boot-start, so it
+  // is Running on any machine with Valorant on it. Activity is the game and its client only.
+  assert.ok(src.includes('active'), 'the script must report activity separately from being loaded');
+  assert.ok(src.includes('loaded'), 'being loaded is its own fact');
+  const processLine = src.split('\n').find((l) => l.includes('Get-Process')) || '';
+  assert.ok(/VALORANT-Win64-Shipping/.test(src), 'the game process is the signal');
+  assert.ok(!/foreach \(\$p in @\([^)]*'vgc'/.test(src), 'the vgc service process is not a game');
+  assert.ok(!/foreach \(\$p in @\([^)]*'vgk'/.test(src), 'the vgk driver process is not a game');
+  assert.ok(!/if \(\$svc\.Status -eq 'Running'\) \{ \$out\.running/.test(src), 'a running boot-start service must not set running');
+});
+
+test('a driver is never handed to the reboot queue', () => {
+  const safety = require('../core/safety');
+  const pf = (process.env.ProgramFiles || 'C:\\Program Files');
+  const g = safety.refuseForQueue(pf + '\\Some App\\driver.sys');
+  assert.ok(g, 'a .sys must not reach the boot queue');
+  assert.equal(g.code, 'driver');
+  assert.equal(safety.refuseForQueue(pf + '\\Some App\\app.exe'), null);
+});
+
+test('the screen is told which reason a record cannot be acted on', () => {
+  const { buildPlan } = require('../core/plan');
+  const empty = { paths: [], keys: [], services: [], tasks: [], startup: [], shortcuts: [] };
+  const none = buildPlan({ id: 'x', name: 'Ghost' }, empty, {});
+  assert.equal(none.nothingToDo, true);
+  assert.equal(none.noTargetReason, 'no-uninstaller');
+  // A record that has an uninstaller can be acted on: running it is the removal, folder or no
+  // folder, so it is a plan and the screen opens normally.
+  const withUninstaller = buildPlan({ id: 'y', name: 'Gone', uninstallString: '"C:\\Nope\\uninstall.exe"' }, empty, {});
+  assert.equal(withUninstaller.nothingToDo, false);
+  assert.ok(withUninstaller.steps.some((st) => st.kind === 'run-uninstaller'));
+});

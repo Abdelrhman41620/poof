@@ -104,8 +104,8 @@ function assessPath(target, opts = {}) {
     return { ...out, level: 'danger', reason: 'Windows needs this file to start.', code: 'bootfile' };
   }
   for (const root of CRITICAL_ROOTS) {
-    if (n === root.p) return { ...out, level: 'danger', reason: 'This is ' + root.label + '. Windows lives there.', code: 'rootlabel', args: { label: root.label } };
-    if (isInside(root.p, n)) return { ...out, level: 'danger', reason: 'Removing this would remove ' + root.label + ' as well.', code: 'insideroot', args: { label: root.label } };
+    if (n === root.p) return { ...out, level: 'danger', refuse: true, reason: 'This is ' + root.label + '. Windows lives there.', code: 'rootlabel', args: { label: root.label } };
+    if (isInside(root.p, n)) return { ...out, level: 'danger', refuse: true, reason: 'Removing this would remove ' + root.label + ' as well.', code: 'insideroot', args: { label: root.label } };
   }
   // Refused, not warned about: nothing under these trees is ever removed or queued, so the
   // person never sees a tick box for something POOF is not going to do.
@@ -191,7 +191,15 @@ function refuseForQueue(p) {
   const raw = String(p || '').trim();
   if (!raw) return { level: 'invalid', refuse: true, reason: 'nothing to remove', code: 'nothing' };
   const g = assessPath(raw);
-  return g.refuse ? g : null;
+  if (g.refuse) return g;
+  // A driver is never deleted at the next boot. A .sys that is loaded is exactly the file whose
+  // removal at boot leaves a machine without a device, and a .sys that is not loaded has no
+  // reason to be handled by Windows rather than now. POOF deletes a program's driver with the
+  // program, in place, where it can put it back - not through the boot queue.
+  if (/\.(sys|drv)$/i.test(raw)) {
+    return { ...g, refuse: true, code: 'driver', reason: 'This is a driver. POOF does not hand a driver to Windows to delete at the next start.' };
+  }
+  return null;
 }
 
 module.exports = { assessPath, assessRegKey, refuseForQueue, norm, isInside, CRITICAL_ROOTS, PROTECTED_TREES };
