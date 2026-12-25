@@ -442,7 +442,7 @@ async function openQuick(targets) {
   }
   // The window is only as tall as what it has to show: one file is a small panel, six files
   // is a taller one, and neither leaves a field of empty space under the buttons.
-  const height = Math.min(560, 232 + Math.max(1, quickList.length) * 68);
+  const height = Math.min(560, 214 + Math.max(1, quickList.length) * 64);
   quickWin = new BrowserWindow({
     width: 520,
     height,

@@ -538,6 +538,7 @@ window.POOF_AR = {
   'Files': 'الملفات',
   'Explorer': 'إكسبلورر',
   'Folder': 'فولدر',
+  'Nothing is left behind.': 'مفيش أي حاجة سايبة وراها.',
   'Anything you bring here is deleted for good: no Recycle Bin, no leftovers.': 'أي حاجة تجيبها هنا بتتمسح نهائي: مفيش سلة محذوفات ومفيش بقايا.',
   'Drag files or folders onto this window': 'اسحب ملفات أو فولدرات على الشباك',
   'They are removed from the disk the moment you confirm. Anything Windows needs is refused, not touched.': 'بتتشال من الهارد أول ما تأكد. أي حاجة ويندوز محتاجها بترفض ومش بتتلمس.',
