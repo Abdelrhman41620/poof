@@ -637,18 +637,30 @@ ipcMain.handle('update:install', async () => {
   if (st.downloadedKind === 'app') {
     // The app files only: no installer, no runtime download. A per-machine install cannot
     // write into Program Files from here, so that case goes through the elevated helper.
+    //
+    // What the helper needs goes in a file, never on the command line. PowerShell's
+    // Start-Process joins an argument list with plain spaces and quotes nothing, so a path
+    // like "C:\Program Files\POOF\resources\app" arrives as two arguments - the helper used
+    // to read "C:\Program" and fail with "the app folder could not be moved aside".
+    update.writeRequest({ file: st.downloadedFile, appDir, sha256: st.downloadedSha256, pid: process.pid });
     const writable = update.canWrite(appDir);
     if (!writable) {
-      const r = await update.spawnElevated(process.execPath, ['--apply-app-update', st.downloadedFile, appDir]);
-      if (!r.ok) return { ok: false, error: r.error || 'the elevated helper could not start' };
+      const r = await update.spawnElevated(process.execPath, ['--apply-app-update']);
+      if (!r.ok) {
+        update.clearRequest();
+        return { ok: false, error: r.error || 'the elevated helper could not start' };
+      }
     } else {
       try {
-        spawn(process.execPath, ['--apply-app-update', st.downloadedFile, appDir], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+        spawn(process.execPath, ['--apply-app-update'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
       } catch (e) {
+        update.clearRequest();
         return { ok: false, error: String((e && e.message) || e) };
       }
     }
     pushUpdate({ type: 'installing' });
+    // Quitting here is part of the update: the helper waits for this process to be gone before
+    // it moves the app folder, so the old build is never reading files that are being replaced.
     setTimeout(() => app.exit(0), 300);
     return { ok: true, kind: 'app', elevated: !writable };
   }
@@ -1206,14 +1218,25 @@ if (cli.maybeRun(process.argv)) {
   });
 } else if (process.argv.includes('--apply-app-update')) {
   const idx = process.argv.indexOf('--apply-app-update');
-  const file = process.argv[idx + 1];
-  const dir = process.argv[idx + 2] || app.getAppPath();
+  // The request file is the source of truth. The two argv values are still read for a build
+  // that was already on a machine before this one, whose app cannot write a request.
+  const req = update.readRequest();
+  const file = req.file || process.argv[idx + 1];
+  const dir = req.appDir || process.argv[idx + 2] || app.getAppPath();
   app.whenReady().then(async () => {
+    // The window that asked for this quits as part of pressing Install. Wait for it, so the old
+    // build is never reading the files being replaced, and never waits forever if it is stuck.
+    const gone = await update.waitForExit(req.pid, 20000);
     const r = await update.installApp(file, dir);
+    update.clearRequest();
     // Either way POOF comes back: on success it is the new build, on failure it is the old
-    // one, with a note waiting for him that says the update did not land.
-    if (!r || !r.ok) update.noteFailure((r && r.error) || 'the update did not complete');
-    else downloads.pruneExcept(file);
+    // one, with a note waiting for him that says why in its own words.
+    if (!r || !r.ok) {
+      update.noteFailure(((r && r.error) || 'the update did not complete') +
+        (gone.ok ? '' : ' (the old POOF did not close, so its files were still in use)'));
+    } else {
+      downloads.pruneExcept(file);
+    }
     try { spawn(process.execPath, [], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (_) {}
     app.exit(r && r.ok ? 0 : 1);
   });

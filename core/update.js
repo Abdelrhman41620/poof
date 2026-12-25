@@ -29,6 +29,61 @@ function readState() {
   try { return JSON.parse(fs.readFileSync(stateFile(), 'utf8')) || {}; } catch (_) { return {}; }
 }
 
+/**
+ * The request the elevated helper works from. It is a file, not a command line, because a path
+ * with a space in it cannot survive the trip: PowerShell's Start-Process joins an argument list
+ * with plain spaces and quotes nothing, so "C:\Program Files\POOF\resources\app" arrives as two
+ * arguments and the helper used to get "C:\Program". The helper reads this file instead and the
+ * command line carries one flag with no spaces in it.
+ */
+function requestFile() {
+  return path.join(paths.base, 'update-request.json');
+}
+
+function writeRequest(request) {
+  paths.ensure();
+  const data = {
+    at: new Date().toISOString(),
+    file: String(request.file || ''),
+    appDir: String(request.appDir || ''),
+    sha256: String(request.sha256 || ''),
+    pid: Number(request.pid) || 0
+  };
+  fs.writeFileSync(requestFile(), JSON.stringify(data, null, 2), 'utf8');
+  return data;
+}
+
+function readRequest() {
+  try { return JSON.parse(fs.readFileSync(requestFile(), 'utf8')) || {}; } catch (_) { return {}; }
+}
+
+function clearRequest() {
+  try { fs.rmSync(requestFile(), { force: true }); } catch (_) {}
+}
+
+/** Wait for a process to be gone. The old build has to be off the files before they are moved. */
+function waitForExit(pid, ms) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const done = (ok) => resolve({ ok, pid: Number(pid) || 0, waited: Date.now() - started });
+    if (!Number(pid)) return done(true);
+    const tick = () => {
+      let alive = false;
+      try {
+        process.kill(pid, 0);
+        alive = true;
+      } catch (e) {
+        // EPERM means it is there and we may not signal it; anything else means it is gone.
+        alive = !!(e && e.code === 'EPERM');
+      }
+      if (!alive) return done(true);
+      if (Date.now() - started >= ms) return done(false);
+      setTimeout(tick, 250);
+    };
+    tick();
+  });
+}
+
 function writeState(patch) {
   paths.ensure();
   const next = Object.assign(readState(), patch);
@@ -497,6 +552,12 @@ async function installApp(file, appDir) {
   const st = readState();
   if (!file || !fs.existsSync(file)) return { ok: false, error: 'the update is not on disk' };
   if (!st.downloadedSha256) return { ok: false, error: 'this file was never verified' };
+  // Never move a folder that is not POOF. A cut path once pointed this at C:\Program, and the
+  // only thing that stopped it was that no such folder existed.
+  const dir = appDir ? path.resolve(String(appDir)) : '';
+  if (!dir || !fs.existsSync(path.join(dir, 'package.json')) || !fs.existsSync(path.join(dir, 'core', 'update.js'))) {
+    return { ok: false, error: 'that is not the POOF app folder: ' + (dir || '(empty)'), stage: 'guard' };
+  }
   let hash;
   try { hash = await hashFile(file); } catch (e) { return { ok: false, error: 'the update could not be read: ' + ((e && e.message) || e) }; }
   if (hash !== st.downloadedSha256) return { ok: false, error: 'the update changed on disk after it was verified' };
@@ -504,8 +565,8 @@ async function installApp(file, appDir) {
   // Never unpack over the running app. It goes into a sibling folder, is checked, and only
   // then is the old folder moved aside. A failure at any step puts the old one back, so a
   // half-written update can never be what starts next.
-  const next = appDir + '.new';
-  const previous = appDir + '.old';
+  const next = dir + '.new';
+  const previous = dir + '.old';
   const cleanup = (dir) => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} };
 
   cleanup(next);
@@ -520,18 +581,29 @@ async function installApp(file, appDir) {
       if (!fs.existsSync(path.join(next, need))) throw new Error('the update is missing ' + need);
     }
     cleanup(previous);
-    try {
-      fs.renameSync(appDir, previous);
-    } catch (e) {
+    // The old build may still be closing. A rename that fails because a file is briefly open is
+    // retried before it is called a failure.
+    let moved = null;
+    for (let i = 0; i < 10; i++) {
+      try {
+        fs.renameSync(dir, previous);
+        moved = null;
+        break;
+      } catch (e) {
+        moved = e;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+    if (moved) {
       cleanup(next);
-      return { ok: false, error: 'the app folder could not be moved aside: ' + ((e && e.message) || e), stage: 'swap' };
+      return { ok: false, error: 'the app folder could not be moved aside: ' + ((moved && moved.message) || moved), stage: 'swap' };
     }
     try {
-      fs.renameSync(next, appDir);
+      fs.renameSync(next, dir);
     } catch (e) {
       // Put the old build back where it was. This is the step that keeps POOF working, so it
       // is tried three ways and its failure is reported, never swallowed.
-      const restore = restoreTree(previous, appDir);
+      const restore = restoreTree(previous, dir);
       cleanup(next);
       return {
         ok: false,
@@ -540,7 +612,7 @@ async function installApp(file, appDir) {
         restored: restore.ok
       };
     }
-    return { ok: true, files: out.files.length, bytes: out.bytes, dir: appDir, previous };
+    return { ok: true, files: out.files.length, bytes: out.bytes, dir, previous };
   } catch (e) {
     cleanup(next);
     return { ok: false, error: 'the update could not be unpacked: ' + ((e && e.message) || e), stage: 'extract' };
@@ -585,18 +657,65 @@ function takeFailure() {
   } catch (_) { return null; }
 }
 
-/** Start a helper as administrator: a per-machine install needs it to write into its own folder. */
+/**
+ * Start a helper as administrator. Nothing with a space in it is put on the command line: the
+ * PowerShell is sent as -EncodedCommand (base64 UTF-16LE), so no quoting rule of any shell
+ * applies, and the helper's arguments live in update-request.json instead of in the line.
+ *
+ * It does not wait. PowerShell's -Wait also waits for the processes the helper starts, so a
+ * helper that relaunches POOF never returns and the window hangs on "installing".
+ */
 function spawnElevated(exe, args) {
-  const ps = 'Start-Process -FilePath ' + JSON.stringify(exe) + ' -ArgumentList ' +
-    JSON.stringify(args.map((a) => '"' + String(a).replace(/"/g, '\"') + '"').join(' ')) + ' -Verb RunAs -WindowStyle Hidden';
   return new Promise((resolve) => {
+    let child;
     try {
-      const child = require('child_process').spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, stdio: 'ignore' });
-      child.on('error', (e) => resolve({ ok: false, error: String((e && e.message) || e) }));
-      child.on('close', (code) => resolve({ ok: code === 0, code, error: code === 0 ? '' : 'the elevated helper exited with ' + code }));
+      const psQuote = (s) => "'" + String(s).replace(/'/g, "''") + "'";
+      const commandLine = (args || []).map((a) => '"' + String(a).replace(/"/g, '\\"') + '"').join(' ');
+      const script = [
+        "$ErrorActionPreference = 'Stop'",
+        'try {',
+        '  $p = Start-Process -FilePath ' + psQuote(exe) +
+          (commandLine ? ' -ArgumentList ' + psQuote(commandLine) : '') +
+          ' -Verb RunAs -PassThru',
+        "  Write-Output ('started:' + $p.Id)",
+        '  exit 0',
+        '} catch {',
+        "  Write-Output ('refused:' + $_.Exception.Message)",
+        '  exit 2',
+        '}'
+      ].join('\r\n');
+      const encoded = Buffer.from(script, 'utf16le').toString('base64');
+      child = require('child_process').spawn('powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true });
     } catch (e) {
-      resolve({ ok: false, error: String((e && e.message) || e) });
+      return resolve({ ok: false, error: String((e && e.message) || e) });
     }
+    // stdout carries the one line this launcher writes. stderr is only used when stdout has
+    // nothing useful, because PowerShell puts its own progress noise there as CLIXML.
+    let out = '';
+    let err = '';
+    if (child.stdout) child.stdout.on('data', (c) => { out += String(c); });
+    if (child.stderr) child.stderr.on('data', (c) => { err += String(c); });
+    child.on('error', (e) => resolve({ ok: false, error: String((e && e.message) || e) }));
+    child.on('close', (code) => {
+      const text = (out.trim() || (/started:\d+|refused:/.test(err) ? err.trim() : ''));
+      const noise = err.replace(/<Objs[\s\S]*$/m, '').trim();
+      const refused = /refused:([\s\S]*)/.exec(text);
+      if (refused) {
+        return resolve({
+          ok: false,
+          refused: true,
+          code,
+          error: 'Windows did not allow the administrator prompt: ' + refused[1].trim()
+        });
+      }
+      if (code !== 0) {
+        const detail = text || noise;
+        return resolve({ ok: false, code, error: 'the administrator prompt closed without starting the update' + (detail ? ': ' + detail : '') });
+      }
+      const started = /started:(\d+)/.exec(text);
+      resolve({ ok: true, pid: started ? Number(started[1]) : 0, output: text });
+    });
   });
 }
 
@@ -605,4 +724,4 @@ function cancel() {
   cancel.flag = true;
 }
 
-module.exports = { check, dot, download, install, installApp, cleanupPrevious, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS, pickAssets, head, latestTag, liveCheck, tagFromUrl, LATEST_PAGE };
+module.exports = { check, dot, download, install, installApp, cleanupPrevious, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS, pickAssets, head, latestTag, liveCheck, tagFromUrl, LATEST_PAGE, requestFile, writeRequest, readRequest, clearRequest, waitForExit };
