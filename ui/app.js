@@ -2267,6 +2267,9 @@ function renderNothingToActOn(plans) {
     'ghost': t('The folder this entry records is not on the disk any more: what is left is its registry record.')
   };
   $('#mSub').textContent = WHY[why] || t('This entry has no folder and no uninstaller on this machine.');
+  // The reason on the element itself, so a check can tell which of the three it is without
+  // reading either language's words.
+  $('#mSub').dataset.why = why;
   const body = $('#mBody');
   body.innerHTML = '';
   const box = el('div', 'plog');

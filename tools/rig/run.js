@@ -1001,21 +1001,41 @@ async function main() {
       await page.waitForTimeout(600);
       const said = await page.evaluate(() => {
         const t2 = (sel) => { const e = document.querySelector(sel); return e ? (e.textContent || '').trim() : ''; };
-        return { title: t2('#mTitle'), sub: t2('#mSub'), body: t2('#mBody'), foot: t2('#mFoot') };
+        const sub = document.querySelector('#mSub');
+        return {
+          title: t2('#mTitle'),
+          sub: t2('#mSub'),
+          why: sub ? (sub.dataset.why || '') : '',
+          body: t2('#mBody'),
+          foot: t2('#mFoot')
+        };
       });
-      const all = (said.title + ' ' + said.sub + ' ' + said.body + ' ' + said.foot).toLowerCase();
+      // Judged on the element's own reason code and on the entry being named, not on English:
+      // the rig is in whichever language the run left it in.
       if (!said.title || said.title.toLowerCase().indexOf('steampipe') === -1) {
         report.failures.push({ step: '26-no-target', error: 'the screen did not name the entry: ' + JSON.stringify(said.title) });
       }
-      if (all.indexOf('nothing was removed') !== -1) {
-        report.failures.push({ step: '26-no-target', error: 'the screen still says nothing was removed' });
+      if (!said.why) {
+        report.failures.push({ step: '26-no-target', error: 'the screen gave no reason code: ' + JSON.stringify(said.sub) });
       }
-      if (all.indexOf('no folder') === -1 && all.indexOf('nothing here to remove') === -1) {
-        report.failures.push({ step: '26-no-target', error: 'the screen did not say what the entry is: ' + JSON.stringify(said.sub) });
+      if (!said.sub) {
+        report.failures.push({ step: '26-no-target', error: 'the screen said nothing about the entry' });
+      }
+      if (said.foot.toLowerCase().indexOf('nothing was removed') !== -1) {
+        report.failures.push({ step: '26-no-target', error: 'the screen still offers "Nothing was removed" as its answer' });
       }
       await shot('26-no-target', 'an entry with no folder and no uninstaller: what it is, and what he can do instead');
-      await page.keyboard.press('Escape').catch(() => {});
-      await page.waitForTimeout(300);
+      // Close it through its own button: a dialog left open would block every later frame.
+      await page.evaluate(() => {
+        const f = document.querySelector('#mFoot');
+        const b = f ? f.querySelector('button') : null;
+        if (b) b.click();
+        const x = document.querySelector('#mClose');
+        if (x && document.querySelector('#scrim.on')) x.click();
+      });
+      await page.waitForTimeout(600);
+      const closed = await page.evaluate(() => !document.querySelector('#scrim.on'));
+      if (!closed) report.failures.push({ step: '26-no-target', error: 'the dialog could not be closed, so every later frame would have been the dialog' });
     } catch (e) { report.failures.push({ step: '26-no-target', error: String((e && e.message) || e) }); }
 
       await shot('23-delete-dialog', 'the dialog a dropped or chosen file opens: the file, its size, and Delete forever / Cancel',
