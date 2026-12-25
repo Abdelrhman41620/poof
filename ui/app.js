@@ -1871,6 +1871,7 @@ function appendSweepLeftovers(body, r) {
   const appsLeft = (r && r.appsToRemove) || [];
   if (appsLeft.length) {
     const line = el('div', 'plog');
+    line.dataset.apps = String(appsLeft.length);
     line.appendChild(el('div', '', t('{n} of these are programs, not leftovers. Removing a program is done from All programs, where POOF runs its uninstaller and checks what it left behind.', { n: appsLeft.length })));
     const go = el('button', 'btn');
     go.appendChild(el('span', '', t('Remove them in All programs')));
@@ -1933,6 +1934,10 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
         : {};
     renderBanner();
     return true;
+  };
+  window.__rigClose = () => {
+    closeModal();
+    return !document.querySelector('#scrim.on');
   };
   window.__rigSweepApps = (names) => {
     openModal(t('Cleaned'), t('Nothing left behind'));

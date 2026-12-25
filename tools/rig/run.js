@@ -1016,18 +1016,18 @@ async function main() {
     try {
       await page.evaluate(() => window.__rigSweepApps && window.__rigSweepApps(['184968SteamPipe_Screenbox.exe']));
       await page.waitForTimeout(500);
+      // Judged on the marker the app puts on the row, not on a sentence in one language: the rig
+      // is in whichever language the run left it in.
       const said = await page.evaluate(() => {
+        const line = document.querySelector('#mBody [data-apps]');
         const b = document.getElementById('mBody');
-        return b ? (b.textContent || '').trim() : '';
+        return { apps: line ? line.dataset.apps : '', text: b ? (b.textContent || '').trim() : '' };
       });
-      if (!/programs, not leftovers/i.test(said)) report.failures.push({ step: '28-sweep-app-rows', error: 'the sweep result did not name the app rows: ' + said.slice(0, 160) });
+      if (said.apps !== '1') report.failures.push({ step: '28-sweep-app-rows', error: 'the sweep result did not mark its app row: ' + JSON.stringify(said).slice(0, 200) });
       await shot('28-sweep-app-rows', 'a sweep result that kept its app rows: it says they are programs, and offers the removal that can actually remove them');
-      await page.evaluate(() => {
-        const f = document.querySelector('#mFoot');
-        const b = f ? f.querySelector('button') : null;
-        if (b) b.click();
-      });
-      await page.waitForTimeout(400);
+      const closed28 = await page.evaluate(() => (window.__rigClose ? window.__rigClose() : false));
+      await page.waitForTimeout(500);
+      if (!closed28) report.failures.push({ step: '28-sweep-app-rows', error: 'the dialog could not be closed, so every later frame would have been the dialog' });
     } catch (e) { report.failures.push({ step: '28-sweep-app-rows', error: String((e && e.message) || e) }); }
 
     // The screen for an entry the list shows but that has no folder and no uninstaller: it must
@@ -1061,16 +1061,10 @@ async function main() {
         report.failures.push({ step: '26-no-target', error: 'the screen still offers "Nothing was removed" as its answer' });
       }
       await shot('26-no-target', 'an entry with no folder and no uninstaller: what it is, and what he can do instead');
-      // Close it through its own button: a dialog left open would block every later frame.
-      await page.evaluate(() => {
-        const f = document.querySelector('#mFoot');
-        const b = f ? f.querySelector('button') : null;
-        if (b) b.click();
-        const x = document.querySelector('#mClose');
-        if (x && document.querySelector('#scrim.on')) x.click();
-      });
-      await page.waitForTimeout(600);
-      const closed = await page.evaluate(() => !document.querySelector('#scrim.on'));
+      // Closed through the app's own function: a dialog left open blocks every later frame, and
+      // this is the one that blocked the two delete frames in the run before last.
+      const closed = await page.evaluate(() => (window.__rigClose ? window.__rigClose() : !document.querySelector('#scrim.on')));
+      await page.waitForTimeout(500);
       if (!closed) report.failures.push({ step: '26-no-target', error: 'the dialog could not be closed, so every later frame would have been the dialog' });
     } catch (e) { report.failures.push({ step: '26-no-target', error: String((e && e.message) || e) }); }
 
