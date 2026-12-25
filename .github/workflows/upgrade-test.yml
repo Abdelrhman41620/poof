@@ -1,0 +1,104 @@
+name: upgrade-test
+
+# A reproduction, on a real Windows machine, of what an upgrade from 4.5.1 to 4.6.0 does to a
+# running POOF. Nothing here ships: it downloads both published installers, installs the old one,
+# starts it, runs the new one over the top, and prints what actually happened to the files, the
+# process and the shortcuts. Run by hand only.
+on:
+  workflow_dispatch:
+
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download both published installers
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\inst"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Abdelrhman41620/poof/releases/download/v4.5.1/POOF-Setup-4.5.1.exe" -OutFile "$dir\old.exe"
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Abdelrhman41620/poof/releases/download/v4.6.0/POOF-Setup-4.6.0.exe" -OutFile "$dir\new.exe"
+          Get-ChildItem $dir | Select-Object Name, Length | Format-Table
+
+      - name: Install 4.5.1, then read what is on disk
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Start-Process -FilePath "$env:RUNNER_TEMP\inst\old.exe" -ArgumentList "/S" -Wait
+          Start-Sleep -Seconds 5
+          . "$env:GITHUB_WORKSPACE\tools\upgrade\state.ps1"
+          Get-PoofState "after-4.5.1-install" | Out-File -FilePath "$env:RUNNER_TEMP\state1.json" -Encoding utf8
+          Get-Content "$env:RUNNER_TEMP\state1.json"
+
+      - name: Start POOF 4.5.1 and leave it running
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "C:\Program Files\POOF\POOF.exe" -PassThru
+          Start-Sleep -Seconds 12
+          Get-Process POOF -ErrorAction SilentlyContinue | Select-Object Id, StartTime, Path | Format-Table
+          "started pid $($p.Id)" | Out-File -FilePath "$env:RUNNER_TEMP\started.txt"
+
+      - name: Run the 4.6.0 installer over the running app
+        shell: pwsh
+        run: |
+          $before = @(Get-Process POOF -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+          "pids before upgrade: $($before -join ',')" | Out-File -FilePath "$env:RUNNER_TEMP\upgrade.txt"
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $proc = Start-Process -FilePath "$env:RUNNER_TEMP\inst\new.exe" -ArgumentList "/S" -PassThru -Wait
+          $sw.Stop()
+          "installer exit code: $($proc.ExitCode) after $($sw.Elapsed.TotalSeconds)s" | Out-File -FilePath "$env:RUNNER_TEMP\upgrade.txt" -Append
+          Start-Sleep -Seconds 8
+          . "$env:GITHUB_WORKSPACE\tools\upgrade\state.ps1"
+          Get-PoofState "after-4.6.0-over-running" | Out-File -FilePath "$env:RUNNER_TEMP\state2.json" -Encoding utf8
+          Get-Content "$env:RUNNER_TEMP\upgrade.txt"
+          Get-Content "$env:RUNNER_TEMP\state2.json"
+
+      - name: What the running window would be showing
+        shell: pwsh
+        run: |
+          $procs = @(Get-Process POOF -ErrorAction SilentlyContinue)
+          "POOF processes alive: $($procs.Count)" | Tee-Object -FilePath "$env:RUNNER_TEMP\alive.txt"
+          foreach ($p in $procs) {
+            $path = try { $p.Path } catch { "?" }
+            "  pid $($p.Id) started $($p.StartTime.ToString('HH:mm:ss')) path $path" | Tee-Object -FilePath "$env:RUNNER_TEMP\alive.txt" -Append
+          }
+
+      - name: Close POOF, then install 4.6.0 again with nothing running
+        shell: pwsh
+        run: |
+          Get-Process POOF -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 3
+          Start-Process -FilePath "$env:RUNNER_TEMP\inst\new.exe" -ArgumentList "/S" -Wait
+          Start-Sleep -Seconds 6
+          . "$env:GITHUB_WORKSPACE\tools\upgrade\state.ps1"
+          Get-PoofState "after-4.6.0-with-app-closed" | Out-File -FilePath "$env:RUNNER_TEMP\state3.json" -Encoding utf8
+          Get-Content "$env:RUNNER_TEMP\state3.json"
+
+      - name: Launch what the shortcut points at, and ask it its version
+        shell: pwsh
+        run: |
+          $sh = New-Object -ComObject WScript.Shell
+          $paths = @("$env:PUBLIC\Desktop\POOF.lnk", "$env:USERPROFILE\Desktop\POOF.lnk", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\POOF.lnk", "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\POOF.lnk")
+          foreach ($p in $paths) {
+            if (Test-Path $p) {
+              $t = $sh.CreateShortcut($p).TargetPath
+              "shortcut $p -> $t" | Out-File -FilePath "$env:RUNNER_TEMP\shortcuts.txt" -Append
+            }
+          }
+          Get-Content "$env:RUNNER_TEMP\shortcuts.txt"
+          Get-ChildItem "C:\Program Files\POOF" -Filter *.exe | Select-Object Name, Length, @{n='FileVersion';e={$_.VersionInfo.FileVersion}} | Format-Table
+          Get-ChildItem "C:\Program Files\POOF\resources\app" -Filter package.json | ForEach-Object { "resources/app/package.json version: " + ((Get-Content $_.FullName -Raw | ConvertFrom-Json).version) }
+
+      - name: Keep every reading
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-report
+          path: |
+            ${{ runner.temp }}/state*.json
+            ${{ runner.temp }}/alive.txt
+            ${{ runner.temp }}/upgrade.txt
+            ${{ runner.temp }}/shortcuts.txt
+          if-no-files-found: warn
