@@ -994,6 +994,28 @@ async function main() {
     if (!dialog || !dialog.on || !dialog.rows.length) {
       report.failures.push({ step: '23-delete-dialog', error: 'no dialog listed the file that was handed to it: ' + JSON.stringify(dialog) });
     } else {
+
+      await shot('23-delete-dialog', 'the dialog a dropped or chosen file opens: the file, its size, and Delete forever / Cancel',
+        () => !!document.querySelector('#scrim.on') && !!document.querySelector('#mBody .del-row'));
+      const pressed = await page.evaluate(() => {
+        const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /delete forever|امسح نهائي/i.test(x.textContent || ''));
+        if (!b) return false;
+        b.click();
+        return true;
+      }).catch(() => false);
+      if (!pressed) report.failures.push({ step: '24-delete-done', error: 'the dialog has no Delete forever button' });
+      let gone = false;
+      for (let i = 0; i < 40; i++) {
+        if (!fs.existsSync(dropFile)) { gone = true; break; }
+        await page.waitForTimeout(250);
+      }
+      if (!gone) report.failures.push({ step: '24-delete-done', error: 'the file is still on disk after Delete forever was pressed' });
+      await page.waitForTimeout(600);
+      await shot('24-delete-done', 'the same dialog after the delete: what was removed and how much space came back',
+        () => !!document.querySelector('#scrim.on') && !!document.querySelector('.del-result'));
+      await modalGone();
+    }
+
     // The anti-cheat state, said in the window before anything is pressed. Both states: the game
     // open (standing down) and merely installed (not standing down).
     try {
@@ -1067,27 +1089,6 @@ async function main() {
       await page.waitForTimeout(500);
       if (!closed) report.failures.push({ step: '26-no-target', error: 'the dialog could not be closed, so every later frame would have been the dialog' });
     } catch (e) { report.failures.push({ step: '26-no-target', error: String((e && e.message) || e) }); }
-
-      await shot('23-delete-dialog', 'the dialog a dropped or chosen file opens: the file, its size, and Delete forever / Cancel',
-        () => !!document.querySelector('#scrim.on') && !!document.querySelector('#mBody .del-row'));
-      const pressed = await page.evaluate(() => {
-        const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /delete forever|امسح نهائي/i.test(x.textContent || ''));
-        if (!b) return false;
-        b.click();
-        return true;
-      }).catch(() => false);
-      if (!pressed) report.failures.push({ step: '24-delete-done', error: 'the dialog has no Delete forever button' });
-      let gone = false;
-      for (let i = 0; i < 40; i++) {
-        if (!fs.existsSync(dropFile)) { gone = true; break; }
-        await page.waitForTimeout(250);
-      }
-      if (!gone) report.failures.push({ step: '24-delete-done', error: 'the file is still on disk after Delete forever was pressed' });
-      await page.waitForTimeout(600);
-      await shot('24-delete-done', 'the same dialog after the delete: what was removed and how much space came back',
-        () => !!document.querySelector('#scrim.on') && !!document.querySelector('.del-result'));
-      await modalGone();
-    }
 
     // The small window Explorer opens. A second instance with the same flag the menu entry runs.
     const quickFile = path.join(require('os').tmpdir(), 'poof-rig-quick-' + Date.now() + '.tmp');
