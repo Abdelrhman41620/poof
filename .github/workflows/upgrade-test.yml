@@ -6,6 +6,8 @@ name: upgrade-test
 # process and the shortcuts. Run by hand only.
 on:
   workflow_dispatch:
+  push:
+    branches: [upgrade-test]
 
 jobs:
   upgrade:
