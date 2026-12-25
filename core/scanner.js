@@ -165,6 +165,9 @@ function normalise(a) {
     arch: a.arch,
     view: a.view,
     keyPath: a.keyPath,
+    // The stable tuple this record is, so the removal acts on this record and not on a name that
+    // a rescan could hand to a different program.
+    identity: require('./identity').forApp(a),
     locationExists: !!a.locationExists,
     isStore: !!a.isStore,
     noRemove: !!a.noRemove,

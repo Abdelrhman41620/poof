@@ -281,11 +281,11 @@ function buildPlan(app, scan, opts = {}) {
     nothingToDo,
     noTargetReason,
     target: target ? { path: target.path, kind: target.kind, from: target.from, guess: !!target.guess } : null,
-    app: {
+    app: Object.assign(require('./identity').snapshot(app), {
       id: app.id, name: app.name, version: app.version, publisher: app.publisher,
       installLocation: app.installLocation, keyPath: app.keyPath, icon: app.icon,
       sizeKB: app.sizeKB, scope: app.scope, isStore: app.isStore
-    },
+    }),
     createdAt: new Date().toISOString(),
     steps,
     totals,

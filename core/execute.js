@@ -134,7 +134,18 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
     const st = await restore.status();
     let protection = st;
     if (!st.protectionEnabled) {
-      result.restorePoint = { created: false, verified: false, protectionEnabled: false, error: st.error || 'System Protection is off for the system drive.', needsEnable: true };
+      // Say which of the real reasons it is, because each one has a different answer: off for the
+      // drive, the service stopped, or switched off by group policy where nothing POOF does can
+      // turn it back on. The person gets both real choices either way.
+      const why = st.disabledByPolicy ? 'policy'
+        : (st.serviceState && /stop|disabled/i.test(st.serviceState)) ? 'service'
+          : 'off';
+      result.restorePoint = {
+        created: false, verified: false, protectionEnabled: false,
+        why, serviceState: st.serviceState || '', disabledByPolicy: !!st.disabledByPolicy,
+        error: st.error || 'System Protection is off for the system drive.',
+        needsEnable: why !== 'policy'
+      };
       push({ kind: 'restore-point', ok: false, message: result.restorePoint.error });
       result.blocked = 'restore-point';
       result.finishedAt = new Date().toISOString();
@@ -449,9 +460,12 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
   if (result.pendingReboot.length) {
     onEvent({ kind: 'phase', phase: 'pending' });
     paths.ensure();
-    const manifestFile = path.join(paths.base, 'pending-' + quarantine.newBatchId() + '.json');
+    // One operation, one manifest, one id: what POOF queued is found later from this record and
+    // not by comparing path strings against a machine-wide list.
+    const operation = 'op-' + quarantine.newBatchId();
+    const manifestFile = path.join(paths.base, 'pending-' + operation + '.json');
     const runOnce = `"${process.execPath}" --cleanup-pending "${manifestFile}"`;
-    require('fs').writeFileSync(manifestFile, JSON.stringify({ files: result.pendingReboot, runOnce }, null, 2), 'utf8');
+    require('fs').writeFileSync(manifestFile, JSON.stringify({ id: operation, at: new Date().toISOString(), files: result.pendingReboot, runOnce }, null, 2), 'utf8');
     const asked = result.pendingReboot.length;
     const res = await runJson('pending-delete.ps1', ['-ManifestPath', manifestFile], { timeout: 60000 });
     const registered = Math.max(0, Number((res && res.registered) || 0));
@@ -467,7 +481,10 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
     push({ kind: 'pending', asked, registered, runOnce: !!(res && res.runOnce), error: (res && res.error) || '' });
     // Remember what POOF queued, so clearing it later cannot take another program's entries.
     if (registered > 0) {
-      try { require('./pending').remember(result.pendingReboot.slice(0, registered)); } catch (_) {}
+      try {
+        const m = require('./pending').remember(result.pendingReboot.slice(0, registered));
+        result.pendingOperation = m ? m.id : '';
+      } catch (_) {}
     }
   }
 

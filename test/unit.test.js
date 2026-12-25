@@ -387,21 +387,33 @@ test('msi: a {GUID} key with a different uninstaller keeps a fallback to that un
   assert.ok(msi2.fallback && /uninst\.exe$/.test(msi2.fallback.exe), 'the program\'s own uninstaller is kept as the fallback');
 });
 
-test('pending: the own-entry matcher only accepts what POOF queued', () => {
+test('pending: what POOF queued is found from its own operation manifest, not by path guessing', () => {
   const pending = require('../core/pending');
-  const own = ['C:\\Program Files\\App\\a.exe', 'C:\\ProgramData\\App\\b.db'];
-  const isOwn = (p) => {
-    const k = String(p || '').toLowerCase();
-    return own.some((o) => {
-      const ok = o.toLowerCase();
-      return ok === k || k.endsWith('\\' + ok) || ok.endsWith('\\' + k);
-    });
-  };
-  assert.equal(isOwn('C:\\Program Files\\App\\a.exe'), true);
-  assert.equal(isOwn('c:\\programdata\\app\\b.db'), true);
-  assert.equal(isOwn('\\??\\C:\\Program Files\\App\\a.exe'), true, 'the raw registry form still matches');
-  assert.equal(isOwn('C:\\Program Files\\Other\\c.dll'), false);
-  assert.equal(typeof pending.readOwn, 'function');
+  const fs = require('fs');
+  const paths = require('../core/paths');
+  // Nothing left over from another test.
+  try { fs.rmSync(require('path').join(paths.base, 'pending'), { recursive: true, force: true }); } catch (_) {}
+
+  const files = ['C:\\Program Files\\App\\a.exe', 'C:\\ProgramData\\App\\b.db'];
+  const m = pending.remember(files);
+  assert.ok(m && m.id, 'queueing writes one manifest with an id');
+  assert.deepEqual(pending.ownPaths().sort(), files.slice().sort());
+  assert.equal(pending.ownerOf('C:\\Program Files\\App\\a.exe'), m.id);
+  assert.equal(pending.ownerOf('c:\\programdata\\app\\b.db'), m.id, 'case does not matter');
+  assert.equal(pending.ownerOf('C:\\Program Files\\Other\\c.dll'), '', 'a path POOF never queued has no owner');
+
+  // Forget one of the two: the manifest stays for the other one and only that one.
+  pending.forget([files[0]]);
+  assert.deepEqual(pending.ownPaths(), [files[1]]);
+  assert.equal(pending.ownerOf(files[0]), '');
+
+  // Forgetting the last one drops the manifest entirely.
+  pending.forget([files[1]]);
+  assert.deepEqual(pending.ownPaths(), []);
+
+  // There is no machine-wide clear: the module does not offer one.
+  assert.equal(typeof pending.clearAll, 'undefined');
+  assert.equal(typeof pending.readOwn, 'undefined', 'ownership is not a list of path strings any more');
 });
 
 test('cli: a name matches exactly first, then by prefix, then by substring', () => {
@@ -858,4 +870,33 @@ test('the screen is told which reason a record cannot be acted on', () => {
   const withUninstaller = buildPlan({ id: 'y', name: 'Gone', uninstallString: '"C:\\Nope\\uninstall.exe"' }, empty, {});
   assert.equal(withUninstaller.nothingToDo, false);
   assert.ok(withUninstaller.steps.some((st) => st.kind === 'run-uninstaller'));
+});
+
+/* ---------------- 4.7.0: a program is its identity, not its name ---------------- */
+
+test('identity: the same record always resolves the same way, and two programs never collide', () => {
+  const id = require('../core/identity');
+  const a = { name: 'Screenbox', keyPath: 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Screenbox' };
+  const b = { name: 'Screenbox', keyPath: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\UNINSTALL\\SCREENBOX' };
+  assert.equal(id.forApp(a), id.forApp(b), 'hive alias and case do not change the identity');
+  assert.ok(id.forApp(a).startsWith('win32:hklm:64:'));
+  assert.equal(id.same(a, b), true);
+
+  // A different key is a different program, whatever it is called.
+  const c = { name: 'Screenbox', keyPath: 'HKLM\\SOFTWARE\\WOW6432Node\\Screenbox' };
+  assert.notEqual(id.forApp(a), id.forApp(c));
+  assert.equal(id.same(a, c), false);
+
+  // A Store package is its family name.
+  assert.equal(id.forApp({ isStore: true, packageFamilyName: 'Vendor.App_abc' }), 'appx:Vendor.App_abc');
+
+  // No key, no identity: the app says so instead of inventing one from the name.
+  assert.equal(id.forApp({ name: 'Screenbox' }), '');
+  assert.equal(id.same({ name: 'X' }, { name: 'X' }), false, 'two nameless records are not the same program');
+
+  // The snapshot the plan carries is the record, plus its identity.
+  const snap = id.snapshot(a);
+  assert.equal(snap.identity, id.forApp(a));
+  assert.equal(snap.name, 'Screenbox');
+  assert.equal(snap.keyPath, a.keyPath);
 });

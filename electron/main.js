@@ -877,7 +877,9 @@ ipcMain.handle('tools:pending', async () => (isWin ? pending.list() : { count: 0
 ipcMain.handle('tools:pending-clear', async (_e, opts = {}) => {
   if (!isWin) return { ok: false, error: 'not windows' };
   const scope = (opts && opts.scope) || 'own';
-  if (scope === 'all') return pending.clearAll();
+  // There is no machine-wide clear: emptying PendingFileRenameOperations also throws away
+  // servicing work Windows and drivers queued, and that is not POOF's to discard.
+  if (scope === 'all') return { ok: false, removed: 0, scope: 'all', error: 'POOF only clears the entries it queued itself' };
   if (Array.isArray(opts && opts.paths) && opts.paths.length) return pending.clear(opts.paths);
   return pending.clearOwn();
 });

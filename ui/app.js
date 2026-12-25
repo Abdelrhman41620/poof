@@ -662,18 +662,33 @@ function renderPending(main) {
     return;
   }
 
-  items.forEach((it) => {
-    const r = el('div', 'trow');
-    const txt = el('div', 'txt');
-    txt.appendChild(el('b', '', it.path));
-    txt.appendChild(el('small', '', it.source === 'run-once'
-      ? t('POOF runs this once, at the next sign-in')
-      : it.own ? t('queued by POOF') : t('queued by another program, not by POOF')));
-    r.appendChild(txt);
-    r.appendChild(el('div', 'state ' + (it.own ? 'warn' : 'off'), t(it.operation || 'queued')));
-    withCopyPath(r, it.path || '');
-    rows.appendChild(r);
-  });
+  // Two lists, not one: what POOF queued and can take back, and what Windows or another program
+  // put there, which POOF only shows. Mixing them is what made the old screen's clear button
+  // look safe when it was not.
+  const ownRows = items.filter((it) => it.own);
+  const otherRows = items.filter((it) => !it.own);
+  const section = (title, note, list, canClear) => {
+    const h = el('h4', '', title + ' · ' + list.length);
+    h.dataset.rows = String(list.length);
+    rows.appendChild(h);
+    if (note) rows.appendChild(el('div', 'hint', note));
+    list.forEach((it) => {
+      const r = el('div', 'trow');
+      const txt = el('div', 'txt');
+      txt.appendChild(el('b', '', it.path));
+      txt.appendChild(el('small', '', it.source === 'run-once'
+        ? t('POOF runs this once, at the next sign-in')
+        : canClear ? t('queued by POOF') : t('queued by another program, not by POOF')));
+      r.appendChild(txt);
+      r.appendChild(el('div', 'state ' + (canClear ? 'warn' : 'off'), canClear ? t('queued by POOF') : t('not POOF\'s')));
+      withCopyPath(r, it.path || '');
+      rows.appendChild(r);
+    });
+  };
+  section(t('Queued by POOF'), ownRows.length ? t('These POOF queued itself, and only these it can take back.') : t('POOF has nothing queued right now.'), ownRows, true);
+  if (otherRows.length) {
+    section(t('Queued by Windows or another program'), t('Read-only. Clearing these would throw away work Windows or a driver is waiting to do, so POOF does not offer it.'), otherRows, false);
+  }
   main.appendChild(rows);
 
   // The two clears, kept apart and named for what they do. POOF's own entries are the
@@ -690,11 +705,8 @@ function renderPending(main) {
     clearOwn.onclick = () => confirmClearPending(own, 'own');
     foot.appendChild(clearOwn);
   }
-  const clearAll = el('button', 'btn danger');
-  clearAll.appendChild(icon('i-trash'));
-  clearAll.appendChild(el('span', '', t('Clear the whole queue')));
-  clearAll.onclick = () => confirmClearPending(items, 'all');
-  foot.appendChild(clearAll);
+  // No machine-wide clear. PendingFileRenameOperations also carries servicing work that Windows
+  // and drivers queued; emptying it is not a decision this app makes for the machine.
   main.appendChild(foot);
 }
 
@@ -1752,7 +1764,12 @@ async function cleanSweep() {
       closeModal();
       if (r.blocked === 'restore-point') {
         const rp = r.restorePoint || {};
-        openModal(t('Nothing was removed'), t('POOF stops before deleting when it cannot make the restore point.'));
+        const why2 = rp.why === 'policy'
+          ? t('System Protection is turned off by group policy on this machine, so POOF cannot make a restore point even with administrator rights.')
+          : rp.why === 'service'
+            ? t('The Windows service that makes restore points is not running, so POOF cannot make one.')
+            : t('System Protection is off for the system drive, so POOF cannot make a restore point.');
+        openModal(t('No restore point'), why2 + ' ' + t('You choose: turn System Protection on and press Clean again, or clean without the safety net. Nothing has been deleted yet.'));
         const b = $('#mBody');
         b.appendChild(el('div', 'plog r', rp.error || r.reason || t('Windows did not create a restore point.')));
         const f = $('#mFoot');
@@ -2543,7 +2560,12 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
         off();
         S.running = false;
         const rp = r.restorePoint || {};
-        openModal(t('No restore point'), 'POOF stops here, before anything is deleted, because the safety net could not be made.');
+        const why = rp.why === 'policy'
+          ? t('System Protection is turned off by group policy on this machine, so POOF cannot make a restore point even with administrator rights.')
+          : rp.why === 'service'
+            ? t('The Windows service that makes restore points is not running, so POOF cannot make one.')
+            : t('System Protection is off for the system drive, so POOF cannot make a restore point.');
+        openModal(t('No restore point'), why + ' ' + t('You choose: turn System Protection on and press Remove again, or remove without the safety net. Nothing has been deleted yet.'));
         const b = $('#mBody');
         b.appendChild(el('div', 'plog r', rp.error || t('Windows did not create a restore point.')));
         const info = el('div', 'item');
