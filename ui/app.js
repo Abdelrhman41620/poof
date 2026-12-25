@@ -1924,6 +1924,9 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
 if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
   window.__rigNoTarget = (name) => {
     setView('library');
+    // The screen fills a dialog that is already open, the way the review does; without this the
+    // door would paint the window and leave the screen hidden.
+    openModal('', '');
     renderNothingToActOn([{ app: { name: String(name || '184968SteamPipe_Screenbox.exe') }, nothingToDo: true, steps: [] }]);
     return true;
   };
