@@ -428,6 +428,7 @@ window.POOF_AR = {
   '{n} programs are left, not leftovers.': 'فيه {n} برامج، مش مخلفات.',
   'One program is left, not a leftover.': 'فيه برنامج واحد، مش مخلفات.',
   'Remove them in All programs': 'شيلهم من كل البرامج',
+  'Remove it in All programs': 'شيله من كل البرامج',
   'Those programs are not in the list any more; rescan and try again.': 'البرامج دي مبقتش في اللستة؛ اعمل بحث تاني وجرّب.',
   '{n} items belong to Riot, and the game is open, so POOF left them alone.': '{n} عنصر بتاع Riot، واللعبة مفتوحة، فبوف سابهم.',
   'This entry has no uninstaller, so there is no way to remove it the way its installer would.': 'المدخل ده مالوش برنامج إزالة، فمفيش طريقة تشيله بيها زي ما مثبته كان هيعمل.',

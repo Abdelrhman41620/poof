@@ -1883,7 +1883,7 @@ function appendSweepLeftovers(body, r) {
       ? t('One program is in this list, not leftovers. POOF does not remove programs from here: the button opens it in All programs, where POOF runs its uninstaller and checks what it left behind.')
       : t('{n} of these are programs, not leftovers. Removing a program is done from All programs, where POOF runs its uninstaller and checks what it left behind.', { n: appsLeft.length })));
     const go = el('button', 'btn');
-    go.appendChild(el('span', '', t('Remove them in All programs')));
+    go.appendChild(el('span', '', t(one ? 'Remove it in All programs' : 'Remove them in All programs')));
     go.onclick = async () => {
       closeModal();
       setView('library');
