@@ -427,6 +427,25 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
     }
   }
 
+  // The queue is a delete at the next boot. A protected path never reaches it, whatever asked:
+  // this is the second refusal, and the one that decides what Windows does to the machine.
+  if (result.pendingReboot.length) {
+    const kept = [];
+    const blocked = [];
+    for (const f of result.pendingReboot) {
+      const g = safety.refuseForQueue(f);
+      if (g) blocked.push({ path: f, reason: g.reason }); else kept.push(f);
+    }
+    if (blocked.length) {
+      for (const b of blocked) push({ kind: 'path', path: b.path, status: 'refused', reason: b.reason });
+      result.counts.pending -= blocked.length;
+      result.counts.refused += blocked.length;
+      result.pendingRefused = (result.pendingRefused || []).concat(blocked);
+      onEvent({ kind: 'pending-refused', refused: blocked.length });
+    }
+    result.pendingReboot = kept;
+  }
+
   if (result.pendingReboot.length) {
     onEvent({ kind: 'phase', phase: 'pending' });
     paths.ensure();

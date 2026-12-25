@@ -724,3 +724,83 @@ test('the request the helper works from keeps a path with a space whole', () => 
   update.clearRequest();
   assert.deepEqual(update.readRequest(), {});
 });
+
+
+/* ---------------- 4.7.0: protected system paths, and a row that can always answer ---------------- */
+
+test('a path inside Windows or Defender is refused, not merely warned about', () => {
+  const safety = require('../core/safety');
+  const sys = (process.env.SystemRoot || 'C:\\Windows');
+  const pf = (process.env.ProgramFiles || 'C:\\Program Files');
+
+  // The two shapes he saw in the queue: a driver under System32, and Defender's own files.
+  for (const p of [
+    sys + '\\System32\\drivers\\WdFilter.sys',
+    sys + '\\System32\\Taskmgr.exe',
+    pf + '\\Windows Defender\\MsMpEng.exe',
+    pf + '\\Windows Defender Advanced Threat Protection\\MsSense.exe'
+  ]) {
+    const g = safety.assessPath(p);
+    assert.equal(g.refuse, true, 'not refused: ' + p);
+    assert.equal(g.code, 'protected', 'wrong code for ' + p + ': ' + g.code);
+    assert.ok(g.reason && g.reason.length > 20, 'a refusal has to say why');
+  }
+
+  // A normal program folder is still a normal program folder.
+  const ok = safety.assessPath(pf + '\\Some App\\app.exe');
+  assert.notEqual(ok.refuse, true, 'an ordinary program must not be refused');
+  assert.equal(safety.refuseForQueue(pf + '\\Some App\\app.exe'), null);
+
+  // And the queue's own question answers the same way.
+  assert.ok(safety.refuseForQueue(sys + '\\System32\\drivers\\WdFilter.sys'));
+  assert.ok(safety.refuseForQueue(pf + '\\Windows Defender\\MsMpEng.exe'));
+});
+
+test('a plan never carries a system path, even when a leftover scan offers one', () => {
+  const { buildPlan } = require('../core/plan');
+  const safety = require('../core/safety');
+  const sys = (process.env.SystemRoot || 'C:\\Windows');
+  const pf = (process.env.ProgramFiles || 'C:\\Program Files');
+  const app = { id: 'a1', name: 'Screenbox', keyPath: 'HKLM\\Software\\Screenbox', installLocation: sys + '\\System32' };
+  const scan = {
+    paths: [{ path: pf + '\\Windows Defender', reason: 'matched the name' }, { path: sys + '\\System32\\drivers\\WdFilter.sys', reason: 'matched the name' }],
+    keys: [], services: [], tasks: [], startup: [], shortcuts: []
+  };
+  const plan = buildPlan(app, scan, {});
+  const paths = [];
+  for (const step of plan.steps) for (const it of (step.items || [])) if (it.path) paths.push(it.path);
+  for (const p of paths) {
+    const g = safety.assessPath(p);
+    assert.notEqual(g.refuse, true, 'a protected path reached the plan: ' + p);
+  }
+  // Each refused path is still reported, so the person is told why it stayed.
+  assert.ok(plan.warnings.some((w) => /Windows|Defender/.test(w.reason || '')), 'the refusal must be explained');
+});
+
+test('a record with nothing to act on says so instead of planning an empty removal', () => {
+  const { buildPlan } = require('../core/plan');
+  const bare = { id: 'a2', name: '184968SteamPipe_Screenbox.exe' };
+  const plan = buildPlan(bare, { paths: [], keys: [], services: [], tasks: [], startup: [], shortcuts: [] }, {});
+  assert.equal(plan.nothingToDo, true, 'an entry with no folder, no uninstaller and no key cannot be a plan');
+  assert.equal(plan.target, null);
+  // The registry entry it came from is still removable, and that is a plan.
+  const withKey = buildPlan({ id: 'a3', name: 'X', keyPath: 'HKLM\\Software\\X' }, { paths: [], keys: [], services: [], tasks: [], startup: [], shortcuts: [] }, {});
+  assert.equal(withKey.nothingToDo, false);
+});
+
+test('a record that carries its own exe resolves to a real target', { skip: process.platform !== 'win32' }, () => {
+  const fs = require('fs');
+  const { buildPlan } = require('../core/plan');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-target-'));
+  const exe = path.join(dir, 'Screenbox.exe');
+  fs.writeFileSync(exe, 'not really a program');
+  // No InstallLocation at all: the icon is the only path the record carries.
+  const app = { id: 'a4', name: 'Screenbox', icon: exe + ',0' };
+  const plan = buildPlan(app, { paths: [], keys: [], services: [], tasks: [], startup: [], shortcuts: [] }, {});
+  assert.equal(plan.nothingToDo, false, 'the record carries an exe, so there is something to act on');
+  assert.ok(plan.target && plan.target.path, 'a target must be resolved');
+  assert.equal(plan.target.path.toLowerCase(), dir.toLowerCase(), 'the folder the exe sits in is the target');
+  const paths = [];
+  for (const step of plan.steps) for (const it of (step.items || [])) if (it.path) paths.push(it.path.toLowerCase());
+  assert.ok(paths.includes(dir.toLowerCase()), 'the resolved folder is in the plan: ' + paths.join(', '));
+});

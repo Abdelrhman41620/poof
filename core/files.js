@@ -176,8 +176,24 @@ async function removePath(target, opts = {}) {
           for (const e of entries) stack.push(path.join(cur, e));
         } else remaining.push(cur);
       }
-      events({ kind: 'file-deferred', path: target, count: remaining.length });
-      return done('pending-reboot', { pendingFiles: remaining.slice(0, 5000) });
+      // Nothing under Windows or in a protected system folder is ever handed to the boot queue,
+      // however it got this far. The refusal is repeated in execute.js and in the plan, because
+      // this is the last place before Windows acts on it at the next start.
+      const allowed = [];
+      const refused = [];
+      for (const p of remaining) {
+        const g = safety.refuseForQueue(p);
+        if (g) refused.push({ path: p, reason: g.reason }); else allowed.push(p);
+      }
+      if (refused.length) events({ kind: 'pending-refused', path: target, refused: refused.length });
+      events({ kind: 'file-deferred', path: target, count: allowed.length });
+      if (!allowed.length) {
+        return done('refused', {
+          reason: 'this is inside Windows or a protected system folder, so POOF will not queue it for a restart',
+          pendingRefused: refused.slice(0, 50)
+        });
+      }
+      return done('pending-reboot', { pendingFiles: allowed.slice(0, 5000) });
     }
 
     if (step.id === 'verify') {

@@ -1,4 +1,5 @@
 'use strict';
+const path = require('path');
 const { measure, exists } = require('./files');
 const safety = require('./safety');
 const { cleanId } = require('./cleanid');
@@ -34,6 +35,50 @@ function parseUninstall(cmd) {
   if (idx > 0) return { exe: raw.slice(0, idx + 4).trim(), args: splitArgs(raw.slice(idx + 4)) };
   const sp = splitArgs(raw);
   return { exe: sp[0], args: sp.slice(1) };
+}
+
+/**
+ * What a record points at, when it never said where it lives.
+ *
+ * The list shows a row, so pressing remove on it has to do something real. A record with no
+ * InstallLocation still carries paths: its uninstaller, its modify command, or its icon is the
+ * program's own exe. That exe is the target, and the folder it sits in is the program's folder -
+ * unless that folder is one of the shared or protected trees, in which case the exe alone is.
+ * A folder found only by name is a guess, and a guess is shown, never acted on by itself.
+ */
+function exeFromCommand(cmd) {
+  const parsed = parseUninstall(cmd);
+  const raw = parsed && parsed.exe ? String(parsed.exe).trim() : '';
+  const clean = raw.replace(/^"|"$/g, '').replace(/,\s*-?\d+$/, '').trim();
+  if (!clean || !/^[a-zA-Z]:\\/.test(clean)) return '';
+  if (/msiexec(\.exe)?$/i.test(clean)) return '';
+  return clean;
+}
+
+function resolveTarget(app) {
+  const loc = String((app && app.installLocation) || '').trim().replace(/^"|"$/g, '');
+  if (loc) return { path: loc, kind: 'folder', from: 'install folder' };
+  const fields = [
+    ['uninstallString', "the program's own uninstaller"],
+    ['quietUninstallString', "the program's own uninstaller"],
+    ['modifyPath', 'its modify command'],
+    ['icon', 'its own icon']
+  ];
+  for (const [field, from] of fields) {
+    const exe = exeFromCommand(app && app[field]);
+    if (!exe || !exists(exe)) continue;
+    const dir = path.dirname(exe);
+    const guard = safety.assessPath(dir);
+    const parts = safety.norm(dir).replace(/^[a-z]:\\/, '').split('\\').filter(Boolean);
+    // A shared or protected folder, or the root of a drive, is not this program's to delete.
+    if (guard.refuse || guard.level === 'invalid' || parts.length <= 1) {
+      return { path: exe, kind: 'file', from };
+    }
+    return { path: dir, kind: 'folder', from };
+  }
+  const guess = String((app && app.locationGuess) || '').trim().replace(/^"|"$/g, '');
+  if (guess && exists(guess)) return { path: guess, kind: 'folder', from: 'its folder, found by name', guess: true };
+  return null;
 }
 
 function buildPlan(app, scan, opts = {}) {
@@ -116,7 +161,11 @@ function buildPlan(app, scan, opts = {}) {
     });
   };
 
-  if (app.installLocation) addPath(app.installLocation, 'install folder');
+  // The target comes from the record itself, not only from an InstallLocation: a row the list
+  // shows has to be something the app can act on. A folder found by name is marked as a guess
+  // and starts unticked.
+  const target = resolveTarget(app);
+  if (target) addPath(target.path, target.from, !!target.guess);
   for (const p of (scan && scan.paths) || []) addPath(p.path, p.reason, p.weak);
 
   if (pathItems.length) {
@@ -211,7 +260,15 @@ function buildPlan(app, scan, opts = {}) {
     shortcuts: (scan && scan.shortcuts ? scan.shortcuts.length : 0)
   };
 
+  // Would pressing Remove do anything? A plan that cannot act is not a plan, and the screen
+  // must not offer a button that ends in "Nothing was removed". It says what the entry is and
+  // what the person can do instead.
+  const actionable = steps.filter((step) => step.selected !== false && (!step.items || step.items.some((i) => i.selected !== false)));
+  const nothingToDo = actionable.length === 0;
+
   return {
+    nothingToDo,
+    target: target ? { path: target.path, kind: target.kind, from: target.from, guess: !!target.guess } : null,
     app: {
       id: app.id, name: app.name, version: app.version, publisher: app.publisher,
       installLocation: app.installLocation, keyPath: app.keyPath, icon: app.icon,

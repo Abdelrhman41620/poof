@@ -2205,10 +2205,57 @@ async function openReview(apps) {
     $('#mBody').appendChild(el('div', 'plog r', t('Could not build the plan: ') + e.message));
     return;
   }
+  // A row the list showed must not end at a button that removes nothing. When the record gives
+  // the planner nothing to act on, say what the entry is and what the person can do instead.
+  const actionable = plans.filter((p) => !p.nothingToDo);
+  if (!actionable.length) {
+    renderNothingToActOn(plans);
+    return;
+  }
+  if (actionable.length !== plans.length) {
+    const skipped = plans.filter((p) => p.nothingToDo).map((p) => p.app && p.app.name).filter(Boolean);
+    if (skipped.length) toast(t('{n} entries have no folder and no uninstaller to act on', { n: skipped.length }));
+    plans = actionable;
+  }
   S.plan = plans[0];
   S.plans = plans;
   S.confirmRisky = false;
   renderReview(plans);
+}
+
+/* The entry is in the list and there is nothing on this machine to remove it by. That is not a
+ * failed run and it is not "nothing was removed" with no reason: it is a fact about the entry,
+ * said in the language he picked, with the way forward. */
+function renderNothingToActOn(plans) {
+  const names = plans.map((p) => (p.app && p.app.name) || '').filter(Boolean);
+  $('#mTitle').textContent = names.length === 1 ? names[0] : count(names.length, 'programs');
+  $('#mSub').textContent = t('This entry has no folder and no uninstaller on this machine.');
+  const body = $('#mBody');
+  body.innerHTML = '';
+  const box = el('div', 'plog');
+  box.appendChild(el('div', '', t('Windows still lists it, so POOF can show it, but there is nothing here to remove: its folder is not on the disk and it registered no uninstaller.')));
+  body.appendChild(box);
+  const sec = el('div', 'sec');
+  const h = el('h4');
+  h.appendChild(el('span', '', t('What you can do instead')));
+  sec.appendChild(h);
+  const tip1 = el('div', 'item');
+  tip1.appendChild(el('div', 'txt', t('If you know the file or folder, drop it on the window or use Browse, and POOF deletes it with the same checks.')));
+  sec.appendChild(tip1);
+  const tip2 = el('div', 'item');
+  tip2.appendChild(el('div', 'txt', t('If the program really is installed, install it once more so it records its folder, then remove it here.')));
+  sec.appendChild(tip2);
+  body.appendChild(sec);
+  const f = $('#mFoot');
+  f.innerHTML = '';
+  f.appendChild(el('div', 'safe', t('Nothing was touched')));
+  const browse = el('button', 'btn primary');
+  browse.appendChild(el('span', '', t('Browse for it')));
+  browse.onclick = () => { closeModal(); browseFiles(); };
+  const close = el('button', 'btn', t('Close'));
+  close.onclick = closeModal;
+  f.appendChild(close);
+  f.appendChild(browse);
 }
 
 function renderReview(plans) {
