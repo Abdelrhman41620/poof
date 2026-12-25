@@ -410,7 +410,7 @@ window.POOF_AR = {
   ,
   /* ---- risk text, from core/safety.js codes ---- */
   'nothing to remove': 'لا شيء لحذفه',
-  'Valorant or the Riot client is open. POOF will not stop processes or touch Riot\'s own files until it is closed; everything else still works.': 'فالورانت أو تطبيق Riot مفتوح. بووف مش هيوقف بروسيسات ولا هيلمس ملفات Riot نفسها لحد ما تقفله؛ وأي حاجة تانية شغالة عادي.',
+  'Valorant or the Riot client is open. POOF will not stop processes or touch Riot\'s own files until it is closed; everything else still works.': 'فالورانت أو تطبيق Riot مفتوح. بووف مش هيوقف عمليات Riot ولا هيلمس ملفاته لحد ما تقفله. أي حاجة تانية بتشتغل عادي.',
   'Vanguard is installed on this machine, but the game is not open, so POOF is not standing down.': 'فانجارد متثبت على الجهاز، بس اللعبة مش مفتوحة، فبووف مش واقف.',
   'System Protection is turned off by group policy on this machine, so POOF cannot make a restore point even with administrator rights.': 'حماية النظام مقفولة بسياسة الجهاز (Group Policy)، فبووف مش قادر يعمل نقطة استرجاع حتى بصلاحية الأدمن.',
   'The Windows service that makes restore points is not running, so POOF cannot make one.': 'خدمة ويندوز اللي بتعمل نقاط الاسترجاع مش شغالة، فبووف مش قادر يعمل واحدة.',
@@ -423,7 +423,8 @@ window.POOF_AR = {
   'These POOF queued itself, and only these it can take back.': 'دول اللي بووف حطهم بنفسه، ودول بس اللي يقدر يشيلهم.',
   'POOF has nothing queued right now.': 'بووف مش حاطط حاجة في القائمة دلوقتي.',
   'Read-only. Clearing these would throw away work Windows or a driver is waiting to do, so POOF does not offer it.': 'للعرض بس. مسحهم هيرمي شغل ويندوز أو درايفر مستني ينفذه، فبووف مش بيوفّر ده.',
-  '{n} of these are programs, not leftovers. Removing a program is done from All programs, where POOF runs its uninstaller and checks what it left behind.': '{n} من دول برامج مش مخلفات. إزالة البرنامج بتتعمل من كل البرامج، وهناك بووف بيشغّل برنامج الإزالة بتاعه ويفحص اللي سابه.',
+  '{n} of these are programs, not leftovers. Removing a program is done from All programs, where POOF runs its uninstaller and checks what it left behind.': 'فيه {n} برنامج في الليستة، مش مخلفات. بووف مش بيشيل برامج من هنا: الزرار بيفتحهم في كل البرامج، وهناك بووف بيشغّل برنامج الإزالة بتاعهم ويشوف سابوا إيه.',
+  '{n} is a program, not a leftover.': 'فيه {n} برنامج، مش مخلفات.',
   'Remove them in All programs': 'شيلهم من كل البرامج',
   'Those programs are not in the list any more; rescan and try again.': 'البرامج دي مبقتش في اللستة؛ اعمل بحث تاني وجرّب.',
   '{n} items belong to Riot, and the game is open, so POOF left them alone.': '{n} عنصر بتاع Riot، واللعبة مفتوحة، فبووف سابهم.',

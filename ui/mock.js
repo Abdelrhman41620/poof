@@ -68,7 +68,7 @@ const listeners = {};
 function emit(e) { (listeners['plan:event'] || []).forEach((cb) => cb(e)); }
 
 const MOCK = {
-  info: async () => ({ version: '4.1.0', platform: 'win32', isWin: true, dataDir: 'C:\\Users\\Abdelrhman\\AppData\\Local\\POOF' }),
+  info: async () => ({ version: ((typeof window !== 'undefined' && window.__POOF_VERSION__) || '4.7.0'), platform: 'win32', isWin: true, dataDir: 'C:\\Users\\Abdelrhman\\AppData\\Local\\POOF' }),
   admin: { check: async () => ({ isAdmin: true, info: { user: 'DESKTOP\\Abdelrhman' } }), relaunch: async () => ({ launched: true }) },
   apps: { scan: async () => ({ apps: APPS }), icon: async () => null },
   settings: {
@@ -376,7 +376,7 @@ MOCK.downloads = {
   clear: async () => ({ ok: true, removed: 1 })
 };
 MOCK.update = {
-  state: async () => ({ version: '4.3.1', dot: 'green', state: { latestVersion: '4.3.2', firstSeenAt: new Date(Date.now() - 3600e3).toISOString(), lastCheckedAt: new Date(Date.now() - 600e3).toISOString(), assetSize: 83273600, assetName: 'POOF-Setup-4.3.2.exe', appAssetSize: 186602, appAssetName: 'POOF-App-4.3.2.zip', size: 186602, downloaded: DL } }),
+  state: async () => ({ version: ((typeof window !== 'undefined' && window.__POOF_VERSION__) || '4.7.0'), dot: 'green', state: { latestVersion: '4.3.2', firstSeenAt: new Date(Date.now() - 3600e3).toISOString(), lastCheckedAt: new Date(Date.now() - 600e3).toISOString(), assetSize: 83273600, assetName: 'POOF-Setup-4.3.2.exe', appAssetSize: 186602, appAssetName: 'POOF-App-4.3.2.zip', size: 186602, downloaded: DL } }),
   check: async () => ({ ok: true, current: '4.3.1', latest: '4.3.2', newer: true, dot: 'green', kind: 'app', size: 186602, downloaded: DL, app: { name: 'POOF-App-4.3.2.zip', size: 186602 }, asset: { name: 'POOF-Setup-4.3.2.exe', size: 83273600 }, firstSeenAt: new Date(Date.now() - 3600e3).toISOString() }),
   download: async () => {
     for (let i = 1; i <= 20; i++) { emit({ type: 'progress', received: Math.round(11600000 * i / 20), total: 11600000 }); await sleep(15); }

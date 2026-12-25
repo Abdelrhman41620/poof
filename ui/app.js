@@ -1870,6 +1870,10 @@ async function cleanSweep() {
 function appendSweepLeftovers(body, r) {
   const appsLeft = (r && r.appsToRemove) || [];
   if (appsLeft.length) {
+    // The subtitle is the first line he reads: it cannot say nothing was left while the body
+    // names a program that is still there.
+    const sub = $('#mSub');
+    if (sub) sub.textContent = t('{n} is a program, not a leftover.', { n: appsLeft.length });
     const line = el('div', 'plog');
     line.dataset.apps = String(appsLeft.length);
     line.appendChild(el('div', '', t('{n} of these are programs, not leftovers. Removing a program is done from All programs, where POOF runs its uninstaller and checks what it left behind.', { n: appsLeft.length })));

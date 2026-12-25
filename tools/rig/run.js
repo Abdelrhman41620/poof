@@ -1082,6 +1082,12 @@ async function main() {
       if (said.foot.toLowerCase().indexOf('nothing was removed') !== -1) {
         report.failures.push({ step: '26-no-target', error: 'the screen still offers "Nothing was removed" as its answer' });
       }
+      // Rendered again right before the photograph: the view refreshes on its own and takes the
+      // dialog with it, and a frame of an empty window proves nothing.
+      await page.evaluate(() => window.__rigNoTarget && window.__rigNoTarget('184968SteamPipe_Screenbox.exe'));
+      await page.waitForTimeout(250);
+      const stillThere = await page.evaluate(() => !!document.querySelector('#scrim.on') && !!document.querySelector('#mSub'));
+      if (!stillThere) report.failures.push({ step: '26-no-target', error: 'the screen was gone again before it could be photographed' });
       await shot('26-no-target', 'an entry with no folder and no uninstaller: what it is, and what he can do instead');
       // Closed through the app's own function: a dialog left open blocks every later frame, and
       // this is the one that blocked the two delete frames in the run before last.
@@ -1153,6 +1159,11 @@ async function main() {
             env: Object.assign({}, process.env, { POOF_RIG: '1', POOF_RIG_USERDATA: userData })
           });
           const p2 = await demoApp.firstWindow();
+          // A demo page is still a picture of this build: it carries the build's own version.
+          try {
+            const pkgVersion = require(path.join(ROOT, 'package.json')).version;
+            await p2.evaluateOnNewDocument((v) => { window.__POOF_VERSION__ = v; }, pkgVersion);
+          } catch (_) {}
           await p2.goto(require('url').pathToFileURL(path.join(ROOT, 'ui', 'index.html')).href + '?demo=' + demo);
           await p2.waitForTimeout(2200);
           const file = path.join(OUT, slug(name) + '.png');
