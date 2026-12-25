@@ -544,6 +544,9 @@ test('an app update that cannot be unpacked leaves the old tree alone', async ()
   const appDir = path.join(dir, 'app');
   fs.mkdirSync(appDir);
   fs.writeFileSync(path.join(appDir, 'package.json'), '{"version":"4.3.0"}');
+  // A real app folder carries its own updater; the guard refuses anything that is not POOF.
+  fs.mkdirSync(path.join(appDir, 'core'));
+  fs.writeFileSync(path.join(appDir, 'core', 'update.js'), '// poof');
   const zipFile = path.join(dir, 'broken.zip');
   fs.writeFileSync(zipFile, 'this is not a zip at all');
   // Pretend it was verified, so the failure has to come from the unpack step.
@@ -674,4 +677,50 @@ test('every child_process call in the shipped code is actually imported', () => 
       assert.ok(declared, rel + ' calls ' + fn + '() but never imports or defines it');
     }
   }
+});
+
+/* ---------------- 4.6.1: the helper's arguments never travel on a command line ---------------- */
+
+test('an app update refuses a folder that is not POOF', async () => {
+  const update = require('../core/update');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-guard-'));
+  // A folder with a space in its name, like the real one. The path that reached the helper cut
+  // at that space once pointed this at C:\Program, so the guard is not decoration.
+  const notApp = path.join(dir, 'Program Files');
+  fs.mkdirSync(notApp, { recursive: true });
+  const zipFile = path.join(dir, 'not-an-update.zip');
+  fs.writeFileSync(zipFile, 'nothing');
+  update.writeState({ downloadedSha256: require('crypto').createHash('sha256').update(fs.readFileSync(zipFile)).digest('hex') });
+  const r = await update.installApp(zipFile, notApp);
+  assert.equal(r.ok, false);
+  assert.equal(r.stage, 'guard');
+  assert.ok(fs.existsSync(notApp), 'the folder is untouched');
+});
+
+test('the helper is started with no path on its command line', () => {
+  const update = fs.readFileSync(path.join(__dirname, '..', 'core', 'update.js'), 'utf8');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.js'), 'utf8');
+  // PowerShell's Start-Process joins an argument list with plain spaces and quotes nothing, so
+  // a path with a space in it arrives in pieces. The request is a file; the line carries a flag.
+  assert.ok(update.includes("'-EncodedCommand'"), 'the launcher must not build a command string');
+  assert.ok(update.includes('update-request.json'), 'the request file must exist');
+  assert.ok(!/JSON\.stringify\(exe\)/.test(update), 'no JSON escaping in a PowerShell line');
+  assert.ok(main.includes('update.writeRequest('), 'the app must write the request');
+  assert.ok(main.includes("['--apply-app-update']"), 'the flag is the only argument');
+  assert.ok(!main.includes("'--apply-app-update', st.downloadedFile"), 'the path must not be on the line');
+  assert.ok(main.includes('update.waitForExit('), 'the helper must wait for the old window to close');
+});
+
+test('the request the helper works from keeps a path with a space whole', () => {
+  const update = require('../core/update');
+  const appDir = 'C:\\Program Files\\POOF\\resources\\app';
+  const file = 'C:\\Users\\someone\\AppData\\Local\\POOF\\Downloads\\POOF-App-4.6.1.zip';
+  update.writeRequest({ file, appDir, sha256: 'abc123', pid: 4321 });
+  const back = update.readRequest();
+  assert.equal(back.appDir, appDir);
+  assert.equal(back.file, file);
+  assert.equal(back.sha256, 'abc123');
+  assert.equal(back.pid, 4321);
+  update.clearRequest();
+  assert.deepEqual(update.readRequest(), {});
 });

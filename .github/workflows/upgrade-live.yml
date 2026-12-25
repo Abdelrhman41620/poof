@@ -1,0 +1,197 @@
+name: upgrade-live
+
+# The upgrade path, on a real Windows machine, over a real install - not a test folder and not a
+# clean silent install. Two cases:
+#   1. The published 4.5.1 installed under Program Files and running, then this build's installer
+#      run over it. That is what he will do by hand, and a clean install never covered it.
+#   2. The press-Install path of the fixed build: the request file, the elevated helper, the swap,
+#      and POOF coming back as the new version - driven from the installed app itself.
+on:
+  workflow_dispatch:
+  push:
+    branches: [upgrade-test]
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build the unpacked app
+        run: npm run dist:dir
+
+      - name: Read the version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "four=$v.0" >> $env:GITHUB_OUTPUT
+
+      - name: Stamp the icon and the requireAdministrator manifest
+        shell: bash
+        run: >
+          npx resedit-cli
+          --in build/win-unpacked/POOF.exe
+          --out build/win-unpacked/POOF.stamped.exe
+          --icon 1,assets/icon.ico
+          --raw manifest,1,@app.manifest
+          --product-name POOF
+          --product-version ${{ steps.ver.outputs.four }}
+          --file-version ${{ steps.ver.outputs.four }}
+          --company-name VYRON
+          --file-description "POOF by VYRON"
+          --allow-shrink
+
+      - name: Swap in the stamped exe
+        shell: pwsh
+        run: Move-Item -Force build/win-unpacked/POOF.stamped.exe build/win-unpacked/POOF.exe
+
+      - name: Build the installer
+        run: npx electron-builder --win nsis --prepackaged build/win-unpacked --config electron-builder.yml --publish never
+
+      - name: Case 1 - this installer over a running 4.5.1, which is his path
+        shell: pwsh
+        run: |
+          $new = "${{ steps.ver.outputs.version }}"
+          $inst = "$env:RUNNER_TEMP\inst"
+          New-Item -ItemType Directory -Force -Path $inst | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Abdelrhman41620/poof/releases/download/v4.5.1/POOF-Setup-4.5.1.exe" -OutFile "$inst\old.exe"
+          Start-Process -FilePath "$inst\old.exe" -ArgumentList "/S" -Wait
+          Start-Sleep -Seconds 5
+          $pkg = "C:\Program Files\POOF\resources\app\package.json"
+          $before = (Get-Content $pkg -Raw | ConvertFrom-Json).version
+          Write-Host "installed first: $before"
+          if ($before -ne '4.5.1') { throw "the published 4.5.1 did not install (got $before)" }
+
+          # Running, with its window open, exactly as he had it when he pressed Install.
+          Start-Process -FilePath "C:\Program Files\POOF\POOF.exe" | Out-Null
+          Start-Sleep -Seconds 10
+          Write-Host ("running: " + (@(Get-Process POOF -ErrorAction SilentlyContinue).Count) + " processes")
+
+          $setup = Get-ChildItem build\POOF-Setup-*.exe | Select-Object -First 1
+          Write-Host "running the new installer over it: $($setup.Name)"
+          Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait
+          Start-Sleep -Seconds 6
+          $after = (Get-Content $pkg -Raw | ConvertFrom-Json).version
+          Write-Host "installed after: $after (with POOF running)"
+
+          if ($after -ne $new) {
+            # If the running app held the files, the same installer after closing it must still
+            # land, and the log says so - his steps then start with "close POOF".
+            Write-Host "the installer did not replace the files while POOF was running; closing it and retrying"
+            Get-Process POOF -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Seconds 3
+            Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait
+            Start-Sleep -Seconds 6
+            $after = (Get-Content $pkg -Raw | ConvertFrom-Json).version
+            Write-Host "installed after closing POOF: $after"
+          }
+          if ($after -ne $new) { throw "the installer left $after on disk, expected $new" }
+
+          # And the app that is now on disk actually starts and passes its own checks.
+          Get-Process POOF -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          $result = "$env:LOCALAPPDATA\POOF\selftest.json"
+          Remove-Item $result -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath "C:\Program Files\POOF\POOF.exe" -ArgumentList "--selftest" -PassThru
+          $deadline = (Get-Date).AddSeconds(150)
+          while (-not (Test-Path $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          if (-not (Test-Path $result)) { throw "the upgraded app wrote no selftest result" }
+          $json = Get-Content $result -Raw | ConvertFrom-Json
+          $failed = @($json.checks | Where-Object { -not $_.ok })
+          Write-Host ("selftest checks: " + $json.checks.Count + ", failed: " + $failed.Count)
+          if ($failed.Count) { throw "the upgraded app failed its selftest: $($failed | ConvertTo-Json -Compress)" }
+
+      - name: Case 2 - the press-Install path of the fixed build, end to end
+        shell: pwsh
+        run: |
+          # A newer app update to install: this build's own files with a version no one has seen,
+          # so the result cannot be mistaken for the version that was already there.
+          $next = "9.9.9"
+          $stage = "$env:RUNNER_TEMP\next"
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          Copy-Item -Recurse -Force "build\win-unpacked\resources\app" $stage
+          $pkg = Join-Path $stage 'package.json'
+          $j = Get-Content $pkg -Raw | ConvertFrom-Json
+          $j.version = $next
+          $j | ConvertTo-Json -Depth 8 | Out-File $pkg -Encoding utf8
+          $zip = "$env:RUNNER_TEMP\POOF-App-$next.zip"
+          Remove-Item $zip -Force -ErrorAction SilentlyContinue
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+
+          $base = Join-Path $env:LOCALAPPDATA 'POOF'
+          New-Item -ItemType Directory -Force -Path (Join-Path $base 'Downloads') | Out-Null
+          $file = Join-Path $base "Downloads\POOF-App-$next.zip"
+          Copy-Item $zip $file -Force
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+          [ordered]@{
+            lastCheckedAt = (Get-Date).ToUniversalTime().ToString('o')
+            latestVersion = $next
+            downloadedFile = $file
+            downloadedSha256 = $hash
+            downloadedVersion = $next
+            downloadedKind = 'app'
+          } | ConvertTo-Json | Out-File -FilePath (Join-Path $base 'update-state.json') -Encoding utf8
+          foreach ($n in @('update-failed.json', 'update-failure.json', 'update-request.json')) { Remove-Item (Join-Path $base $n) -ErrorAction SilentlyContinue }
+
+          # POOF running, as he had it. The old window is the process the helper waits for.
+          Get-Process POOF -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          Start-Process -FilePath "C:\Program Files\POOF\POOF.exe" | Out-Null
+          Start-Sleep -Seconds 10
+          $running = @(Get-Process POOF -ErrorAction SilentlyContinue)
+          if (-not $running.Count) { throw "POOF did not start" }
+          $appPid = $running[0].Id
+          Write-Host "POOF running as pid $appPid"
+
+          # Press Install: request file, elevated helper, swap, relaunch.
+          node "$env:GITHUB_WORKSPACE\tools\upgrade\call.js" upgrade $appPid
+          Start-Sleep -Seconds 45
+
+          $pkgFile = "C:\Program Files\POOF\resources\app\package.json"
+          $after = (Get-Content $pkgFile -Raw | ConvertFrom-Json).version
+          Write-Host "version on disk after the in-app update: $after"
+          $note = Join-Path $base 'update-failed.json'
+          if (Test-Path $note) { Write-Host ("failure note: " + (Get-Content $note -Raw)) }
+          $procs = @(Get-Process POOF -ErrorAction SilentlyContinue)
+          Write-Host ("POOF running after the update: " + $procs.Count)
+          Get-ChildItem 'C:\Program Files\POOF\resources' | Select-Object Name | Format-Table
+
+          if ($after -ne $next) { throw "the in-app update left $after on disk, expected $next" }
+          if (Test-Path $note) { throw "the in-app update wrote a failure note: $(Get-Content $note -Raw)" }
+          if (-not $procs.Count) { throw "POOF did not come back after the update" }
+
+      - name: Keep the readings
+        if: always()
+        shell: pwsh
+        run: |
+          $base = Join-Path $env:LOCALAPPDATA 'POOF'
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\readings" | Out-Null
+          foreach ($n in @('update-failed.json', 'update-failure.json', 'update-request.json', 'update-state.json', 'selftest.json')) {
+            $p = Join-Path $base $n
+            if (Test-Path $p) { Copy-Item $p "$env:RUNNER_TEMP\readings\$n" -Force }
+          }
+          $pkg = "C:\Program Files\POOF\resources\app\package.json"
+          if (Test-Path $pkg) { Copy-Item $pkg "$env:RUNNER_TEMP\readings\installed-package.json" -Force }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upgrade-live
+          path: ${{ runner.temp }}/readings
+          if-no-files-found: warn

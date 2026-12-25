@@ -8,8 +8,6 @@ name: upgrade-diag
 # error string is on the record either way. Nothing here ships.
 on:
   workflow_dispatch:
-  push:
-    branches: [upgrade-test]
 
 jobs:
   diag:

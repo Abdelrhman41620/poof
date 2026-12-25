@@ -7,8 +7,6 @@ name: upgrade-test
 # the helper's exit code, the updater's own failure note, and what is left on disk.
 on:
   workflow_dispatch:
-  push:
-    branches: [upgrade-test]
 
 jobs:
   upgrade:
