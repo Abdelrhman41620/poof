@@ -1872,11 +1872,16 @@ function appendSweepLeftovers(body, r) {
   if (appsLeft.length) {
     // The subtitle is the first line he reads: it cannot say nothing was left while the body
     // names a program that is still there.
+    const one = appsLeft.length === 1;
     const sub = $('#mSub');
-    if (sub) sub.textContent = t('{n} is a program, not a leftover.', { n: appsLeft.length });
+    if (sub) sub.textContent = one
+      ? t('One program is left, not a leftover.')
+      : t('{n} programs are left, not leftovers.', { n: appsLeft.length });
     const line = el('div', 'plog');
     line.dataset.apps = String(appsLeft.length);
-    line.appendChild(el('div', '', t('{n} of these are programs, not leftovers. Removing a program is done from All programs, where POOF runs its uninstaller and checks what it left behind.', { n: appsLeft.length })));
+    line.appendChild(el('div', '', one
+      ? t('One program is in this list, not leftovers. POOF does not remove programs from here: the button opens it in All programs, where POOF runs its uninstaller and checks what it left behind.')
+      : t('{n} of these are programs, not leftovers. Removing a program is done from All programs, where POOF runs its uninstaller and checks what it left behind.', { n: appsLeft.length })));
     const go = el('button', 'btn');
     go.appendChild(el('span', '', t('Remove them in All programs')));
     go.onclick = async () => {
