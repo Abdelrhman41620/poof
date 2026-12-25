@@ -63,9 +63,8 @@
   }
 
   function initials(name) {
-    const base = String(name || '?').replace(/\.[^.]+$/, '');
-    const bits = base.split(/[\s._-]+/).filter(Boolean);
-    return ((bits[0] || '?')[0] + ((bits[1] || '')[0] || '')).toUpperCase();
+    const base = String(name || '?').replace(/\.[^.]+$/, '').trim();
+    return (base[0] || '?').toUpperCase();
   }
 
   function paint() {
@@ -88,7 +87,14 @@
       row.className = 'item';
       const ico = document.createElement('div');
       ico.className = 'ico';
-      ico.textContent = it.dir ? 'DIR' : initials(it.name);
+      if (it.icon) {
+        const img = document.createElement('img');
+        img.src = it.icon;
+        img.alt = '';
+        ico.appendChild(img);
+      } else {
+        ico.textContent = it.dir ? t('Folder') : initials(it.name);
+      }
       const txt = document.createElement('div');
       txt.className = 'txt';
       const b = document.createElement('b');

@@ -2713,8 +2713,14 @@ function deleteResult(res) {
   const gone = rows.filter((i) => i.status === 'deleted');
   const kept = rows.filter((i) => i.status !== 'deleted');
   const freed = (res && res.bytesFreed) || 0;
-  const box = el('div', 'del-result');
+  // The dialog stops asking a question it has already been answered: after the run it is a
+  // report, so the title and the line under it say what happened, not what is about to.
   const title = kept.length ? t('{n} could not be removed', { n: kept.length }) : t('Deleted');
+  $('#mTitle').textContent = title;
+  $('#mSub').textContent = gone.length
+    ? t('{n} removed · {size} freed', { n: gone.length, size: fmtBytes(freed) })
+    : ((res && res.error) || '');
+  const box = el('div', 'del-result');
   box.appendChild(el('b', '', title));
   box.appendChild(el('span', '', gone.length ? t('{n} removed · {size} freed', { n: gone.length, size: fmtBytes(freed) }) : (res && res.error) || ''));
   body.appendChild(box);
@@ -2751,13 +2757,7 @@ async function browseFiles() {
 /* The Files page: the drop area, the Browse button, the Explorer entry, and the last thing that
  * was deleted so the page is not empty the moment it opens. */
 function renderFiles(main) {
-  const actions = [];
-  const browse = el('button', 'btn primary');
-  browse.appendChild(icon('i-folder'));
-  browse.appendChild(el('span', '', t('Browse…')));
-  browse.onclick = browseFiles;
-  actions.push(browse);
-  main.appendChild(head(t('Files'), t('Anything you bring here is deleted for good: no Recycle Bin, no leftovers.'), actions));
+  main.appendChild(head(t('Files'), t('Anything you bring here is deleted for good: no Recycle Bin, no leftovers.')));
 
   const panel = el('div', 'drop-panel');
   panel.appendChild(icon('i-trash'));

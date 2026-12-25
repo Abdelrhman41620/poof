@@ -783,7 +783,7 @@ html[dir="rtl"] .wctl { margin-left: 0; margin-right: 4px; }
 .del-row .nmx { flex: 1 1 auto; min-width: 0; }
 .del-row .nmx b { display: block; font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .del-row .nmx small { display: block; color: var(--dim); font-size: 10.5px; direction: ltr; text-align: left; unicode-bidi: plaintext; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.del-row .sz { flex: 0 0 auto; color: var(--muted); font-size: 11.5px; }
+.del-row .sz { flex: 0 0 auto; color: var(--muted); font-size: 11.5px; direction: ltr; unicode-bidi: isolate; }
 .del-row.refused { border-color: rgba(239, 138, 132, 0.32); background: rgba(239, 138, 132, 0.08); }
 
 /* ---------- the live update chip ---------- */

@@ -434,15 +434,18 @@ async function openQuick(targets) {
   if (!list.length) return;
   quickList = quickList.concat(list.filter((p) => !quickList.includes(p)));
   if (quickWin) {
-    try { quickWin.webContents.send('quick:targets', measureTargets(quickList)); } catch (_) {}
+    try { quickPayload().then((payload) => { if (quickWin) quickWin.webContents.send('quick:targets', payload); }); } catch (_) {}
     if (quickWin.isMinimized()) quickWin.restore();
     quickWin.show();
     quickWin.focus();
     return;
   }
+  // The window is only as tall as what it has to show: one file is a small panel, six files
+  // is a taller one, and neither leaves a field of empty space under the buttons.
+  const height = Math.min(560, 232 + Math.max(1, quickList.length) * 68);
   quickWin = new BrowserWindow({
     width: 520,
-    height: 400,
+    height,
     minWidth: 440,
     minHeight: 320,
     resizable: true,
@@ -466,13 +469,26 @@ async function openQuick(targets) {
   quickWin.on('closed', () => { quickWin = null; quickList = []; });
 }
 
-ipcMain.handle('quick:targets', async () => ({
-  paths: quickList,
-  items: measureTargets(quickList),
-  version: app.getVersion(),
-  lang: settings.get().language,
-  admin: !!(await elevate.detect()).isAdmin
-}));
+async function quickPayload() {
+  const items = measureTargets(quickList);
+  // The real icon Windows has for the file, the same one Explorer shows. A letter in a box is
+  // what a program does when it has no icon to give; this has one.
+  for (const it of items) {
+    try {
+      const img = await app.getFileIcon(it.path, { size: 'normal' });
+      if (img && !img.isEmpty()) it.icon = img.toDataURL();
+    } catch (_) {}
+  }
+  return {
+    paths: quickList,
+    items,
+    version: app.getVersion(),
+    lang: settings.get().language,
+    admin: !!(await elevate.detect()).isAdmin
+  };
+}
+
+ipcMain.handle('quick:targets', async () => quickPayload());
 ipcMain.handle('quick:delete', async () => {
   const g = await guard.check(true);
   if (g.running) return { blocked: true, reason: guard.blockedMessage(g) };

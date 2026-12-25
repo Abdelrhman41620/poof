@@ -942,14 +942,20 @@ async function main() {
         count: buttons.length,
         visible: buttons.every((b) => b.getBoundingClientRect().width > 0 && b.getBoundingClientRect().height > 0),
         right: br ? Math.round(br.right - r.right) : null,
+        left: br ? Math.round(r.left - br.left) : null,
+        rtl: document.documentElement.dir === 'rtl',
         labels: buttons.map((b) => b.getAttribute('aria-label') || '')
       };
     }).catch(() => null);
     say('window controls: ' + JSON.stringify(wctl));
     if (!wctl || wctl.count !== 3 || !wctl.visible) {
       report.failures.push({ step: '21-window-controls', error: 'the app does not draw its own three window buttons: ' + JSON.stringify(wctl) });
-    } else if (wctl.right == null || wctl.right > 40) {
-      report.failures.push({ step: '21-window-controls', error: 'the window buttons are not at the end of the title bar: ' + JSON.stringify(wctl) });
+    } else {
+      // At the end of the bar, whichever end that is: Windows puts the caption buttons on the
+      // right in a left-to-right layout and on the left in a right-to-left one, and the app
+      // follows the same rule instead of leaving them somewhere in the middle.
+      const atEnd = wctl.rtl ? (wctl.left != null && wctl.left <= 40) : (wctl.right != null && wctl.right <= 40);
+      if (!atEnd) report.failures.push({ step: '21-window-controls', error: 'the window buttons are not at the end of the title bar: ' + JSON.stringify(wctl) });
     }
     await shot('21-window-controls', 'the window buttons POOF draws itself, in the title bar, with no native box around them',
       () => !!document.getElementById('wctl'));

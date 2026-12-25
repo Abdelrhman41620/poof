@@ -94,6 +94,7 @@ main {
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid var(--line);
 }
+.item .ico img { width: 22px; height: 22px; object-fit: contain; }
 .item .ico {
   flex: 0 0 34px;
   width: 34px; height: 34px;
@@ -106,7 +107,9 @@ main {
 .item .txt { min-width: 0; flex: 1 1 auto; }
 .item .txt b { display: block; font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .txt small { display: block; color: var(--dim); font-size: 10.5px; direction: ltr; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.item .size { flex: 0 0 auto; color: var(--muted); font-size: 11.5px; }
+/* A size is a number and a unit: "8 B" is never "B 8", whatever the sentence around it is
+ * doing. It is isolated so the paragraph cannot reorder it. */
+.item .size { flex: 0 0 auto; color: var(--muted); font-size: 11.5px; direction: ltr; unicode-bidi: isolate; }
 
 .note {
   display: flex;
