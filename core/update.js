@@ -115,6 +115,70 @@ async function fetchText(url) {
   return r.body.toString('utf8');
 }
 
+/*
+ * The live probe.
+ *
+ * The release page answers /releases/latest with a redirect to the tag it means, so one HEAD
+ * request says which version is published without an API call, without an API quota and
+ * without a body: a few hundred bytes of headers, nothing else. That is the whole cost of a
+ * live-update tick, which is what makes a two-minute cadence reasonable.
+ */
+const LATEST_PAGE = 'https://github.com/' + REPO + '/releases/latest';
+
+function head(url, opts = {}) {
+  const depth = opts.depth || 0;
+  return new Promise((resolve, reject) => {
+    if (depth > 5) return reject(new Error('too many redirects'));
+    let host = '';
+    try { host = assertSafe(url).hostname; } catch (e) { return reject(e); }
+    const req = https.request(url, {
+      method: 'HEAD',
+      headers: Object.assign({ 'User-Agent': UA }, opts.headers || {}),
+      timeout: opts.timeout || 15000
+    }, (res) => {
+      res.resume();
+      const code = res.statusCode || 0;
+      if (code >= 300 && code < 400 && res.headers.location) {
+        const next = new URL(res.headers.location, url).toString();
+        return resolve(head(next, Object.assign({}, opts, { depth: depth + 1 })));
+      }
+      try { netcount.add(host, 0, code >= 200 && code < 400); } catch (_) {}
+      resolve({ ok: code >= 200 && code < 400, status: code, url, headers: res.headers });
+    });
+    req.on('timeout', () => req.destroy(new Error('the request timed out')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/** The tag the release page resolves to, such as "v4.6.0". */
+function tagFromUrl(u) {
+  const m = String(u || '').match(/\/releases\/tag\/([^/?#]+)/);
+  if (!m) return '';
+  try { return decodeURIComponent(m[1]); } catch (_) { return m[1]; }
+}
+
+async function latestTag() {
+  try {
+    const r = await head(LATEST_PAGE);
+    const tag = tagFromUrl(r.url);
+    if (!tag) return { ok: false, error: 'the release page did not name a version' };
+    return { ok: true, tag, status: r.status };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+/**
+ * One live-update tick: is anything newer published? No download, no state written.
+ * The caller decides what to do with a yes; this only answers.
+ */
+async function liveCheck(currentVersion) {
+  const t = await latestTag();
+  if (!t.ok) return { ok: false, error: t.error };
+  return { ok: true, latest: t.tag, current: currentVersion, newer: isNewer(t.tag, currentVersion) };
+}
+
 function parseSums(text) {
   const map = new Map();
   // A UTF-8 BOM at the start used to stop the hash being found at all, which turned the
@@ -541,4 +605,4 @@ function cancel() {
   cancel.flag = true;
 }
 
-module.exports = { check, dot, download, install, installApp, cleanupPrevious, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS, pickAssets };
+module.exports = { check, dot, download, install, installApp, cleanupPrevious, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS, pickAssets, head, latestTag, liveCheck, tagFromUrl, LATEST_PAGE };

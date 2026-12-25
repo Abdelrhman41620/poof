@@ -40,7 +40,10 @@ const S = {
     filter: '', clean: {}, cleanDone: 0, cleanTotal: 0, cleanCurrent: '',
     progress: { pct: 0, phase: '', items: 0, bytes: 0, files: 0, current: '', elapsed: 0, drive: '' }
   },
-  update: { dot: 'none', state: null, checking: false, downloading: false, progress: { received: 0, total: 0 } },
+  update: { dot: 'none', state: null, checking: false, downloading: false, progress: { received: 0, total: 0 }, live: null },
+  // The Files page: what he dropped or chose, and what happened to it.
+  files: { last: null, busy: false },
+  live: null,
   downloads: null,
   reports: null,
   net: null
@@ -108,6 +111,15 @@ function applyDirection() {
     pill.querySelector('span').textContent = '';
     pill.title = S.admin ? t('Administrator') : t('Running without admin — click to restart');
   }
+  const dz = document.getElementById('dzTitle');
+  if (dz) dz.textContent = t('Drop to delete forever');
+  const dzs = document.getElementById('dzSub');
+  if (dzs) dzs.textContent = t('POOF deletes it from the disk. No Recycle Bin, nothing left behind.');
+  const titles = [['wMin', 'Minimize'], ['wMax', 'Maximize'], ['wClose', 'Close']];
+  titles.forEach(([id, key]) => {
+    const b = document.getElementById(id);
+    if (b) { b.title = t(key); b.setAttribute('aria-label', t(key)); }
+  });
   if (typeof renderBanner === 'function') renderBanner();
 }
 
@@ -178,6 +190,7 @@ const RAIL = [
     { id: 'library:store', icon: 'i-store', key: 'store', label: t('App Store') }
   ] },
   { group: 'tools', label: t('Tools'), items: [
+    { id: 'files', icon: 'i-folder', key: 'files', label: t('Files') },
     { id: 'sweep', icon: 'i-broom', key: 'sweep', label: t('Sweep') },
     { id: 'tool:startup', icon: 'i-bolt', key: 'startup', label: t('Startup') },
     { id: 'tool:services', icon: 'i-wrench', key: 'services', label: t('Services') },
@@ -267,6 +280,7 @@ function renderMain() {
   if (S.view === 'quarantine') return renderQuarantine(main);
   if (S.view === 'reports') return renderReports(main);
   if (S.view === 'sweep') return renderSweep(main);
+  if (S.view === 'files') return renderFiles(main);
   if (S.view === 'settings') return renderSettings(main);
 }
 
@@ -896,6 +910,19 @@ async function initUpdate() {
         if (e.result && !e.result.ok) { toast(e.result.error || t('The download failed: ')); closeDownload(); }
       }
       if (e.type === 'failed') showUpdateFailure(e);
+      if (e.type === 'live') {
+        // A live tick is one HEAD request. It is kept in state so the Settings row can say when
+        // it last happened and what it found, instead of the app claiming it is up to date.
+        S.update.live = e.probe || null;
+        if (S.view === 'settings') renderMain();
+      }
+      if (e.type === 'live-ready') {
+        // The small update is already on disk: the chip installs it without another download.
+        showLiveChip(e.latest, e.stored);
+        toast('POOF {v} is ready', { v: e.latest });
+        renderRail();
+        if (S.view === 'settings') renderMain();
+      }
     });
   }
   try {
@@ -1970,6 +1997,26 @@ function renderSettings(main) {
   updCard.appendChild(updLine);
   wrap.appendChild(updCard);
 
+  /* Live update: the one switch that lets POOF touch the network on its own. With it off, the
+   * app makes no request at all until he presses the button above. */
+  const live = S.update.live || null;
+  const every = S.settings.liveMinutes || 2;
+  const liveSub = t('A few hundred bytes to the release page every {n} minutes while POOF is open, and the small update downloads itself the moment one is out. Nothing runs while the window is closed.', { n: every })
+    + (live && live.at ? ' · ' + t('last checked ') + new Date(live.at).toLocaleTimeString() : '');
+  section(t('Live update'), [
+    row(t('Live update'), liveSub, sw('liveUpdate')),
+    row(t('Check every'), t('How often the live check runs while POOF is open.'),
+      seg('liveMinutes', [[1, '1'], [2, '2'], [5, '5'], [15, '15']]))
+  ]);
+
+  /* The Explorer entry: written under his own account, so no administrator rights are needed
+   * and turning it off removes it cleanly. */
+  section(t('Explorer'), [
+    row(t('Delete forever with POOF'),
+      t('In the right-click menu of any file or folder. It runs as you, so Windows asks for nothing.'),
+      sw('shellMenu', () => { if (api && api.shellmenu) api.shellmenu.apply().catch(() => {}); }))
+  ]);
+
   // What is on disk, how big it is, and one way to clear it.
   const kept = S.downloads || [];
   const clearBtn = el('button', 'btn');
@@ -2554,6 +2601,237 @@ function closeModal() {
   $('#scrim').classList.remove('on');
 }
 
+/* ---------------- 4.6: the window's own buttons, files he brings, live update ---------------- */
+
+/* The three buttons in the title bar. Windows used to draw them in a rectangle of its own
+ * colour, which is the black box in his screenshot: the app draws them now, in the app's
+ * material, and they call the window's real controls. */
+function wireWindowControls() {
+  const min = $('#wMin');
+  const max = $('#wMax');
+  const close = $('#wClose');
+  const bar = $('#wctl');
+  if (!api || !api.win) { if (bar) bar.style.display = 'none'; return; }
+  if (min) min.onclick = () => api.win.minimize();
+  if (max) max.onclick = () => api.win.toggleMax();
+  if (close) close.onclick = () => api.win.close();
+  const paint = (s) => { if (max) max.classList.toggle('max', !!(s && s.maximized)); };
+  if (api.on) api.on('win:state', paint);
+  api.win.state().then(paint).catch(() => {});
+}
+
+/* Anything dropped anywhere on the window is a delete request. The overlay says so before the
+ * mouse is released, so a drop is never a surprise: he sees "drop to delete forever" while he
+ * is still holding the file. */
+function wireDrop() {
+  const zone = $('#dropzone');
+  if (!zone) return;
+  let depth = 0;
+  const hasFiles = (e) => {
+    const dt = e && e.dataTransfer;
+    if (!dt) return false;
+    const types = Array.from(dt.types || []);
+    return types.indexOf('Files') !== -1;
+  };
+  const show = (on) => { zone.hidden = !on; };
+  window.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth++;
+    show(true);
+  });
+  window.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  window.addEventListener('dragleave', (e) => {
+    if (!hasFiles(e)) return;
+    depth = Math.max(0, depth - 1);
+    if (!depth) show(false);
+  });
+  window.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    depth = 0;
+    show(false);
+    const files = Array.from(e.dataTransfer.files || []);
+    const paths = files.map((f) => (api && api.pathForFile ? api.pathForFile(f) : '')).filter(Boolean);
+    if (!paths.length) { toast('That was not a file POOF can reach on the disk'); return; }
+    deleteForever(paths);
+  });
+}
+
+/* The one dialog every path goes through: a drop, the Browse button, and the Files page. */
+async function deleteForever(paths) {
+  const list = (Array.isArray(paths) ? paths : [paths]).filter(Boolean);
+  if (!list.length) return;
+  if (!api || !api.files) { toast('This build cannot delete files'); return; }
+  let items = [];
+  try { items = await api.files.measure(list); } catch (_) { items = list.map((p) => ({ path: p, name: p, bytes: 0, exists: true })); }
+  const total = items.reduce((a, i) => a + (i.bytes || 0), 0);
+  openModal(t('Delete forever?'), t('This removes it from the disk. There is no Recycle Bin and nothing is left behind.'));
+  const body = $('#mBody');
+  items.forEach((it) => {
+    const r = el('div', 'del-row');
+    const nm = el('div', 'nmx');
+    nm.appendChild(el('b', '', it.name || it.path));
+    nm.appendChild(el('small', '', it.path));
+    r.appendChild(nm);
+    r.appendChild(el('div', 'sz', it.exists ? fmtBytes(it.bytes) + (it.truncated ? '+' : '') : t('It is not there any more')));
+    body.appendChild(r);
+  });
+  if (items.length > 1) body.appendChild(el('div', 'hint', t('{n} items · {size} in total', { n: items.length, size: fmtBytes(total) })));
+  const foot = $('#mFoot');
+  foot.innerHTML = '';
+  foot.appendChild(el('div', 'safe', ''));
+  const cancel = el('button', 'btn', t('Cancel'));
+  cancel.onclick = closeModal;
+  const go = el('button', 'btn primary');
+  go.appendChild(icon('i-trash'));
+  go.appendChild(el('span', '', t('Delete forever')));
+  go.onclick = async () => {
+    go.disabled = true;
+    cancel.disabled = true;
+    const label = go.querySelector('span');
+    if (label) label.textContent = t('Deleting…');
+    let res;
+    try { res = await api.files.remove(list); } catch (e) { res = { ok: false, items: [], error: String((e && e.message) || e) }; }
+    S.files.last = { at: new Date().toISOString(), items, result: res };
+    deleteResult(res);
+  };
+  foot.appendChild(cancel);
+  foot.appendChild(go);
+}
+
+/* What happened, item by item, in the same dialog: nothing is claimed that did not happen. */
+function deleteResult(res) {
+  const body = $('#mBody');
+  body.innerHTML = '';
+  const rows = (res && res.items) || [];
+  const gone = rows.filter((i) => i.status === 'deleted');
+  const kept = rows.filter((i) => i.status !== 'deleted');
+  const freed = (res && res.bytesFreed) || 0;
+  const box = el('div', 'del-result');
+  const title = kept.length ? t('{n} could not be removed', { n: kept.length }) : t('Deleted');
+  box.appendChild(el('b', '', title));
+  box.appendChild(el('span', '', gone.length ? t('{n} removed · {size} freed', { n: gone.length, size: fmtBytes(freed) }) : (res && res.error) || ''));
+  body.appendChild(box);
+  rows.forEach((it) => {
+    const okRow = it.status === 'deleted';
+    const r = el('div', 'del-row' + (okRow ? '' : ' refused'));
+    const nm = el('div', 'nmx');
+    nm.appendChild(el('b', '', it.name || it.path));
+    nm.appendChild(el('small', '', it.path));
+    r.appendChild(nm);
+    const why = okRow ? t('Deleted') : (it.status === 'missing' ? t('It is not there any more') : (it.reason || it.status));
+    r.appendChild(el('div', 'sz', why));
+    body.appendChild(r);
+  });
+  const foot = $('#mFoot');
+  foot.innerHTML = '';
+  foot.appendChild(el('div', 'safe', ''));
+  const done = el('button', 'btn primary', t('Close'));
+  done.onclick = closeModal;
+  foot.appendChild(done);
+  if (kept.length) toast('{n} could not be removed', { n: kept.length });
+  else toast('{size} freed', { size: fmtBytes(freed) });
+  if (S.view === 'files') renderMain();
+}
+
+async function browseFiles() {
+  if (!api || !api.files) { toast('This build cannot delete files'); return; }
+  const r = await api.files.pick();
+  if (!r || r.canceled) return;
+  const paths = (r.paths || []).filter(Boolean);
+  if (paths.length) deleteForever(paths);
+}
+
+/* The Files page: the drop area, the Browse button, the Explorer entry, and the last thing that
+ * was deleted so the page is not empty the moment it opens. */
+function renderFiles(main) {
+  const actions = [];
+  const browse = el('button', 'btn primary');
+  browse.appendChild(icon('i-folder'));
+  browse.appendChild(el('span', '', t('Browse…')));
+  browse.onclick = browseFiles;
+  actions.push(browse);
+  main.appendChild(head(t('Files'), t('Anything you bring here is deleted for good: no Recycle Bin, no leftovers.'), actions));
+
+  const panel = el('div', 'drop-panel');
+  panel.appendChild(icon('i-trash'));
+  panel.appendChild(el('b', '', t('Drag files or folders onto this window')));
+  panel.appendChild(el('span', '', t('They are removed from the disk the moment you confirm. Anything Windows needs is refused, not touched.')));
+  const row2 = el('div', 'row2');
+  const b2 = el('button', 'btn');
+  b2.appendChild(icon('i-folder'));
+  b2.appendChild(el('span', '', t('Browse…')));
+  b2.onclick = browseFiles;
+  row2.appendChild(b2);
+  panel.appendChild(row2);
+  main.appendChild(panel);
+
+  // The Explorer entry, and the switch that owns it, in the place he is already looking.
+  const card = el('div', 'set-card');
+  const r = el('div', 'set-row');
+  const l = el('div', 'label');
+  l.appendChild(el('b', '', t('Delete forever with POOF')));
+  l.appendChild(el('span', '', t('In the right-click menu of any file or folder. It runs as you, so Windows asks for nothing.')));
+  r.appendChild(l);
+  const sw = el('button', 'switch' + (S.settings.shellMenu ? ' on' : ''));
+  sw.onclick = () => {
+    S.settings.shellMenu = !S.settings.shellMenu;
+    sw.classList.toggle('on');
+    saveSettings();
+    if (api && api.shellmenu) api.shellmenu.apply().catch(() => {});
+  };
+  r.appendChild(sw);
+  card.appendChild(r);
+  main.appendChild(card);
+
+  const last = S.files.last;
+  if (last) {
+    const rows = (last.result && last.result.items) || [];
+    const gone = rows.filter((i) => i.status === 'deleted');
+    const h = el('div', 'main-head');
+    h.appendChild(el('h1', '', t('Last time')));
+    h.appendChild(el('p', '', t('{n} removed · {size} freed', { n: gone.length, size: fmtBytes((last.result && last.result.bytesFreed) || 0) })));
+    main.appendChild(h);
+    rows.forEach((it) => {
+      const okRow = it.status === 'deleted';
+      const rr = el('div', 'del-row' + (okRow ? '' : ' refused'));
+      const nm = el('div', 'nmx');
+      nm.appendChild(el('b', '', it.name || it.path));
+      nm.appendChild(el('small', '', it.path));
+      rr.appendChild(nm);
+      rr.appendChild(el('div', 'sz', okRow ? t('Deleted') : (it.reason || it.status)));
+      main.appendChild(rr);
+    });
+  }
+}
+
+/* The chip in the title bar: a live update has arrived and is already on disk. */
+function showLiveChip(latest, stored) {
+  let chip = $('#liveChip');
+  if (!chip) {
+    chip = el('button', 'live-chip');
+    chip.id = 'liveChip';
+    const bar = $('.titlebar');
+    const pill = $('#adminPill');
+    if (bar) bar.insertBefore(chip, pill || null);
+  }
+  chip.innerHTML = '';
+  chip.appendChild(icon('i-download'));
+  chip.appendChild(el('span', '', t('POOF {v} is ready', { v: latest || '' })));
+  chip.title = stored ? t('Already downloaded. Install it from Settings.') : t('Downloaded. Install it from Settings.');
+  chip.onclick = () => setView('settings');
+  chip.hidden = false;
+}
+
+// The rig drives the same dialog a drop opens, with a real path on the runner.
+window.deleteForever = deleteForever;
+
 /* ---------------- boot ---------------- */
 async function loadApps(force) {
   let res;
@@ -2602,7 +2880,7 @@ function renderBanner() {
   box.appendChild(icon0);
   const txt = el('div', 'txt');
   // One statement: what is true, and what it costs him. The pill says the rest.
-  txt.appendChild(el('b', '', t('Without administrator rights POOF cannot remove everything: some items will be left behind.')));
+  txt.appendChild(el('b', '', t('POOF is running without administrator rights, so it cannot remove everything. Some items will be left behind.')));
   box.appendChild(txt);
   const go = el('button', 'btn');
   go.appendChild(el('span', '', t('Restart as administrator')));
@@ -2645,6 +2923,8 @@ async function boot() {
   setAdmin(!!a.isAdmin);
   $('#search').oninput = (e) => { S.q = e.target.value; if (S.view.startsWith('library:')) renderMain(); };
   initUpdate();
+  wireWindowControls();
+  wireDrop();
   watchScrolling();
   $('#mClose').onclick = closeModal;
   $('#scrim').onclick = (e) => { if (e.target.id === 'scrim') closeModal(); };

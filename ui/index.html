@@ -42,6 +42,25 @@
     <b>POOF</b><span>BY VYRON</span>
   </div>
   <div class="admin" id="adminPill"><i></i><span>Checking…</span></div>
+  <div class="wctl" id="wctl">
+    <button class="wc" id="wMin" title="Minimize" aria-label="Minimize">
+      <svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg>
+    </button>
+    <button class="wc" id="wMax" title="Maximize" aria-label="Maximize">
+      <svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2.2"/></svg>
+    </button>
+    <button class="wc close" id="wClose" title="Close" aria-label="Close">
+      <svg viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>
+    </button>
+  </div>
+</div>
+
+<div class="dropzone" id="dropzone" hidden>
+  <div class="dz-card">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+    <b id="dzTitle">Drop to delete forever</b>
+    <span id="dzSub">POOF deletes it from the disk. No Recycle Bin, nothing left behind.</span>
+  </div>
 </div>
 
 <div class="banner" id="banner" hidden></div>

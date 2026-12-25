@@ -1,8 +1,29 @@
 'use strict';
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('poof', {
   info: () => ipcRenderer.invoke('app:info'),
+  // The real path of a file dragged onto the window. A browser File object carries no path,
+  // and a delete tool that cannot name the file it is deleting is no use.
+  pathForFile: (file) => {
+    try { return webUtils.getPathForFile(file) || ''; } catch (_) { return ''; }
+  },
+  win: {
+    minimize: () => ipcRenderer.invoke('win:minimize'),
+    toggleMax: () => ipcRenderer.invoke('win:toggle-max'),
+    close: () => ipcRenderer.invoke('win:close'),
+    state: () => ipcRenderer.invoke('win:state')
+  },
+  files: {
+    measure: (paths) => ipcRenderer.invoke('files:measure', paths),
+    pick: () => ipcRenderer.invoke('files:pick'),
+    remove: (paths) => ipcRenderer.invoke('files:delete', { paths })
+  },
+  live: { state: () => ipcRenderer.invoke('live:state') },
+  shellmenu: {
+    state: () => ipcRenderer.invoke('shellmenu:state'),
+    apply: () => ipcRenderer.invoke('shellmenu:apply')
+  },
   // True only when the app was started by the screenshot rig. The rig drives a real removal
   // through the app's own dialog; nothing in a person's copy can reach the hook that uses this.
   rig: process.env.POOF_RIG === '1',
@@ -79,7 +100,7 @@ contextBridge.exposeInMainWorld('poof', {
     list: () => ipcRenderer.invoke('reports:list')
   },
   on: (channel, cb) => {
-    const allowed = ['plan:event', 'admin:changed', 'update:event'];
+    const allowed = ['plan:event', 'admin:changed', 'update:event', 'win:state'];
     if (!allowed.includes(channel)) return () => {};
     const fn = (_e, payload) => cb(payload);
     ipcRenderer.on(channel, fn);

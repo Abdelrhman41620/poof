@@ -925,6 +925,138 @@ async function main() {
     report.notes.push('admin pill on the runner: ' + JSON.stringify(admin));
     await shot('16-admin-state', 'the administrator state this runner really has: the pill dot, and the banner if it is limited',
       () => !!document.getElementById('adminPill'));
+
+    /* ---- 4.6 ---- */
+
+    // The three window buttons are the app's own now. If the native overlay were still there the
+    // app's buttons would not be the ones at the right edge, so what is checked is that the app's
+    // own controls exist, are visible, and sit at the end of the title bar.
+    const wctl = await page.evaluate(() => {
+      const box = document.getElementById('wctl');
+      if (!box) return null;
+      const buttons = Array.from(box.querySelectorAll('.wc'));
+      const r = box.getBoundingClientRect();
+      const bar = document.querySelector('.titlebar');
+      const br = bar ? bar.getBoundingClientRect() : null;
+      return {
+        count: buttons.length,
+        visible: buttons.every((b) => b.getBoundingClientRect().width > 0 && b.getBoundingClientRect().height > 0),
+        right: br ? Math.round(br.right - r.right) : null,
+        labels: buttons.map((b) => b.getAttribute('aria-label') || '')
+      };
+    }).catch(() => null);
+    say('window controls: ' + JSON.stringify(wctl));
+    if (!wctl || wctl.count !== 3 || !wctl.visible) {
+      report.failures.push({ step: '21-window-controls', error: 'the app does not draw its own three window buttons: ' + JSON.stringify(wctl) });
+    } else if (wctl.right == null || wctl.right > 40) {
+      report.failures.push({ step: '21-window-controls', error: 'the window buttons are not at the end of the title bar: ' + JSON.stringify(wctl) });
+    }
+    await shot('21-window-controls', 'the window buttons POOF draws itself, in the title bar, with no native box around them',
+      () => !!document.getElementById('wctl'));
+
+    // The Files page: the drop area and the Browse button.
+    await view('files');
+    const filesPage = await page.evaluate(() => {
+      const panel = document.querySelector('.drop-panel');
+      const browse = Array.from(document.querySelectorAll('button')).filter((b) => /Browse|اختار/i.test(b.textContent || ''));
+      return { panel: !!panel, browse: browse.length, text: panel ? (panel.textContent || '').slice(0, 120) : '' };
+    }).catch(() => null);
+    say('files page: ' + JSON.stringify(filesPage));
+    if (!filesPage || !filesPage.panel || filesPage.browse < 1) {
+      report.failures.push({ step: '22-files-page', error: 'the Files page has no drop area or no Browse button: ' + JSON.stringify(filesPage) });
+    }
+    await shot('22-files-page', 'the Files page: a place to drop anything, a Browse button, and the right-click switch',
+      () => !!document.querySelector('.drop-panel'));
+
+    // A drop, end to end: the dialog a dropped file opens, and the real delete behind it.
+    const dropFile = path.join(require('os').tmpdir(), 'poof-rig-drop-' + Date.now() + '.tmp');
+    fs.writeFileSync(dropFile, 'poof rig');
+    const opened = await page.evaluate((f) => { if (typeof window.deleteForever === 'function') { window.deleteForever([f]); return true; } return false; }, dropFile).catch(() => false);
+    if (!opened) report.failures.push({ step: '23-delete-dialog', error: 'the app has no delete dialog for a path' });
+    let dialog = null;
+    for (let i = 0; i < 20; i++) {
+      dialog = await page.evaluate(() => {
+        const on = !!document.querySelector('#scrim.on');
+        const rows = Array.from(document.querySelectorAll('#mBody .del-row')).map((r) => (r.textContent || '').trim());
+        const buttons = Array.from(document.querySelectorAll('#mFoot .btn')).map((b) => (b.textContent || '').trim());
+        return { on, rows, buttons, title: (document.querySelector('#mTitle') || {}).textContent || '' };
+      }).catch(() => null);
+      if (dialog && dialog.on && dialog.rows.length) break;
+      await page.waitForTimeout(300);
+    }
+    say('delete dialog: ' + JSON.stringify(dialog));
+    if (!dialog || !dialog.on || !dialog.rows.length) {
+      report.failures.push({ step: '23-delete-dialog', error: 'no dialog listed the file that was handed to it: ' + JSON.stringify(dialog) });
+    } else {
+      await shot('23-delete-dialog', 'the dialog a dropped or chosen file opens: the file, its size, and Delete forever / Cancel',
+        () => !!document.querySelector('#scrim.on') && !!document.querySelector('#mBody .del-row'));
+      const pressed = await page.evaluate(() => {
+        const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /delete forever|امسح نهائي/i.test(x.textContent || ''));
+        if (!b) return false;
+        b.click();
+        return true;
+      }).catch(() => false);
+      if (!pressed) report.failures.push({ step: '24-delete-done', error: 'the dialog has no Delete forever button' });
+      let gone = false;
+      for (let i = 0; i < 40; i++) {
+        if (!fs.existsSync(dropFile)) { gone = true; break; }
+        await page.waitForTimeout(250);
+      }
+      if (!gone) report.failures.push({ step: '24-delete-done', error: 'the file is still on disk after Delete forever was pressed' });
+      await page.waitForTimeout(600);
+      await shot('24-delete-done', 'the same dialog after the delete: what was removed and how much space came back',
+        () => !!document.querySelector('#scrim.on') && !!document.querySelector('.del-result'));
+      await modalGone();
+    }
+
+    // The small window Explorer opens. A second instance with the same flag the menu entry runs.
+    const quickFile = path.join(require('os').tmpdir(), 'poof-rig-quick-' + Date.now() + '.tmp');
+    fs.writeFileSync(quickFile, 'poof quick');
+    let quickApp = null;
+    try {
+      quickApp = await _electron.launch({
+        args: ['.', '--poof', quickFile, '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
+        cwd: ROOT,
+        env: Object.assign({}, process.env, { POOF_RIG: '1', POOF_RIG_USERDATA: path.join(require('os').tmpdir(), 'poof-rig-quick-' + Date.now()) })
+      });
+      const qp = await quickApp.firstWindow();
+      await qp.waitForLoadState('domcontentloaded');
+      let q = null;
+      for (let i = 0; i < 30; i++) {
+        q = await qp.evaluate(() => {
+          const rows = Array.from(document.querySelectorAll('.item')).map((r) => (r.textContent || '').trim());
+          const buttons = Array.from(document.querySelectorAll('button')).map((b) => (b.textContent || '').trim());
+          return { rows, buttons, title: (document.querySelector('h1') || {}).textContent || '' };
+        }).catch(() => null);
+        if (q && q.rows.length && q.buttons.length) break;
+        await qp.waitForTimeout(300);
+      }
+      say('quick window: ' + JSON.stringify(q));
+      if (!q || !q.rows.length) {
+        report.failures.push({ step: '25-quick-delete', error: 'the small window did not list the file it was given: ' + JSON.stringify(q) });
+      } else {
+        await qp.screenshot({ path: path.join(OUT, slug('25-quick-delete') + '.png') });
+        report.shots.push({ name: '25-quick-delete', file: path.join(OUT, slug('25-quick-delete') + '.png'), note: 'the small window Explorer opens: the file, its size, Delete forever and Cancel' });
+        const hit = await qp.evaluate(() => {
+          const b = Array.from(document.querySelectorAll('button')).find((x) => /delete forever|امسح نهائي/i.test(x.textContent || ''));
+          if (!b) return false;
+          b.click();
+          return true;
+        }).catch(() => false);
+        if (!hit) report.failures.push({ step: '25-quick-delete', error: 'the small window has no Delete forever button' });
+        let qGone = false;
+        for (let i = 0; i < 40; i++) {
+          if (!fs.existsSync(quickFile)) { qGone = true; break; }
+          await qp.waitForTimeout(250);
+        }
+        if (!qGone) report.failures.push({ step: '25-quick-delete', error: 'the small window did not delete the file' });
+      }
+    } catch (e) {
+      report.failures.push({ step: '25-quick-delete', error: String((e && e.message) || e) });
+    } finally {
+      if (quickApp) { try { await quickApp.close(); } catch (_) {} }
+      try { fs.rmSync(quickFile, { force: true }); } catch (_) {}
+    }
   } finally {
     // Demo states get their own instance. Navigating the real window away from the app can end
     // the app, and that must not cost us the real screenshots.

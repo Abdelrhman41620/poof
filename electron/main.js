@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, Tray, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Tray, Menu, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile, spawn } = require('child_process');
@@ -26,6 +26,9 @@ const downloads = require('../core/downloads');
 const runlog = require('../core/runlog');
 const netcount = require('../core/netcount');
 const registry = require('../core/registry');
+const shellmenu = require('../core/shellmenu');
+const safety = require('../core/safety');
+const argsLib = require('../core/args');
 
 const isWin = process.platform === 'win32';
 
@@ -134,8 +137,12 @@ function createWindow() {
     show: false,
     backgroundColor: '#0f1115',
     autoHideMenuBar: true,
+    // The title bar is POOF's own, all the way across. The native caption buttons used to be
+    // drawn by Windows in a rectangle of one flat colour, which is the black box he
+    // photographed next to the minimise and close marks: it could never match the app's
+    // gradient, so POOF now draws those three buttons itself, in the app's own material.
     titleBarStyle: 'hidden',
-    titleBarOverlay: isWin ? { color: '#0f1115', symbolColor: '#cfd3da', height: 44 } : undefined,
+    roundedCorners: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -147,7 +154,25 @@ function createWindow() {
   win.loadFile(path.join(__dirname, '..', 'ui', 'index.html'));
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => { win = null; });
+  const sendState = () => {
+    if (!win) return;
+    try { win.webContents.send('win:state', { maximized: win.isMaximized() }); } catch (_) {}
+  };
+  win.on('maximize', sendState);
+  win.on('unmaximize', sendState);
 }
+
+/* The three buttons in the title bar. They are the window's own controls, so they act on the
+ * window directly and never through a renderer trick that would stop working when the page is
+ * busy. */
+ipcMain.handle('win:minimize', async () => { if (win) win.minimize(); return { ok: !!win }; });
+ipcMain.handle('win:toggle-max', async () => {
+  if (!win) return { ok: false };
+  if (win.isMaximized()) win.unmaximize(); else win.maximize();
+  return { ok: true, maximized: win.isMaximized() };
+});
+ipcMain.handle('win:close', async () => { if (win) win.close(); return { ok: !!win }; });
+ipcMain.handle('win:state', async () => ({ maximized: !!(win && win.isMaximized()) }));
 
 async function iconFor(p) {
   if (!p) return null;
@@ -307,6 +332,225 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
   return result;
 });
 
+/* ---------------- files he brings ----------------
+ * A file dropped on the window, a file chosen with Browse and a file picked in Explorer all end
+ * up in the same place: the executor's own force delete, with the same escalation ladder and the
+ * same verification a program removal uses. There is no second deleter in this app.
+ *
+ * What is different here is the line it will not cross. A removal from the program list is about
+ * a program he owns and confirmed; a file dragged onto the window can be anything, including
+ * something Windows needs. So a target the safety rules call dangerous (inside Windows, a system
+ * folder, a boot file) is refused outright instead of being offered with a warning: he asked for
+ * leftovers gone, not for system files touched.
+ */
+function measureTargets(list) {
+  return (list || []).filter(Boolean).map((p) => {
+    let st = null;
+    try { st = fs.lstatSync(p); } catch (_) { st = null; }
+    let m = { bytes: 0, files: 0, truncated: false };
+    if (st) { try { m = files.measure(p, { files: 0, limit: 20000 }); } catch (_) {} }
+    return {
+      path: p,
+      name: path.basename(p) || p,
+      exists: !!st,
+      dir: !!(st && st.isDirectory()),
+      bytes: m.bytes || 0,
+      files: m.files || 0,
+      truncated: !!m.truncated
+    };
+  });
+}
+
+async function deleteTargets(list) {
+  const targets = measureTargets(list);
+  const elev = await elevate.detect();
+  const isAdmin = !!(elev && elev.isAdmin);
+  const items = [];
+  let bytesFreed = 0;
+  let deleted = 0;
+  let refused = 0;
+  let failed = 0;
+  for (const t of targets) {
+    if (!t.exists) { items.push(Object.assign({ status: 'missing', reason: 'it is not there any more' }, t)); continue; }
+    // The line that is not crossed: anything the safety rules call dangerous is refused here,
+    // before the deleter is asked, so a file dropped on the window can never take the Windows
+    // folder, a boot file or a shared system folder with it. A caution target (a top-level
+    // folder, POOF's own quarantine) is his to confirm, and the window is that confirmation.
+    const risk = safety.assessPath(t.path, { selfDir: app.getAppPath(), quarantineDir: paths.quarantine });
+    if (risk.level === 'invalid' || risk.level === 'danger') {
+      refused++;
+      items.push(Object.assign({}, t, { status: 'refused', reason: risk.reason || 'POOF will not remove this' }));
+      continue;
+    }
+    const r = await files.removePath(t.path, {
+      selfDir: app.getAppPath(),
+      quarantineDir: paths.quarantine,
+      isAdmin,
+      confirmed: true,
+      deferToReboot: true
+    });
+    if (r.status === 'deleted') { deleted++; bytesFreed += t.bytes; }
+    else if (r.status === 'needs-confirmation' || r.status === 'invalid') refused++;
+    else failed++;
+    items.push(Object.assign({}, t, { status: r.status, reason: r.reason || '', method: r.method || '', escalations: r.escalations || [] }));
+  }
+  let log = null;
+  try {
+    log = runlog.writeRun('delete-files', { app: { id: 'files', name: 'Files' }, steps: [{ id: 'paths', kind: 'delete-path', label: 'Files', items: items.map((i) => ({ path: i.path, bytes: i.bytes })) }] }, { items, bytesFreed });
+  } catch (_) {}
+  return { ok: failed === 0, items, bytesFreed, deleted, refused, failed, isAdmin, log };
+}
+
+ipcMain.handle('files:measure', async (_e, list) => measureTargets(Array.isArray(list) ? list : []));
+
+ipcMain.handle('files:pick', async () => {
+  const opts = {
+    title: 'Choose files to delete',
+    properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
+    buttonLabel: 'Choose'
+  };
+  const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+  return { canceled: !!r.canceled, paths: r.canceled ? [] : (r.filePaths || []) };
+});
+
+ipcMain.handle('files:delete', async (_e, payload = {}) => {
+  const list = Array.isArray(payload.paths) ? payload.paths : [];
+  if (!list.length) return { ok: false, items: [], error: 'nothing was chosen' };
+  const g = await guard.check(true);
+  if (g.running) return { blocked: true, reason: guard.blockedMessage(g), guard: g, items: [] };
+  return deleteTargets(list);
+});
+
+/* ---------------- the small window Explorer opens ----------------
+ * Right-click a file, choose "Delete forever with POOF", and this is what appears: one small
+ * panel with the file, its size and two buttons. The main window is never built for it, so the
+ * program list is not read and nothing is scanned.
+ */
+let quickWin = null;
+let quickList = [];
+
+async function openQuick(targets) {
+  const list = (Array.isArray(targets) ? targets : []).filter(Boolean);
+  if (!list.length) return;
+  quickList = quickList.concat(list.filter((p) => !quickList.includes(p)));
+  if (quickWin) {
+    try { quickWin.webContents.send('quick:targets', measureTargets(quickList)); } catch (_) {}
+    if (quickWin.isMinimized()) quickWin.restore();
+    quickWin.show();
+    quickWin.focus();
+    return;
+  }
+  quickWin = new BrowserWindow({
+    width: 520,
+    height: 400,
+    minWidth: 440,
+    minHeight: 320,
+    resizable: true,
+    maximizable: false,
+    fullscreenable: false,
+    show: false,
+    frame: false,
+    backgroundColor: '#141227',
+    title: 'POOF',
+    icon: path.join(__dirname, '..', 'assets', 'icon.ico'),
+    webPreferences: {
+      preload: path.join(__dirname, 'quick-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  });
+  quickWin.setMenu(null);
+  quickWin.loadFile(path.join(__dirname, '..', 'ui', 'quick.html'));
+  quickWin.once('ready-to-show', () => { quickWin.show(); quickWin.focus(); });
+  quickWin.on('closed', () => { quickWin = null; quickList = []; });
+}
+
+ipcMain.handle('quick:targets', async () => ({
+  paths: quickList,
+  items: measureTargets(quickList),
+  version: app.getVersion(),
+  lang: settings.get().language,
+  admin: !!(await elevate.detect()).isAdmin
+}));
+ipcMain.handle('quick:delete', async () => {
+  const g = await guard.check(true);
+  if (g.running) return { blocked: true, reason: guard.blockedMessage(g) };
+  const r = await deleteTargets(quickList);
+  quickList = [];
+  return r;
+});
+ipcMain.handle('quick:elevate', async () => {
+  const r = await elevate.relaunchElevated(['--poof'].concat(quickList));
+  if (r && r.launched) setTimeout(() => { if (quickWin) quickWin.close(); }, 400);
+  return r;
+});
+ipcMain.handle('quick:close', async () => { if (quickWin) quickWin.close(); return { ok: true }; });
+
+/* ---------------- live update ----------------
+ * A HEAD request to the release page: a few hundred bytes, no API quota, no body. It runs only
+ * while the POOF window is open, only when he has switched live update on, and never while a
+ * download is already running. Nothing here exists while the app is closed.
+ */
+let liveTimer = null;
+let liveBusy = false;
+let liveLast = null;
+
+function stopLive() {
+  if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+}
+
+async function liveTick() {
+  if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) return;
+  if (liveBusy) return;
+  liveBusy = true;
+  try {
+    const probe = await update.liveCheck(app.getVersion());
+    liveLast = { at: new Date().toISOString(), ok: !!(probe && probe.ok), latest: (probe && probe.latest) || '', error: (probe && probe.error) || '' };
+    if (!probe || !probe.ok) { pushUpdate({ type: 'live', probe: liveLast, newer: false }); return; }
+    pushUpdate({ type: 'live', probe: liveLast, newer: !!probe.newer });
+    if (!probe.newer) return;
+    // Something is published. The release is read once, and the small app zip is fetched at
+    // once: that is the "live" part - it arrives without him pressing anything.
+    const r = await update.check(app.getVersion());
+    const d = update.dot(app.getVersion());
+    pushUpdate({ type: 'state', dot: d.dot, result: r, state: d.state });
+    if (!r || !r.ok || !r.newer) return;
+    if (r.downloaded && String(r.downloaded.version) === String(r.latest)) { pushUpdate({ type: 'live-ready', latest: r.latest, stored: true }); return; }
+    const dl = await update.download(app.getVersion(), (p) => pushUpdate({ type: 'progress', received: p.received, total: p.total }), () => updateAbort);
+    pushUpdate({ type: 'downloaded', result: dl });
+    if (dl && dl.ok) pushUpdate({ type: 'live-ready', latest: r.latest, stored: false });
+  } catch (_) {
+  } finally {
+    liveBusy = false;
+  }
+}
+
+function startLive() {
+  stopLive();
+  const s = settings.get();
+  if (!s.liveUpdate) return;
+  const every = Math.max(1, Math.min(60, Number(s.liveMinutes) || 2)) * 60000;
+  liveTimer = setInterval(() => { liveTick().catch(() => {}); }, every);
+  // The first probe lands a few seconds after the window is up, never on the path that draws it.
+  setTimeout(() => { liveTick().catch(() => {}); }, 3000);
+}
+
+ipcMain.handle('live:state', async () => {
+  const s = settings.get();
+  return { on: !!s.liveUpdate, minutes: s.liveMinutes, last: liveLast };
+});
+
+/* ---------------- the Explorer entry ---------------- */
+async function applyShellMenu() {
+  if (!isWin) return { ok: false, error: 'not windows' };
+  const s = settings.get();
+  try { return await shellmenu.apply(process.execPath, s.shellMenu !== false); } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+}
+
+ipcMain.handle('shellmenu:state', async () => (isWin ? shellmenu.status(process.execPath) : { ok: false, keys: [] }));
+ipcMain.handle('shellmenu:apply', async () => applyShellMenu());
+
 /* ---------------- update ---------------- */
 function pushUpdate(payload) {
   if (win) win.webContents.send('update:event', payload);
@@ -462,6 +706,8 @@ ipcMain.handle('settings:get', async () => settings.get());
 ipcMain.handle('settings:set', async (_e, patch) => {
   const next = settings.set(patch);
   applyShellSettings(next);
+  if (patch && (Object.prototype.hasOwnProperty.call(patch, 'liveUpdate') || Object.prototype.hasOwnProperty.call(patch, 'liveMinutes'))) startLive();
+  if (patch && Object.prototype.hasOwnProperty.call(patch, 'shellMenu')) applyShellMenu().catch(() => {});
   return next;
 });
 
@@ -878,6 +1124,45 @@ async function selftestChecks(out, push) {
       + ' outer=' + outerStep.status + ' (' + (outerStep.reason || '') + ')');
   } catch (e) { push('shared-folder-guard', false, (e && e.message) || e); }
 
+  /* ---- 4.6: the Explorer entry, the small window's delete, and the live probe ---- */
+
+  // The right-click entry: written, read back, removed, and read back again. A menu entry that
+  // does not work is worse than no entry, so what is checked is the registry, not the intent.
+  try {
+    const wrote = await shellmenu.apply(process.execPath, true);
+    const on = await shellmenu.status(process.execPath);
+    const removed = await shellmenu.apply(process.execPath, false);
+    const off = await shellmenu.status(process.execPath);
+    push('shell-menu', wrote.ok && on.ok && removed.ok && !off.ok,
+      'write=' + wrote.ok + ' read-back=' + on.ok + ' remove=' + removed.ok + ' gone=' + !off.ok
+      + ' errors=' + ((wrote.errors || []).concat(removed.errors || []).join('; ') || 'none'));
+  } catch (e) { push('shell-menu', false, (e && e.message) || e); }
+
+  // The small window's delete, on a real file, and the line it will not cross: the same call
+  // with a Windows system file in its hands refuses instead of deleting.
+  const qdir = path.join(paths.base, 'selftest-quick-' + Date.now());
+  try {
+    fs.mkdirSync(qdir, { recursive: true });
+    const one = path.join(qdir, 'quick me.tmp');
+    fs.writeFileSync(one, 'poof');
+    const r = await deleteTargets([one]);
+    const gone = !fs.existsSync(one);
+    const sysFile = path.join(process.env.SystemRoot || 'C:\\Windows', 'notepad.exe');
+    const r2 = await deleteTargets([sysFile]);
+    const kept = fs.existsSync(sysFile);
+    push('quick-delete', r.ok && r.deleted === 1 && gone && r2.refused === 1 && kept,
+      'deleted=' + r.deleted + ' gone=' + gone + ' refused=' + r2.refused + ' system kept=' + kept
+      + ' why=' + ((r2.items[0] && r2.items[0].reason) || ''));
+  } catch (e) { push('quick-delete', false, (e && e.message) || e); }
+  try { fs.rmSync(qdir, { recursive: true, force: true }); } catch (_) {}
+
+  // The live probe: one HEAD request to the release page, and the tag it resolves to. This is
+  // what a live-update tick costs, so it is measured rather than described.
+  try {
+    const t = await update.latestTag();
+    push('live-probe', !!t.ok, 'tag=' + (t.tag || '') + (t.error ? ' error=' + t.error : ''));
+  } catch (e) { push('live-probe', false, (e && e.message) || e); }
+
   try {
     const fw = await firmware.info();
     push('firmware-read', !fw.error, fw.biosVendor || '');
@@ -932,6 +1217,27 @@ if (cli.maybeRun(process.argv)) {
     await runPendingCleanup(manifest);
     app.quit();
   });
+} else if (argsLib.isQuickDelete(process.argv)) {
+  /* Explorer's entry, or files dropped straight on the exe: one small window, no program list,
+   * no scan, no main window. The lock is taken so a second right-click lands in the window that
+   * is already open instead of starting a second copy of POOF. */
+  const targets = argsLib.quickTargets(process.argv);
+  const gotLock = process.env.POOF_RIG === '1' ? true : app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.quit();
+  } else {
+    app.on('second-instance', (_e, argv) => {
+      const more = argsLib.quickTargets(argv);
+      if (more.length) openQuick(more);
+    });
+    app.setAppUserModelId('com.vyron.poof');
+    app.whenReady().then(async () => {
+      paths.ensure();
+      if (isWin) { try { await elevate.detect(); } catch (_) {} }
+      await openQuick(targets);
+    });
+    app.on('window-all-closed', () => app.quit());
+  }
 } else {
   // The rig photographs several states at once by launching more than one instance. Those are
   // not the person's app: an environment variable only the rig sets tells them apart, and the
@@ -940,12 +1246,18 @@ if (cli.maybeRun(process.argv)) {
   if (!gotLock) {
     app.quit();
   } else {
-    app.on('second-instance', () => {
+    app.on('second-instance', (_e, argv) => {
+      // A right-click in Explorer while POOF is open belongs to the small window, not to a
+      // second copy of the app.
+      const more = argsLib.quickTargets(argv || []);
+      if (more.length) { openQuick(more); return; }
       if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
     });
     app.setAppUserModelId('com.vyron.poof');
     app.whenReady().then(async () => {
       paths.ensure();
+      // Until he picks a language himself, POOF speaks the language Windows is in.
+      try { settings.adoptSystemLanguage(app.getLocale()); } catch (_) {}
       if (isWin) {
         await elevate.detect();
         try { quarantine.expireOld(settings.get().purgeAfterDays); } catch (_) {}
@@ -957,6 +1269,12 @@ if (cli.maybeRun(process.argv)) {
         try { update.cleanupPrevious(app.getAppPath()); } catch (_) {}
       });
       applyShellSettings(settings.get());
+      // The Explorer entry is written once, only when what is in the registry is not already
+      // what it should be, and it never blocks the window: it is a handful of reg calls.
+      applyShellMenu().catch(() => {});
+      // Live update, if he has switched it on. With it off, POOF makes no request at all until
+      // he presses Check for updates.
+      startLive();
       // If the last update failed, he hears about it in the app instead of nothing.
       const failed = update.takeFailure();
       if (failed) {
@@ -965,12 +1283,9 @@ if (cli.maybeRun(process.argv)) {
         });
       }
       if (process.argv.includes('--tray') && win) { try { win.hide(); } catch (_) {} }
-      // One check when he opens POOF. No timer, no polling, nothing while the window is shut.
-      setTimeout(() => {
-        update.check(app.getVersion())
-          .then((r) => pushUpdate({ type: 'state', dot: update.dot(app.getVersion()).dot, result: r }))
-          .catch(() => {});
-      }, 4000);
+      // Nothing here reaches the network on its own. The old four-second check on every launch
+      // was exactly the background traffic he asked to be rid of; the check now happens when he
+      // presses the button, or from the live loop he switched on himself.
     });
     app.on('window-all-closed', () => app.quit());
     app.on('will-quit', async () => { try { await restore.restoreFrequency(); } catch (_) {} });

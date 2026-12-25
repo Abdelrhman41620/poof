@@ -52,7 +52,7 @@ body.no-anim *, body.no-anim *::before, body.no-anim *::after {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 0 150px 0 20px;
+  padding: 0 8px 0 20px;
   -webkit-app-region: drag;
 }
 .brand { display: flex; align-items: center; gap: 11px; }
@@ -667,7 +667,6 @@ img, svg { -webkit-user-drag: none; }
   .rail .nav { justify-content: center; padding: 10px 0; }
   .rail .nav em { display: none; }
   .searchbox { max-width: 200px; }
-  .titlebar { padding-right: 138px; }
   .tiles { grid-template-columns: 1fr; }
   .banner { margin: 0 10px 10px; }
   .banner .btn { width: 100%; }
@@ -683,3 +682,129 @@ img, svg { -webkit-user-drag: none; }
 .searchrow.on { display: block; }
 .searchrow .searchbox { width: 100%; max-width: none; margin: 0; }
 .titlebar { justify-content: space-between; }
+html[dir="rtl"] .titlebar { padding: 0 20px 0 8px; }
+
+
+/* ---------- 4.6: the window's own three buttons ----------
+ * Windows drew them in a rectangle of one flat colour, which could never match this title bar:
+ * that rectangle is the black box he photographed. POOF draws them itself now, in the same
+ * material as everything else, and they are the window's real controls. */
+.wctl {
+  -webkit-app-region: no-drag;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+  flex: 0 0 auto;
+}
+html[dir="rtl"] .wctl { margin-left: 0; margin-right: 4px; }
+.wc {
+  width: 38px; height: 30px;
+  display: grid; place-items: center;
+  border: 0; border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease), transform 0.12s var(--ease);
+}
+.wc svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.wc:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
+.wc:active { transform: scale(0.94); }
+.wc.close:hover { background: rgba(239, 138, 132, 0.2); color: #ffd9d6; }
+@media (max-width: 900px) {
+  .wc { width: 32px; }
+  .admin { display: none; }
+}
+
+/* ---------- dropping a file on the window ---------- */
+.dropzone {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  background: rgba(9, 8, 18, 0.74);
+  backdrop-filter: blur(5px);
+}
+.dropzone[hidden] { display: none; }
+.dz-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 36px 46px;
+  border-radius: 22px;
+  border: 2px dashed rgba(255, 196, 173, 0.55);
+  background: rgba(255, 196, 173, 0.07);
+  text-align: center;
+  animation: pop 0.2s var(--ease);
+}
+.dz-card svg {
+  width: 34px; height: 34px;
+  fill: none; stroke: var(--peach-a);
+  stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+}
+.dz-card b { font-size: 16px; }
+.dz-card span { color: var(--muted); font-size: 12px; max-width: 340px; line-height: 1.5; }
+
+/* ---------- the Files page ---------- */
+.drop-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 34px 24px;
+  margin-bottom: 14px;
+  border-radius: var(--r-lg);
+  border: 2px dashed var(--line-2);
+  background: rgba(255, 255, 255, 0.03);
+  text-align: center;
+  transition: border-color 0.16s var(--ease), background 0.16s var(--ease);
+}
+.drop-panel.hot { border-color: rgba(255, 196, 173, 0.6); background: rgba(255, 196, 173, 0.08); }
+.drop-panel svg { width: 30px; height: 30px; fill: none; stroke: var(--peach-a); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.drop-panel b { font-size: 15px; }
+.drop-panel span { color: var(--muted); font-size: 12px; line-height: 1.55; max-width: 420px; }
+.drop-panel .row2 { display: flex; gap: 10px; margin-top: 4px; }
+
+/* One line per file in the delete dialog. The path is Latin and reads left to right whatever
+ * the interface language is, so it is isolated instead of being cut at its start. */
+.del-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  margin-bottom: 8px;
+  border-radius: var(--r-sm);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+}
+.del-row .nmx { flex: 1 1 auto; min-width: 0; }
+.del-row .nmx b { display: block; font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.del-row .nmx small { display: block; color: var(--dim); font-size: 10.5px; direction: ltr; text-align: left; unicode-bidi: plaintext; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.del-row .sz { flex: 0 0 auto; color: var(--muted); font-size: 11.5px; }
+.del-row.refused { border-color: rgba(239, 138, 132, 0.32); background: rgba(239, 138, 132, 0.08); }
+
+/* ---------- the live update chip ---------- */
+.live-chip {
+  -webkit-app-region: no-drag;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border-radius: 99px;
+  border: 1px solid rgba(255, 196, 173, 0.36);
+  background: rgba(255, 196, 173, 0.13);
+  color: var(--peach-a);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  flex: 0 1 auto;
+  min-width: 0;
+  animation: rise 0.22s var(--ease);
+}
+.live-chip:hover { background: rgba(255, 196, 173, 0.2); }
+.live-chip svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.live-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-chip[hidden] { display: none; }
