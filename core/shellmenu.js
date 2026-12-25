@@ -34,17 +34,41 @@ function commandFor(exe) {
   return '"' + String(exe).replace(/"/g, '') + '" --poof "%1"';
 }
 
-/** The default value of a key, or '' when the key or the value is not there. */
-async function queryDefault(key) {
-  const r = await reg(['query', key, '/ve']);
-  if (!r.ok) return '';
-  // reg query prints a header, the key, then: "    (Default)    REG_SZ    the value"
-  for (const line of r.out.split(/\r?\n/)) {
-    if (!/\(Default\)/i.test(line)) continue;
-    const m = line.match(/REG_[A-Z_]+\s+(.*)$/i);
-    return m ? m[1].trim() : '';
+/**
+ * Read one value out of `reg query` output.
+ *
+ * reg query prints a header, the key, then one line per value:
+ *     (Default)    REG_SZ    Delete forever with POOF
+ *     Icon    REG_SZ    C:\Program Files\POOF\POOF.exe
+ * The name is matched exactly, because `Icon` and the default value are two different things
+ * and reading one where the other was meant is how the entry looked missing when it was there.
+ */
+function parseValue(out, name) {
+  const want = name == null ? null : String(name).toLowerCase();
+  for (const line of String(out || '').split(/\r?\n/)) {
+    const m = line.match(/^\s+(.+?)\s+REG_[A-Z_]+\s+(.*)$/i);
+    if (!m) continue;
+    const label = m[1].trim().toLowerCase();
+    if (want == null) {
+      if (label !== '(default)') continue;
+    } else if (label !== want) {
+      continue;
+    }
+    return m[2].trim();
   }
   return '';
+}
+
+/** One value of a key: name === null reads the default value. */
+async function queryValue(key, name) {
+  const r = name == null ? await reg(['query', key, '/ve']) : await reg(['query', key, '/v', name]);
+  if (!r.ok) return '';
+  return parseValue(r.out, name);
+}
+
+/** The default value of a key, or '' when the key or the value is not there. */
+function queryDefault(key) {
+  return queryValue(key, null);
 }
 
 /** What the two verbs currently say, compared with what they should say. */
@@ -52,9 +76,9 @@ async function status(exe) {
   const want = commandFor(exe);
   const keys = [];
   for (const root of ROOTS) {
-    const label = await queryDefault(root.key);
-    const icon = await queryDefault(root.key + '\\Icon');
-    const command = await queryDefault(root.key + '\\command');
+    const label = await queryValue(root.key, null);
+    const icon = await queryValue(root.key, 'Icon');
+    const command = await queryValue(root.key + '\\command', null);
     keys.push({
       key: root.key,
       what: root.what,
@@ -82,8 +106,8 @@ async function apply(exe, on) {
       else errors.push('could not remove the ' + root.what + ' entry: ' + (r.err || r.out).trim());
       continue;
     }
-    const icon = await queryDefault(root.key + '\\Icon');
-    const command = await queryDefault(root.key + '\\command');
+    const icon = await queryValue(root.key, 'Icon');
+    const command = await queryValue(root.key + '\\command', null);
     if (label !== LABEL) {
       const r = await reg(['add', root.key, '/ve', '/t', 'REG_SZ', '/d', LABEL, '/f']);
       if (!r.ok) { errors.push('could not write the ' + root.what + ' label: ' + (r.err || r.out).trim()); continue; }
@@ -107,4 +131,4 @@ async function apply(exe, on) {
   };
 }
 
-module.exports = { apply, status, commandFor, queryDefault, LABEL, ROOTS };
+module.exports = { apply, status, commandFor, queryDefault, queryValue, parseValue, LABEL, ROOTS };

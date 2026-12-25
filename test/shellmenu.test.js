@@ -48,3 +48,28 @@ test('the live probe only ever talks to the release hosts', () => {
   assert.ok(update.LATEST_PAGE.startsWith('https://github.com/'));
   assert.ok(update.HOSTS.has(new URL(update.LATEST_PAGE).hostname));
 });
+
+test('a named value and the default value are read apart', () => {
+  // Exactly what reg query prints for the key this app writes.
+  const out = [
+    '',
+    'HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\POOF',
+    '    (Default)    REG_SZ    Delete forever with POOF',
+    '    Icon    REG_SZ    C:\\Program Files\\POOF\\POOF.exe',
+    ''
+  ].join('\r\n');
+  assert.strictEqual(shellmenu.parseValue(out, null), 'Delete forever with POOF');
+  assert.strictEqual(shellmenu.parseValue(out, 'Icon'), 'C:\\Program Files\\POOF\\POOF.exe');
+  // A value that is not there is empty, not the default value standing in for it.
+  assert.strictEqual(shellmenu.parseValue(out, 'Missing'), '');
+  assert.strictEqual(shellmenu.parseValue('', 'Icon'), '');
+});
+
+test('the command the entry runs is read from the command subkey, quoted', () => {
+  const out = [
+    'HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\POOF\\command',
+    '    (Default)    REG_SZ    "C:\\Program Files\\POOF\\POOF.exe" --poof "%1"',
+    ''
+  ].join('\r\n');
+  assert.strictEqual(shellmenu.parseValue(out, null), '"C:\\Program Files\\POOF\\POOF.exe" --poof "%1"');
+});
