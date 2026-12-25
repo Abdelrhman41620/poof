@@ -2724,7 +2724,7 @@ function deleteResult(res) {
   // same sentence a second time.
   const box = el('div', 'del-result');
   box.appendChild(el('b', '', gone.length ? t('{n} removed · {size} freed', { n: gone.length, size: fmtBytes(freed) }) : (res && res.error) || ''));
-  if (gone.length) box.appendChild(el('span', '', t('Nothing is left behind.')));
+
   body.appendChild(box);
   rows.forEach((it) => {
     const okRow = it.status === 'deleted';
