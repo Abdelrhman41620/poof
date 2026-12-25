@@ -1872,6 +1872,16 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
   };
 }
 
+/* The rig photographs the screen that answers for an entry with nothing to act on. Same door as
+ * the clean hook: only present when the app was started by the rig or on a demo page. */
+if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
+  window.__rigNoTarget = (name) => {
+    setView('library');
+    renderNothingToActOn([{ app: { name: String(name || '184968SteamPipe_Screenbox.exe') }, nothingToDo: true, steps: [] }]);
+    return true;
+  };
+}
+
 function askDanger(items) {
   return new Promise((resolve) => {
     let settled = false;

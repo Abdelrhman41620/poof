@@ -994,6 +994,30 @@ async function main() {
     if (!dialog || !dialog.on || !dialog.rows.length) {
       report.failures.push({ step: '23-delete-dialog', error: 'no dialog listed the file that was handed to it: ' + JSON.stringify(dialog) });
     } else {
+    // The screen for an entry the list shows but that has no folder and no uninstaller: it must
+    // say what the entry is and what he can do, never "Nothing was removed" with no reason.
+    try {
+      await page.evaluate(() => window.__rigNoTarget && window.__rigNoTarget('184968SteamPipe_Screenbox.exe'));
+      await page.waitForTimeout(600);
+      const said = await page.evaluate(() => {
+        const t2 = (sel) => { const e = document.querySelector(sel); return e ? (e.textContent || '').trim() : ''; };
+        return { title: t2('#mTitle'), sub: t2('#mSub'), body: t2('#mBody'), foot: t2('#mFoot') };
+      });
+      const all = (said.title + ' ' + said.sub + ' ' + said.body + ' ' + said.foot).toLowerCase();
+      if (!said.title || said.title.toLowerCase().indexOf('steampipe') === -1) {
+        report.failures.push({ step: '26-no-target', error: 'the screen did not name the entry: ' + JSON.stringify(said.title) });
+      }
+      if (all.indexOf('nothing was removed') !== -1) {
+        report.failures.push({ step: '26-no-target', error: 'the screen still says nothing was removed' });
+      }
+      if (all.indexOf('no folder') === -1 && all.indexOf('nothing here to remove') === -1) {
+        report.failures.push({ step: '26-no-target', error: 'the screen did not say what the entry is: ' + JSON.stringify(said.sub) });
+      }
+      await shot('26-no-target', 'an entry with no folder and no uninstaller: what it is, and what he can do instead');
+      await page.keyboard.press('Escape').catch(() => {});
+      await page.waitForTimeout(300);
+    } catch (e) { report.failures.push({ step: '26-no-target', error: String((e && e.message) || e) }); }
+
       await shot('23-delete-dialog', 'the dialog a dropped or chosen file opens: the file, its size, and Delete forever / Cancel',
         () => !!document.querySelector('#scrim.on') && !!document.querySelector('#mBody .del-row'));
       const pressed = await page.evaluate(() => {
