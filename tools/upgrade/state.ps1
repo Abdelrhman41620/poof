@@ -60,9 +60,13 @@ function Get-PoofState {
   }
 
   # What the updater itself recorded: the last failure note is the reason the app would show.
+  # The updater writes update-failed.json; update-failure.json is read too so an older name
+  # never hides a note.
   $failure = ''
-  $failureFile = Join-Path $env:LOCALAPPDATA 'POOF\update-failure.json'
-  if (Test-Path $failureFile) { $failure = Get-Content $failureFile -Raw }
+  foreach ($name in @('update-failed.json', 'update-failure.json')) {
+    $failureFile = Join-Path $env:LOCALAPPDATA "POOF\$name"
+    if (Test-Path $failureFile) { $failure += $name + ': ' + (Get-Content $failureFile -Raw) }
+  }
 
   $state = ''
   $stateFile = Join-Path $env:LOCALAPPDATA 'POOF\update-state.json'

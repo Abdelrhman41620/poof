@@ -1,0 +1,165 @@
+name: upgrade-diag
+
+# Why does the elevated helper exit 1? This run answers that with readings instead of a guess:
+# it installs the published 4.5.1, starts it the way he had it running, records the same
+# update state the app records, runs the helper the same way the app runs it, and then reads
+# the updater's own failure note (update-failed.json). It also calls the installed build's
+# installApp() directly through node, with the app running and with it closed, so the exact
+# error string is on the record either way. Nothing here ships.
+on:
+  workflow_dispatch:
+  push:
+    branches: [upgrade-test]
+
+jobs:
+  diag:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download what he had and what he was offered
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\inst"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Abdelrhman41620/poof/releases/download/v4.5.1/POOF-Setup-4.5.1.exe" -OutFile "$dir\old.exe"
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Abdelrhman41620/poof/releases/download/v4.6.0/POOF-App-4.6.0.zip" -OutFile "$dir\app-4.6.0.zip"
+          Get-ChildItem $dir | Select-Object Name, Length | Format-Table
+
+      - name: Install 4.5.1 and read what is on disk
+        shell: pwsh
+        run: |
+          Start-Process -FilePath "$env:RUNNER_TEMP\inst\old.exe" -ArgumentList "/S" -Wait
+          Start-Sleep -Seconds 5
+          . "$env:GITHUB_WORKSPACE\tools\upgrade\state.ps1"
+          Get-PoofState "after-4.5.1-install" | Tee-Object -FilePath "$env:RUNNER_TEMP\state1.json"
+          node --version
+
+      - name: Start POOF 4.5.1 and leave it running, as he had it
+        shell: pwsh
+        run: |
+          Start-Process -FilePath "C:\Program Files\POOF\POOF.exe" | Out-Null
+          Start-Sleep -Seconds 10
+          Get-Process POOF -ErrorAction SilentlyContinue | Select-Object Id, StartTime | Format-Table
+
+      - name: Record the verified update the app would have recorded
+        shell: pwsh
+        run: |
+          $base = Join-Path $env:LOCALAPPDATA 'POOF'
+          New-Item -ItemType Directory -Force -Path (Join-Path $base 'Downloads') | Out-Null
+          $file = Join-Path $base 'Downloads\POOF-App-4.6.0.zip'
+          Copy-Item "$env:RUNNER_TEMP\inst\app-4.6.0.zip" $file -Force
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+          [ordered]@{
+            lastCheckedAt = (Get-Date).ToUniversalTime().ToString('o')
+            latestVersion = '4.6.0'
+            downloadedFile = $file
+            downloadedSha256 = $hash
+            downloadedVersion = '4.6.0'
+            downloadedKind = 'app'
+          } | ConvertTo-Json | Out-File -FilePath (Join-Path $base 'update-state.json') -Encoding utf8
+          foreach ($n in @('update-failed.json', 'update-failure.json')) { Remove-Item (Join-Path $base $n) -ErrorAction SilentlyContinue }
+          "state written for $file ($hash)"
+
+      - name: The helper, exactly as the app starts it
+        shell: pwsh
+        run: |
+          $base = Join-Path $env:LOCALAPPDATA 'POOF'
+          $file = Join-Path $base 'Downloads\POOF-App-4.6.0.zip'
+          $exe = 'C:\Program Files\POOF\POOF.exe'
+          $appDir = 'C:\Program Files\POOF\resources\app'
+          $argList = @('--apply-app-update', $file, $appDir)
+          $quoted = ($argList | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ','
+          $cmd = "try { `$p = Start-Process -FilePath '$exe' -ArgumentList @($quoted) -Verb RunAs -Wait -PassThru -ErrorAction Stop; 'exited:' + `$p.ExitCode } catch { 'error:' + `$_.Exception.Message }"
+          $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $out = & $ps -NoProfile -NonInteractive -WindowStyle Hidden -Command $cmd
+          "helper result (app running): $out" | Tee-Object -FilePath "$env:RUNNER_TEMP\helper1.txt"
+          Start-Sleep -Seconds 6
+
+      - name: What the helper left behind
+        shell: pwsh
+        run: |
+          . "$env:GITHUB_WORKSPACE\tools\upgrade\state.ps1"
+          Get-PoofState "after-helper-app-running" | Tee-Object -FilePath "$env:RUNNER_TEMP\state2.json"
+          $base = Join-Path $env:LOCALAPPDATA 'POOF'
+          $found = $false
+          foreach ($n in @('update-failed.json', 'update-failure.json')) {
+            if (Test-Path (Join-Path $base $n)) { $found = $true; "NOTE $n"; Get-Content (Join-Path $base $n) }
+          }
+          if (-not $found) { "no failure note was written" }
+          Get-ChildItem 'C:\Program Files\POOF\resources' | Select-Object Name, Length | Format-Table
+
+      - name: Call the installed build's own installApp, app still running
+        shell: pwsh
+        run: |
+          $js = @'
+          const u = require('C:/Program Files/POOF/resources/app/core/update.js');
+          const file = process.env.LOCALAPPDATA + '/POOF/Downloads/POOF-App-4.6.0.zip';
+          const dir = 'C:/Program Files/POOF/resources/app';
+          (async () => {
+            const r = await u.installApp(file, dir);
+            process.stdout.write('INSTALLAPP_RESULT ' + JSON.stringify(r) + '\n');
+          })().catch((e) => { process.stdout.write('INSTALLAPP_THREW ' + String((e && e.stack) || e) + '\n'); });
+'@
+          $js | Out-File -FilePath "$env:RUNNER_TEMP\call.js" -Encoding utf8
+          node "$env:RUNNER_TEMP\call.js"
+          Start-Sleep -Seconds 2
+          Get-ChildItem 'C:\Program Files\POOF\resources' | Select-Object Name | Format-Table
+
+      - name: Can the running app's folder be renamed at all
+        shell: pwsh
+        run: |
+          $appDir = 'C:\Program Files\POOF\resources\app'
+          $probe = 'C:\Program Files\POOF\resources\app.renametest'
+          try {
+            Rename-Item -LiteralPath $appDir -NewName 'app.renametest' -ErrorAction Stop
+            "rename with the app running: WORKED"
+            Rename-Item -LiteralPath $probe -NewName 'app' -ErrorAction Stop
+          } catch {
+            "rename with the app running: FAILED - " + $_.Exception.Message
+          }
+          Get-ChildItem 'C:\Program Files\POOF\resources' | Select-Object Name | Format-Table
+
+      - name: Close POOF and record the verified update again
+        shell: pwsh
+        run: |
+          Get-Process POOF -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 3
+          $base = Join-Path $env:LOCALAPPDATA 'POOF'
+          $file = Join-Path $base 'Downloads\POOF-App-4.6.0.zip'
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+          [ordered]@{ latestVersion = '4.6.0'; downloadedFile = $file; downloadedSha256 = $hash; downloadedVersion = '4.6.0'; downloadedKind = 'app' } | ConvertTo-Json | Out-File -FilePath (Join-Path $base 'update-state.json') -Encoding utf8
+          foreach ($n in @('update-failed.json', 'update-failure.json')) { Remove-Item (Join-Path $base $n) -ErrorAction SilentlyContinue }
+          "state re-recorded with the app closed"
+
+      - name: The helper again, with the app closed
+        shell: pwsh
+        run: |
+          $base = Join-Path $env:LOCALAPPDATA 'POOF'
+          $file = Join-Path $base 'Downloads\POOF-App-4.6.0.zip'
+          $exe = 'C:\Program Files\POOF\POOF.exe'
+          $appDir = 'C:\Program Files\POOF\resources\app'
+          $argList = @('--apply-app-update', $file, $appDir)
+          $quoted = ($argList | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ','
+          $cmd = "try { `$p = Start-Process -FilePath '$exe' -ArgumentList @($quoted) -Verb RunAs -Wait -PassThru -ErrorAction Stop; 'exited:' + `$p.ExitCode } catch { 'error:' + `$_.Exception.Message }"
+          $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $out = & $ps -NoProfile -NonInteractive -WindowStyle Hidden -Command $cmd
+          "helper result (app closed): $out" | Tee-Object -FilePath "$env:RUNNER_TEMP\helper2.txt"
+          Start-Sleep -Seconds 8
+          Get-Process POOF -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          . "$env:GITHUB_WORKSPACE\tools\upgrade\state.ps1"
+          Get-PoofState "after-helper-app-closed" | Tee-Object -FilePath "$env:RUNNER_TEMP\state3.json"
+          $b = Join-Path $env:LOCALAPPDATA 'POOF'
+          foreach ($n in @('update-failed.json', 'update-failure.json')) { if (Test-Path (Join-Path $b $n)) { "NOTE $n"; Get-Content (Join-Path $b $n) } }
+          Get-ChildItem 'C:\Program Files\POOF\resources' | Select-Object Name | Format-Table
+
+      - name: Keep every reading
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-diag
+          path: |
+            ${{ runner.temp }}/state*.json
+            ${{ runner.temp }}/helper*.txt
+          if-no-files-found: warn
