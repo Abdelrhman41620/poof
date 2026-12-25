@@ -92,19 +92,16 @@ jobs:
       - name: Call the installed build's own installApp, app still running
         shell: pwsh
         run: |
-          $js = @'
-          const u = require('C:/Program Files/POOF/resources/app/core/update.js');
-          const file = process.env.LOCALAPPDATA + '/POOF/Downloads/POOF-App-4.6.0.zip';
-          const dir = 'C:/Program Files/POOF/resources/app';
-          (async () => {
-            const r = await u.installApp(file, dir);
-            process.stdout.write('INSTALLAPP_RESULT ' + JSON.stringify(r) + '\n');
-          })().catch((e) => { process.stdout.write('INSTALLAPP_THREW ' + String((e && e.stack) || e) + '\n'); });
-'@
-          $js | Out-File -FilePath "$env:RUNNER_TEMP\call.js" -Encoding utf8
-          node "$env:RUNNER_TEMP\call.js"
+          node "$env:GITHUB_WORKSPACE\tools\upgrade\call.js" install
           Start-Sleep -Seconds 2
           Get-ChildItem 'C:\Program Files\POOF\resources' | Select-Object Name | Format-Table
+
+      - name: What the app's own launcher does with the same arguments
+        shell: pwsh
+        run: |
+          node "$env:GITHUB_WORKSPACE\tools\upgrade\call.js" spawn
+          Start-Sleep -Seconds 6
+          Get-Process POOF -ErrorAction SilentlyContinue | Select-Object Id, StartTime | Format-Table
 
       - name: Can the running app's folder be renamed at all
         shell: pwsh
