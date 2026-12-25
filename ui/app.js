@@ -2287,12 +2287,7 @@ function renderNothingToActOn(plans) {
     open.appendChild(el('span', '', t('Remove the entry only')));
     open.onclick = async () => {
       open.disabled = true;
-      const r = await api.plan.execute({
-        app: { name: (plans[0].app && plans[0].app.name) || '', keyPath },
-        steps: [{ id: 'registry', kind: 'delete-registry', label: 'Remove the entry', selected: true, items: [{ key: keyPath, view: 'auto', selected: true, risk: 'ok' }] }],
-        options: { restorePoint: false, registryBackup: true, quarantine: false, stopProcesses: false, deferToReboot: false, runUninstaller: false },
-        totals: {}
-      }, { restorePoint: false, registryBackup: true }, S.apps);
+      const r = await api.plan.removeEntry({ name: (plans[0].app && plans[0].app.name) || '', keyPath });
       if (r && r.ok === false && r.empty) toast(t('Nothing was changed'));
       else { toast(t('Entry removed')); closeModal(); loadApps(true); }
     };

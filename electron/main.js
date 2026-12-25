@@ -720,6 +720,36 @@ ipcMain.handle('plan:build', async (_e, payload = {}) => {
   });
 });
 
+/* A record whose program is gone still has its uninstall entry. Removing that entry is the only
+ * honest action left, and it is built here rather than in the page so it goes through the same
+ * executor, the same registry backup and the same verification as everything else. No restore
+ * point: it changes one key and nothing on disk. */
+ipcMain.handle('plan:remove-entry', async (_e, entry = {}) => {
+  if (!isWin) throw new Error('not windows');
+  const key = String((entry && entry.keyPath) || '').trim();
+  if (!key) return { ok: false, empty: true, reason: 'this entry has no registry key to remove' };
+  const plan = {
+    app: { id: (entry && entry.id) || 'entry', name: (entry && entry.name) || '', installLocation: '', keyPath: key },
+    createdAt: new Date().toISOString(),
+    steps: [{
+      id: 'registry', kind: 'delete-registry', label: 'Remove the entry', selected: true,
+      items: [{ cleanId: 'k:' + key, key, view: 'auto', risk: 'ok', selected: true }]
+    }],
+    totals: {},
+    warnings: [],
+    options: { restorePoint: false, registryBackup: true, quarantine: false, stopProcesses: false, deferToReboot: false, runUninstaller: false }
+  };
+  const elev = await elevate.detect();
+  const result = await runJob('execute-plan', {
+    plan,
+    selfDir: app.getAppPath(),
+    isAdmin: !!(elev && elev.isAdmin),
+    apps: appListForGuard([])
+  }, 120000);
+  try { result.report = writeReport(result, plan); } catch (_) {}
+  return result;
+});
+
 ipcMain.handle('plan:execute', async (_e, payload = {}) => {
   if (!isWin) throw new Error('not windows');
   const plan = payload.plan;
