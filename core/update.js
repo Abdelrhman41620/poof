@@ -690,13 +690,16 @@ function spawnElevated(exe, args) {
     } catch (e) {
       return resolve({ ok: false, error: String((e && e.message) || e) });
     }
+    // stdout carries the one line this launcher writes. stderr is only used when stdout has
+    // nothing useful, because PowerShell puts its own progress noise there as CLIXML.
     let out = '';
-    const keep = (c) => { out += String(c); };
-    if (child.stdout) child.stdout.on('data', keep);
-    if (child.stderr) child.stderr.on('data', keep);
+    let err = '';
+    if (child.stdout) child.stdout.on('data', (c) => { out += String(c); });
+    if (child.stderr) child.stderr.on('data', (c) => { err += String(c); });
     child.on('error', (e) => resolve({ ok: false, error: String((e && e.message) || e) }));
     child.on('close', (code) => {
-      const text = out.trim();
+      const text = (out.trim() || (/started:\d+|refused:/.test(err) ? err.trim() : ''));
+      const noise = err.replace(/<Objs[\s\S]*$/m, '').trim();
       const refused = /refused:([\s\S]*)/.exec(text);
       if (refused) {
         return resolve({
@@ -707,7 +710,8 @@ function spawnElevated(exe, args) {
         });
       }
       if (code !== 0) {
-        return resolve({ ok: false, code, error: 'the administrator prompt closed without starting the update' + (text ? ': ' + text : '') });
+        const detail = text || noise;
+        return resolve({ ok: false, code, error: 'the administrator prompt closed without starting the update' + (detail ? ': ' + detail : '') });
       }
       const started = /started:(\d+)/.exec(text);
       resolve({ ok: true, pid: started ? Number(started[1]) : 0, output: text });
