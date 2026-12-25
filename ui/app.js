@@ -1850,28 +1850,7 @@ async function cleanSweep() {
       sum.appendChild(row);
     }
     b.appendChild(sum);
-    // An app row is not a leftover to delete: it is a program to remove, and that is a different
-    // screen with a different job. It is named here with the way to it, never dropped in silence.
-    const appsLeft = (r && r.appsToRemove) || [];
-    if (appsLeft.length) {
-      const line = el('div', 'plog');
-      line.appendChild(el('div', '', t('{n} of these are programs, not leftovers. Removing a program is done from All programs, where POOF runs its uninstaller and checks what it left behind.', { n: appsLeft.length })));
-      const go = el('button', 'btn');
-      go.appendChild(el('span', '', t('Remove them in All programs')));
-      go.onclick = async () => {
-        closeModal();
-        setView('library');
-        const ids = new Set(appsLeft.map((a) => String(a.id)));
-        const records = (S.apps || []).filter((a) => ids.has(String(a.id)));
-        if (records.length) openReview(records);
-        else { toast(t('Those programs are not in the list any more; rescan and try again.')); loadApps(true); }
-      };
-      line.appendChild(go);
-      b.appendChild(line);
-    }
-    if (r && r.guardHeld && r.guardHeld.length) {
-      b.appendChild(el('div', 'plog r', t('{n} items belong to Riot, and the game is open, so POOF left them alone.', { n: r.guardHeld.length })));
-    }
+    appendSweepLeftovers(b, r);
     const f = $('#mFoot');
     f.innerHTML = '';
     const ok = el('button', 'btn primary', t('Done'));
@@ -1883,6 +1862,31 @@ async function cleanSweep() {
     endClean();
     closeModal();
     toast('Cleaning failed: {why}', { why: (e && e.message) || e });
+  }
+}
+
+/* An app row in the Sweep is not a leftover to delete: it is a program to remove, which is a
+ * different screen with a different job. It is named here, with the way to it, never dropped. */
+function appendSweepLeftovers(body, r) {
+  const appsLeft = (r && r.appsToRemove) || [];
+  if (appsLeft.length) {
+    const line = el('div', 'plog');
+    line.appendChild(el('div', '', t('{n} of these are programs, not leftovers. Removing a program is done from All programs, where POOF runs its uninstaller and checks what it left behind.', { n: appsLeft.length })));
+    const go = el('button', 'btn');
+    go.appendChild(el('span', '', t('Remove them in All programs')));
+    go.onclick = async () => {
+      closeModal();
+      setView('library');
+      const ids = new Set(appsLeft.map((a) => String(a.id)));
+      const records = (S.apps || []).filter((a) => ids.has(String(a.id)));
+      if (records.length) openReview(records);
+      else { toast(t('Those programs are not in the list any more; rescan and try again.')); loadApps(true); }
+    };
+    line.appendChild(go);
+    body.appendChild(line);
+  }
+  if (r && r.guardHeld && r.guardHeld.length) {
+    body.appendChild(el('div', 'plog r', t('{n} items belong to Riot, and the game is open, so POOF left them alone.', { n: r.guardHeld.length })));
   }
 }
 
@@ -1916,6 +1920,30 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
   window.__rigNoTarget = (name) => {
     setView('library');
     renderNothingToActOn([{ app: { name: String(name || '184968SteamPipe_Screenbox.exe') }, nothingToDo: true, steps: [] }]);
+    return true;
+  };
+}
+
+/* Rig doors for two states a clean runner cannot produce on demand: the anti-cheat banner, and a
+ * sweep result that kept its app rows. Present only for the rig or a demo page. */
+if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
+  window.__rigGuard = (state) => {
+    S.guard = state === 'active' ? { active: true, loaded: true, running: true }
+      : state === 'loaded' ? { active: false, loaded: true, running: false }
+        : {};
+    renderBanner();
+    return true;
+  };
+  window.__rigSweepApps = (names) => {
+    openModal(t('Cleaned'), t('Nothing left behind'));
+    const b = $('#mBody');
+    b.innerHTML = '';
+    appendSweepLeftovers(b, { appsToRemove: (names || []).map((n, i) => ({ id: 'rig-app-' + i, name: n })) });
+    const f = $('#mFoot');
+    f.innerHTML = '';
+    const ok = el('button', 'btn primary', t('Done'));
+    ok.onclick = closeModal;
+    f.appendChild(ok);
     return true;
   };
 }
@@ -3001,22 +3029,54 @@ function renderBanner() {
   const box = document.getElementById('banner');
   if (!box) return;
   box.innerHTML = '';
-  if (S.admin) { box.hidden = true; return; }
+  // The anti-cheat state comes first: it is the one that decides what the next press will do,
+  // and finding out from a dialog after the click is what went wrong.
+  const guardLine = (S.guard && (S.guard.active || S.guard.loaded)) ? guardSentence(S.guard) : '';
+  if (S.admin && !guardLine) { box.hidden = true; return; }
   box.hidden = false;
   const icon0 = icon('i-warn');
   box.appendChild(icon0);
   const txt = el('div', 'txt');
-  // One statement: what is true, and what it costs him. The pill says the rest.
-  txt.appendChild(el('b', '', t('POOF is running without administrator rights, so it cannot remove everything. Some items will be left behind.')));
+  if (S.admin) {
+    txt.appendChild(el('b', '', guardLine));
+  } else {
+    // One statement: what is true, and what it costs him. The pill says the rest.
+    txt.appendChild(el('b', '', t('POOF is running without administrator rights, so it cannot remove everything. Some items will be left behind.')));
+    if (guardLine) txt.appendChild(el('div', '', guardLine));
+  }
   box.appendChild(txt);
-  const go = el('button', 'btn');
-  go.appendChild(el('span', '', t('Restart as administrator')));
-  go.onclick = async () => {
-    go.disabled = true;
-    const r = await api.admin.relaunch();
-    if (r && r.declined) { go.disabled = false; toast(t('Windows did not grant administrator rights')); }
-  };
-  box.appendChild(go);
+  if (!S.admin) {
+    const go = el('button', 'btn');
+    go.appendChild(el('span', '', t('Restart as administrator')));
+    go.onclick = async () => {
+      go.disabled = true;
+      const r = await api.admin.relaunch();
+      if (r && r.declined) { go.disabled = false; toast(t('Windows did not grant administrator rights')); }
+    };
+    box.appendChild(go);
+  }
+}
+
+/* The anti-cheat state in his words: what is true now, and what it changes. */
+function guardSentence(g) {
+  if (!g) return '';
+  if (g.active) {
+    return t('Valorant or the Riot client is open. POOF will not stop processes or touch Riot\'s own files until it is closed; everything else still works.');
+  }
+  if (g.loaded) return t('Vanguard is installed on this machine, but the game is not open, so POOF is not standing down.');
+  return '';
+}
+
+/* Read the guard once at start, and again when the view changes, so the banner is the truth of
+ * this moment rather than of the moment the window opened. */
+async function refreshGuard() {
+  if (!api || !api.guard) return;
+  try {
+    const g = await api.guard.check(false);
+    const was = JSON.stringify(S.guard || {});
+    S.guard = g || {};
+    if (JSON.stringify(S.guard) !== was) renderBanner();
+  } catch (_) {}
 }
 
 function setAdmin(ok) {
@@ -3048,6 +3108,8 @@ async function boot() {
   const info = api.info ? await api.info() : { version: '4.3.0' };
   const a = api.admin ? await api.admin.check(true) : { isAdmin: true };
   setAdmin(!!a.isAdmin);
+  refreshGuard();
+  setInterval(refreshGuard, 20000);
   $('#search').oninput = (e) => { S.q = e.target.value; if (S.view.startsWith('library:')) renderMain(); };
   initUpdate();
   wireWindowControls();

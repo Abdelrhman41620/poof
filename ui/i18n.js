@@ -410,6 +410,8 @@ window.POOF_AR = {
   ,
   /* ---- risk text, from core/safety.js codes ---- */
   'nothing to remove': 'لا شيء لحذفه',
+  'Valorant or the Riot client is open. POOF will not stop processes or touch Riot\'s own files until it is closed; everything else still works.': 'فالورانت أو تطبيق Riot مفتوح. بووف مش هيوقف بروسيسات ولا هيلمس ملفات Riot نفسها لحد ما تقفله؛ وأي حاجة تانية شغالة عادي.',
+  'Vanguard is installed on this machine, but the game is not open, so POOF is not standing down.': 'فانجارد متثبت على الجهاز، بس اللعبة مش مفتوحة، فبووف مش واقف.',
   'System Protection is turned off by group policy on this machine, so POOF cannot make a restore point even with administrator rights.': 'حماية النظام مقفولة بسياسة الجهاز (Group Policy)، فبووف مش قادر يعمل نقطة استرجاع حتى بصلاحية الأدمن.',
   'The Windows service that makes restore points is not running, so POOF cannot make one.': 'خدمة ويندوز اللي بتعمل نقاط الاسترجاع مش شغالة، فبووف مش قادر يعمل واحدة.',
   'System Protection is off for the system drive, so POOF cannot make a restore point.': 'حماية النظام مقفولة على درايف النظام، فبووف مش قادر يعمل نقطة استرجاع.',

@@ -994,6 +994,42 @@ async function main() {
     if (!dialog || !dialog.on || !dialog.rows.length) {
       report.failures.push({ step: '23-delete-dialog', error: 'no dialog listed the file that was handed to it: ' + JSON.stringify(dialog) });
     } else {
+    // The anti-cheat state, said in the window before anything is pressed. Both states: the game
+    // open (standing down) and merely installed (not standing down).
+    try {
+      await page.evaluate(() => window.__rigGuard && window.__rigGuard('active'));
+      await page.waitForTimeout(500);
+      const active = await page.evaluate(() => {
+        const b = document.getElementById('banner');
+        return { hidden: !b || b.hidden, text: b ? (b.textContent || '').trim() : '' };
+      });
+      if (active.hidden || !active.text) report.failures.push({ step: '27-guard-active', error: 'the banner did not show the anti-cheat state' });
+      await shot('27-guard-active', 'the anti-cheat state up front, before anything is pressed: the game is open, so POOF stands down for process stops and Riot files only');
+      await page.evaluate(() => window.__rigGuard && window.__rigGuard('loaded'));
+      await page.waitForTimeout(400);
+      await shot('27b-guard-loaded', 'the same machine with the game closed: Vanguard is installed and loaded, and POOF is not standing down');
+      await page.evaluate(() => window.__rigGuard && window.__rigGuard(''));
+      await page.waitForTimeout(300);
+    } catch (e) { report.failures.push({ step: '27-guard-active', error: String((e && e.message) || e) }); }
+
+    // A sweep result that kept its app rows and offers the way to the removal that can do it.
+    try {
+      await page.evaluate(() => window.__rigSweepApps && window.__rigSweepApps(['184968SteamPipe_Screenbox.exe']));
+      await page.waitForTimeout(500);
+      const said = await page.evaluate(() => {
+        const b = document.getElementById('mBody');
+        return b ? (b.textContent || '').trim() : '';
+      });
+      if (!/programs, not leftovers/i.test(said)) report.failures.push({ step: '28-sweep-app-rows', error: 'the sweep result did not name the app rows: ' + said.slice(0, 160) });
+      await shot('28-sweep-app-rows', 'a sweep result that kept its app rows: it says they are programs, and offers the removal that can actually remove them');
+      await page.evaluate(() => {
+        const f = document.querySelector('#mFoot');
+        const b = f ? f.querySelector('button') : null;
+        if (b) b.click();
+      });
+      await page.waitForTimeout(400);
+    } catch (e) { report.failures.push({ step: '28-sweep-app-rows', error: String((e && e.message) || e) }); }
+
     // The screen for an entry the list shows but that has no folder and no uninstaller: it must
     // say what the entry is and what he can do, never "Nothing was removed" with no reason.
     try {
