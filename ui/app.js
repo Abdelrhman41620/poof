@@ -1513,6 +1513,9 @@ function sweepRow(it) {
 
 function renderSweepSide(d) {
   const st = S.sweep;
+  if (!S.restoreStatus && api && api.restore && api.restore.status) {
+    api.restore.status().then((r) => { S.restoreStatus = r || { protectionEnabled: false }; if (S.view === 'sweep') renderDetail(); }).catch(() => {});
+  }
   const sel = sweepSelected();
   const card = el('div', 'sw-total');
   card.appendChild(el('div', 'k', t('Found')));
@@ -1560,6 +1563,15 @@ function renderSweepSide(d) {
   d.appendChild(el('div', 'safe', S.settings.deleteMode === 'delete'
     ? t('Permanent: these files are deleted, not quarantined')
     : t('Moves to Quarantine for ') + (S.settings.deleteMode === 'quarantine30' ? '30' : '7') + ' ' + t('days')));
+  // What the second net is, before he presses, not after. Read from Windows, not assumed.
+  if (S.restoreStatus) {
+    const on = S.restoreStatus.protectionEnabled;
+    const line = el('div', 'safe', on
+      ? t('System Protection is on: a restore point is made before anything is removed.')
+      : t('System Protection is off: there is no restore point to go back to. POOF will offer to turn it on.'));
+    line.dataset.protection = on ? 'on' : 'off';
+    d.appendChild(line);
+  }
 
   const counters = el('div');
   counters.style.cssText = 'margin-top:auto;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);border-radius:13px;padding:12px 13px';
@@ -1862,7 +1874,7 @@ async function cleanSweep(opts = {}) {
     const r = await api.sweep.clean(items, {
       // A sweep run always takes a restore point and always quarantines, whatever his settings
       // say: it deletes on one press, so the net is not optional.
-      restorePoint: auto ? true : S.settings.restorePoint,
+      restorePoint: opts.skipRestorePoint ? false : (auto ? true : S.settings.restorePoint),
       quarantine: auto ? true : S.settings.deleteMode !== 'delete',
       confirmedDanger
     }, S.apps);
@@ -1879,7 +1891,7 @@ async function cleanSweep(opts = {}) {
           : rp.why === 'service'
             ? t('The Windows service that makes restore points is not running, so POOF cannot make one.')
             : t('System Protection is off for the system drive, so POOF cannot make a restore point.');
-        openModal(t('No restore point'), why2 + ' ' + t('You choose: turn System Protection on and press Clean again, or clean without the safety net. Nothing has been deleted yet.'));
+        openModal(t('No restore point'), why2 + ' ' + t('Nothing has been deleted yet. Turn it on and POOF runs the sweep with both nets, or go ahead with Quarantine only.'));
         const b = $('#mBody');
         b.appendChild(el('div', 'plog r', rp.error || r.reason || t('Windows did not create a restore point.')));
         const f = $('#mFoot');
@@ -1888,16 +1900,29 @@ async function cleanSweep(opts = {}) {
         stop.onclick = closeModal;
         f.appendChild(el('div', 'safe', t('The list is untouched')));
         f.appendChild(stop);
+        // The honest second press: Quarantine is still a way back, so a person who does not want
+        // System Protection on is not left with nothing. This runs the same items, with the net
+        // that is actually there.
+        const only = el('button', 'btn', t('Go ahead with Quarantine only'));
+        only.onclick = async () => {
+          only.disabled = true;
+          closeModal();
+          await cleanSweep({ auto, skipRestorePoint: true, net: 'quarantine' });
+        };
         if (rp.needsEnable) {
-          const on = el('button', 'btn', t('Turn on System Protection'));
+          const on = el('button', 'btn primary', t('Turn it on and run the sweep'));
           on.onclick = async () => {
             on.disabled = true;
             const res = await api.restore.enable();
-            if (res && res.ok) { closeModal(); toast('System Protection is on — press Clean again'); }
-            else { on.disabled = false; toast((res && res.error) || 'Windows refused'); }
+            if (res && res.ok) { closeModal(); await cleanSweep({ auto, net: 'restore-point' }); }
+            else {
+              on.disabled = false;
+              toast((res && res.error) || 'Windows refused to turn it on');
+            }
           };
           f.appendChild(on);
         }
+        f.appendChild(only);
         return;
       }
       openModal(t('Nothing was removed'), r.reason || t('POOF stopped before touching anything.'));
@@ -1948,6 +1973,10 @@ async function cleanSweep(opts = {}) {
     b.appendChild(el('div', 'plog', (r && r.bytesFreed ? fmtBytes(r.bytesFreed) + ' ' + t('Reclaimed') : t('Nothing could be measured'))));
     // A sweep run says where what it took went, on the screen, without him having to know the
     // settings page: the net is only a net if he can find it.
+    // Which safety net was actually in force for this run, not the word "protected".
+    const netUsed = opts.skipRestorePoint ? t('Quarantine only for this run: System Protection is off, so there is no restore point to go back to.')
+      : t('Restore point and Quarantine for this run.');
+    b.appendChild(el('div', 'plog', netUsed));
     if (auto && counts.quarantined) {
       b.appendChild(el('div', 'plog', t('{n} items are in Quarantine for 7 days. The Quarantine page puts them back where they were.', { n: count(counts.quarantined, 'items') })));
     }
