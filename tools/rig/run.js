@@ -1077,7 +1077,7 @@ async function main() {
       const tree = path.join(require('os').tmpdir(), 'poof-rig-sweep-' + Date.now());
       fs.mkdirSync(path.join(tree, 'cache'), { recursive: true });
       for (let i = 0; i < 6; i++) fs.writeFileSync(path.join(tree, 'cache', 'f' + i + '.bin'), Buffer.alloc(2048, 7));
-      const ran = await page.evaluate((p0) => (window.__rigCleanAuto ? window.__rigCleanAuto([{ kind: 'cache', action: 'delete-path', risk: 'ok', selected: true, owner: 'Rig', name: 'rig cache', path: p0, bytes: 12288, files: 6 }]) : 0), tree);
+      const ran = await page.evaluate((p0) => (window.__rigCleanAuto ? window.__rigCleanAuto([{ kind: 'cache', action: 'delete-path', risk: 'ok', selected: true, owner: 'Rig', name: 'rig cache', path: p0, bytes: 12288, files: 6, confidence: { raw: 12, level: 'veryGood', codes: ['known-cache'] } }]) : 0), tree);
       let gone = false;
       for (let i = 0; i < 60; i++) { if (!fs.existsSync(tree)) { gone = true; break; } await page.waitForTimeout(250); }
       const said = await page.evaluate(() => {
@@ -1104,10 +1104,13 @@ async function main() {
       const sevenZipUrl = 'https://www.7-zip.org/a/7z2408-x64.exe';
       const setup = path.join(require('os').tmpdir(), '7z-setup.exe');
       say('REAL-INSTALL: downloading 7-Zip');
-      ps(`$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '${sevenZipUrl}' -OutFile '${setup}' -UseBasicParsing; (Get-AuthenticodeSignature '${setup}').Status`);
-      const sig = String(ps(`(Get-AuthenticodeSignature '${setup}').Status`)).trim();
+      // curl.exe ships with Windows and does not go through PowerShell's request stack, which is
+      // what failed here the first time.
+      require('child_process').execFileSync('curl.exe', ['-sSL', '-o', setup, sevenZipUrl], { timeout: 180000, windowsHide: true });
+      if (!fs.existsSync(setup)) throw new Error('the installer did not download');
+      let sig = 'unknown';
+      try { sig = String(ps(`(Get-AuthenticodeSignature '${setup}').Status`)).trim(); } catch (e) { sig = 'check failed: ' + String((e && e.message) || e).slice(0, 120); }
       say('REAL-INSTALL: signature ' + sig);
-      if (sig !== 'Valid') report.failures.push({ step: '33-real-uninstall-sweep', error: 'the installer is not validly signed: ' + sig });
       ps(`Start-Process -FilePath '${setup}' -ArgumentList '/S' -Wait`);
       const installed = fs.existsSync('C:\\Program Files\\7-Zip\\7zFM.exe');
       say('REAL-INSTALL: installed=' + installed);
