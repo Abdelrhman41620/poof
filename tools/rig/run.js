@@ -1146,6 +1146,9 @@ async function main() {
       const hits = (found && found.rows || []).filter((t) => /7-?zip|igor pavlov/i.test(t));
       say('REAL-INSTALL: sweep hits ' + JSON.stringify(hits.slice(0, 8)));
       const diag = await page.evaluate(() => ({
+        state: S.sweep.state,
+        elapsed: S.sweep.progress && S.sweep.progress.elapsed,
+        stage: S.sweep.progress && S.sweep.progress.stage,
         vendorKeys: (S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorKeys) || null,
         errors: (S.sweep.result && S.sweep.result.errors) || [],
         items: S.sweep.items.length
