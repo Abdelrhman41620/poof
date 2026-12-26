@@ -987,9 +987,18 @@ async function main() {
         rows.scrollTop = 400;
         await wait(300);
         const top = rows.scrollTop;
-        const row = document.querySelector('.rows .row');
+        // The row he would actually press: one whose middle is inside the view, not the first
+        // one in the DOM, which may be scrolled out of sight above the fold.
+        const box = rows.getBoundingClientRect();
+        const inView = Array.from(document.querySelectorAll('.rows .row')).filter((r) => {
+          const b = r.getBoundingClientRect();
+          const mid = b.top + b.height / 2;
+          return mid > box.top + 40 && mid < box.bottom - 40;
+        });
+        const row = inView[Math.floor(inView.length / 2)];
+        const name = row ? (row.querySelector('b') || {}).textContent || '' : '';
         if (row) row.click();
-        await wait(400);
+        await wait(500);
         const rows2 = document.querySelector('.rows');
         return {
           ok: true,
@@ -997,7 +1006,9 @@ async function main() {
           tall: rows2.scrollHeight > rows2.clientHeight + 50,
           top,
           after: rows2.scrollTop,
-          sel: !!document.querySelector('.rows .row.sel')
+          name,
+          sel: !!document.querySelector('.rows .row.sel'),
+          selName: ((document.querySelector('.rows .row.sel b') || {}).textContent || '')
         };
       });
       if (!scrolled.ok) report.failures.push({ step: '29-list-scroll', error: scrolled.why });
@@ -1006,6 +1017,9 @@ async function main() {
         if (!(scrolled.top > 0)) report.failures.push({ step: '29-list-scroll', error: 'the list did not scroll: ' + JSON.stringify(scrolled) });
         if (scrolled.after !== scrolled.top) report.failures.push({ step: '29-list-scroll', error: 'the list jumped away from where he scrolled: ' + JSON.stringify(scrolled) });
         if (!scrolled.sel) report.failures.push({ step: '29-list-scroll', error: 'no row is marked selected after a click' });
+        if (scrolled.sel && scrolled.name && scrolled.selName !== scrolled.name) {
+          report.failures.push({ step: '29-list-scroll', error: 'the click selected a different row: ' + JSON.stringify(scrolled) });
+        }
       }
       await shot('29-list-scroll', 'the program list scrolled down with a row selected: the scroll position and the selection both survive the click');
     } catch (e) { report.failures.push({ step: '29-list-scroll', error: String((e && e.message) || e) }); }
