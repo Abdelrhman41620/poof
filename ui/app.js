@@ -1596,14 +1596,21 @@ function paintSweep() {
   if (st.state === 'scanning' && st.progress.drive) {
     refs.pathEl.textContent = t('Reading drive') + ' ' + st.progress.drive + (st.progress.current ? ' · ' + st.progress.current : '');
   } else if (st.progress.current) refs.pathEl.textContent = st.progress.current;
-  const byKind = (st.result && st.result.totals && st.result.totals.byKind) || {};
+  // Counted from the items that are still here, not from the scan's own totals: after a removal
+  // the old numbers would keep promising bytes that are already gone.
+  const byKind = {};
+  for (const it of st.items) {
+    const k = byKind[it.kind] || (byKind[it.kind] = { items: 0, bytes: 0, files: 0 });
+    k.items += 1;
+    k.bytes += it.bytes || 0;
+    k.files += it.files || 0;
+  }
   for (const k of SWEEP_KINDS) {
     const r = refs.tileRefs[k.kind];
     if (!r) continue;
-    const f = byKind[k.kind];
-    if (!f) continue;
+    const f = byKind[k.kind] || { items: 0, bytes: 0 };
     r.em.textContent = f.bytes ? fmtBytes(f.bytes) : '';
-    r.line.textContent = f.items.toLocaleString() + ' ' + t('found');
+    r.line.textContent = f.items ? f.items.toLocaleString() + ' ' + t('left') : t('nothing left');
   }
 }
 
@@ -1665,14 +1672,21 @@ async function startSweep() {
   if (frame) cancelAnimationFrame(frame);
   queued = [];
   if (S.view === 'sweep') { renderMain(); renderDetail(); }
+  // A sweep that only lists is not a sweep: the run removes what it found and can act on, with
+  // the same quarantine and the same restore point as any other removal. Nothing above "ok"
+  // risk is ever ticked by itself, so what is left is only what he ticked.
+  if (st.state === 'done' && st.sel.size && S.settings.sweepClean !== false) {
+    await cleanSweep({ auto: true });
+  }
 }
 
 async function stopSweep() {
   if (api && api.sweep) await api.sweep.cancel();
 }
 
-async function cleanSweep() {
+async function cleanSweep(opts = {}) {
   const st = S.sweep;
+  const auto = !!opts.auto;
   // One clean at a time. A second one started over the first would post a second job to the
   // worker, and the stop would then be sent to the wrong one.
   if (S.cleaning) return;
@@ -1687,7 +1701,14 @@ async function cleanSweep() {
   if (!items.length) return;
   const danger = items.filter((i) => i.risk === 'danger');
   let confirmedDanger = false;
-  if (danger.length) {
+  if (danger.length && auto) {
+    // An automatic run never takes a dangerous item: it was not ticked, and it will not be
+    // confirmed by a dialog nobody opened.
+    const safe = items.filter((i) => i.risk !== 'danger');
+    items.length = 0;
+    items.push(...safe);
+    if (!items.length) return;
+  } else if (danger.length) {
     const ok = await askDanger(danger);
     if (!ok) return;
     confirmedDanger = true;
@@ -2006,6 +2027,7 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
     closeModal();
     return !document.querySelector('#scrim.on');
   };
+  window.__rigSweepAuto = (on) => { S.settings.sweepClean = !!on; return S.settings.sweepClean; };
   window.__rigSweepList = (items) => {
     const st = S.sweep;
     st.state = 'done';

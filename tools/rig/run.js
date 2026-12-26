@@ -205,6 +205,10 @@ async function main() {
     }
 
     try {
+      // The sweep removes what it finds as part of the run now. These frames are about the scan
+      // and the tick arithmetic, so the automatic removal is off for them; a later frame proves
+      // the removal itself.
+      await page.evaluate(() => window.__rigSweepAuto && window.__rigSweepAuto(false));
       await view('sweep');
       await clickText(/start the sweep/);
       await page.waitForTimeout(4000);
