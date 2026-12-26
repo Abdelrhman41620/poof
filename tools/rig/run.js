@@ -1095,6 +1095,21 @@ async function main() {
       try { fs.rmSync(tree, { recursive: true, force: true }); } catch (_) {}
     } catch (e) { report.failures.push({ step: '31-sweep-removes', error: String((e && e.message) || e) }); }
 
+    // What Windows itself remembers about programs that are gone. Read-only probe on a real
+    // machine: the numbers decide whether any of it can be used as evidence, and they are
+    // printed in the run log so the answer is a measurement, not a belief.
+    try {
+      const probeScript = path.join(ROOT, 'ps', 'artifacts-probe.ps1');
+      const raw = require('child_process').execFileSync('powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', probeScript],
+        { encoding: 'utf8', timeout: 120000, windowsHide: true });
+      const probe = JSON.parse(String(raw).trim());
+      const lines = (probe.artefacts || []).map((a) => a.name + ': exists=' + a.exists + ' readable=' + a.readable + ' count=' + a.count + ' size=' + a.size + (a.newest ? ' newest=' + a.newest : '') + (a.error ? ' error=' + a.error : ''));
+      say('ARTEFACTS ' + JSON.stringify(lines));
+      report.shots.push({ name: '32-artifacts-probe', file: '', note: 'what Windows remembers: ' + lines.join(' | ') });
+      if (!(probe.artefacts || []).length) report.failures.push({ step: '32-artifacts-probe', error: 'the probe returned nothing' });
+    } catch (e) { report.failures.push({ step: '32-artifacts-probe', error: String((e && e.message) || e).slice(0, 300) }); }
+
     // A drop, end to end: the dialog a dropped file opens, and the real delete behind it.
     const dropFile = path.join(require('os').tmpdir(), 'poof-rig-drop-' + Date.now() + '.tmp');
     fs.writeFileSync(dropFile, 'poof rig');
