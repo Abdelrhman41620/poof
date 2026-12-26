@@ -1024,6 +1024,33 @@ async function main() {
       await shot('29-list-scroll', 'the program list scrolled down with a row selected: the scroll position and the selection both survive the click');
     } catch (e) { report.failures.push({ step: '29-list-scroll', error: String((e && e.message) || e) }); }
 
+    // A sweep list that says whose leftovers these are: grouped under the program, each row
+    // carrying its own path, and a row that belongs to no single program saying so.
+    try {
+      const seeded = await page.evaluate(() => {
+        if (!window.__rigSweepList) return 0;
+        return window.__rigSweepList([
+          { kind: 'cache', owner: 'Google', name: 'Chrome cache', path: 'C:\\Program Files\\Google\\Chrome\\User Data\\Default\\Cache', bytes: 24117248, files: 812 },
+          { kind: 'orphan', owner: 'Google', name: 'Update leftovers', path: 'C:\\Program Files\\Google\\Chrome\\Application\\old', bytes: 18874368, files: 41 },
+          { kind: 'cache', owner: 'Inno Setup 6', name: 'Compiler temp', path: 'C:\\Program Files (x86)\\Inno Setup 6\\tmp', bytes: 5242880, files: 12 },
+          { kind: 'installer', owner: 'Inno Setup 6', name: 'setup-6.6.0.exe', path: 'C:\\Users\\RUNNER~1\\Downloads\\setup-6.6.0.exe', bytes: 4718592, files: 1 },
+          { kind: 'registry', owner: '', name: 'Dead uninstall key', key: 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Gone', bytes: 0, files: 0 }
+        ]);
+      });
+      await page.waitForTimeout(600);
+      const said = await page.evaluate(() => {
+        const chips = Array.from(document.querySelectorAll('.sweep-list .sw-owner')).map((e) => (e.textContent || '').trim());
+        const rows = Array.from(document.querySelectorAll('.sweep-list .sw-row'));
+        return { chips, rows: rows.length, hasPath: rows.filter((r) => /[A-Za-z]:\\/.test(r.textContent || '')).length };
+      });
+      if (!seeded) report.failures.push({ step: '30-sweep-owners', error: 'the sweep list door did not seed anything' });
+      if (!said.chips.length) report.failures.push({ step: '30-sweep-owners', error: 'no leftover says which program it belongs to: ' + JSON.stringify(said) });
+      if (said.chips.length && said.chips[0] !== 'Google') report.failures.push({ step: '30-sweep-owners', error: 'the list is not grouped by program: ' + JSON.stringify(said.chips) });
+      if (!said.hasPath) report.failures.push({ step: '30-sweep-owners', error: 'the rows do not carry their paths: ' + JSON.stringify(said) });
+      await shot('30-sweep-owners', 'the sweep list grouped by the program each leftover belongs to, with its path on the row');
+      await page.evaluate(() => window.__rigClose && window.__rigClose());
+    } catch (e) { report.failures.push({ step: '30-sweep-owners', error: String((e && e.message) || e) }); }
+
     // A drop, end to end: the dialog a dropped file opens, and the real delete behind it.
     const dropFile = path.join(require('os').tmpdir(), 'poof-rig-drop-' + Date.now() + '.tmp');
     fs.writeFileSync(dropFile, 'poof rig');

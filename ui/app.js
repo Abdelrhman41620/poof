@@ -1290,7 +1290,10 @@ function paintSweepList() {
             : t('Nothing yet. Press Start the sweep.')));
     return;
   }
-  const rows = st.filter ? st.items.filter((i) => i.kind === st.filter) : st.items;
+  const rows = (st.filter ? st.items.filter((i) => i.kind === st.filter) : st.items.slice())
+    // Sorted by the program they belong to, so a program's leftovers sit together under one
+    // heading instead of appearing in whatever order the scan walked the disk.
+    .sort((a, b) => String(a.owner || '~').localeCompare(String(b.owner || '~'), 'en'));
   const total = rows.length * SWEEP_ROW_H;
   let spacer = list.querySelector('.sw-spacer');
   if (!spacer) {
@@ -1987,6 +1990,20 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
   window.__rigClose = () => {
     closeModal();
     return !document.querySelector('#scrim.on');
+  };
+  window.__rigSweepList = (items) => {
+    const st = S.sweep;
+    st.state = 'done';
+    st.filter = '';
+    st.items = (items || []).map((i, n) => Object.assign({
+      id: 'sw-' + (n + 1), risk: 'ok', selected: true, bytes: 0, files: 0, kind: 'cache'
+    }, i));
+    st.sel = new Set(st.items.map((i) => i.id));
+    st.result = { totals: { byKind: {} } };
+    setView('sweep');
+    renderMain();
+    renderDetail();
+    return st.items.length;
   };
   window.__rigSweepApps = (names) => {
     openModal(t('Cleaned'), t('Nothing left behind'));
