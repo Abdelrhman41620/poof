@@ -885,6 +885,15 @@ test('the zero-byte entry he pressed answers instead of sitting on "Preparing re
   assert.equal(ghost.nothingToDo, false, 'an uninstaller is something to act on even with no folder');
 });
 
+test('a leftover is grouped under the program it belongs to', () => {
+  const { ownerOfPath } = require('../core/sweep');
+  assert.equal(ownerOfPath('C:\\Program Files\\Google\\Chrome\\User Data\\Cache'), 'Google');
+  assert.equal(ownerOfPath('C:\\Program Files (x86)\\Inno Setup 6\\tmp\\x.tmp'), 'Inno Setup 6');
+  assert.equal(ownerOfPath('C:\\Users\\A\\AppData\\Local\\npm-cache\\_cacache'), 'npm-cache');
+  assert.equal(ownerOfPath('D:\\Games\\Battlefield 1\\x.bin'), '');
+  assert.equal(ownerOfPath(''), '');
+});
+
 /* ---------------- 4.7.0: a program is its identity, not its name ---------------- */
 
 test('identity: the same record always resolves the same way, and two programs never collide', () => {

@@ -1313,6 +1313,14 @@ function paintSweepList() {
     row.style.right = '0';
     row.style.top = (i * SWEEP_ROW_H) + 'px';
     row.style.height = (SWEEP_ROW_H - 2) + 'px';
+    // Grouped by the program the leftover belongs to, which is the question he asked and the
+    // sweep could not answer: a row with no owner says so instead of pretending to belong.
+    const owner = it.owner || '';
+    const prevOwner = i === 0 ? null : (rows[i - 1].owner || '');
+    if (i === 0 || owner !== prevOwner) {
+      const head = el('span', 'sw-owner', owner || t('No single program'));
+      row.insertBefore(head, row.firstChild);
+    }
     if (i === 0 || rows[i - 1].kind !== it.kind) {
       const label = (SWEEP_KINDS.find((k) => k.kind === it.kind) || {}).label || it.kind;
       const tag = el('span', 'sw-kind', t(label));

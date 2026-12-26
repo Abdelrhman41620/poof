@@ -286,6 +286,29 @@ const CACHE_DIRS = () => {
 const INSTALLER_EXT = /\.(exe|msi|msix|appx|appxbundle|msixbundle)$/i;
 
 /** An installer, not merely a program: a bare ShareX.exe is a portable app, not junk. */
+/* Which program a leftover belongs to. The sweep found items with a kind and a path but no
+ * owner, which is why the list could never say whose leftovers they are. The owner is read off
+ * the path under the folders programs actually live in; a path outside those belongs to no
+ * single program and says so. */
+const APP_ROOTS = [
+  /^[A-Za-z]:\\Program Files \(x86\)\\/i,
+  /^[A-Za-z]:\\Program Files\\/i,
+  /^[A-Za-z]:\\ProgramData\\/i,
+  /^[A-Za-z]:\\Users\\[^\\]+\\AppData\\Local\\/i,
+  /^[A-Za-z]:\\Users\\[^\\]+\\AppData\\Roaming\\/i,
+  /^[A-Za-z]:\\Users\\[^\\]+\\AppData\\LocalLow\\/i
+];
+function ownerOfPath(p) {
+  const s = String(p || '');
+  for (const re of APP_ROOTS) {
+    if (!re.test(s)) continue;
+    const rest = s.replace(re, '');
+    const seg = rest.split('\\')[0];
+    if (seg) return seg;
+  }
+  return '';
+}
+
 function looksLikeInstaller(name) {
   if (!INSTALLER_EXT.test(name)) return false;
   const base = String(name).replace(INSTALLER_EXT, '');
@@ -444,6 +467,9 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     }, item, { risk });
     // Nothing above 'ok' is ever ticked for the user. They can tick it themselves.
     entry.selected = entry.risk === 'ok' && item.selected !== false;
+    // Whose leftover this is: the program itself for an unused app, the folder under Program
+    // Files or AppData for everything else, and nothing when the path belongs to no program.
+    entry.owner = item.owner || (entry.kind === 'unused-app' ? (entry.name || '') : '') || ownerOfPath(entry.path || '');
     if (entry.selected === false && !entry.riskReason) entry.riskReason = 'nothing matched this program';
     items.push(entry);
     totals.items++;
@@ -897,4 +923,4 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
   }
 }
 
-module.exports = { sweep, looksLikeInstaller, withinAllowedRoot, fixedDrives, readDrives, sizeOf, newestInside, humanDays, neverOffer, looksLikeAppDir, CACHE_DIRS, SYSTEM_DRIVE };
+module.exports = { sweep, ownerOfPath, looksLikeInstaller, withinAllowedRoot, fixedDrives, readDrives, sizeOf, newestInside, humanDays, neverOffer, looksLikeAppDir, CACHE_DIRS, SYSTEM_DRIVE };
