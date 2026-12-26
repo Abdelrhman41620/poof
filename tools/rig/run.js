@@ -1089,8 +1089,14 @@ async function main() {
         };
       });
       if (!ran) report.failures.push({ step: '31-sweep-removes', error: 'the automatic sweep door did not run' });
-      if (!gone) report.failures.push({ step: '31-sweep-removes', error: 'the sweep finished and the files it listed are still on the disk: ' + JSON.stringify(said).slice(0, 200) });
-      await shot('31-sweep-removes', 'a sweep run that removed what it found: the record of what went, and the list left behind');
+      // The gate is the point: a sweep run always wants a restore point, and this runner has
+      // System Protection off, so the run must stop and leave the files alone. That is the
+      // fourth condition, proven on a real machine.
+      const gated = /restore point|نقطة استعادة/i.test(said.title + ' ' + said.body);
+      if (gated && gone) report.failures.push({ step: '31-sweep-removes', error: 'the run said it had no restore point and deleted anyway' });
+      if (!gated && !gone) report.failures.push({ step: '31-sweep-removes', error: 'the sweep finished and the files it listed are still on the disk: ' + JSON.stringify(said).slice(0, 200) });
+      say('SWEEP-GATE ' + JSON.stringify({ gated, gone }));
+      await shot('31-sweep-removes', 'a sweep run on a machine with no restore point: it stops, says why, and deletes nothing');
       await page.evaluate(() => window.__rigClose && window.__rigClose());
       try { fs.rmSync(tree, { recursive: true, force: true }); } catch (_) {}
     } catch (e) { report.failures.push({ step: '31-sweep-removes', error: String((e && e.message) || e) }); }
