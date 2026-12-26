@@ -1095,6 +1095,51 @@ async function main() {
       try { fs.rmSync(tree, { recursive: true, force: true }); } catch (_) {}
     } catch (e) { report.failures.push({ step: '31-sweep-removes', error: String((e && e.message) || e) }); }
 
+    // The test he will judge it by: a real program, installed and then removed by its own
+    // uninstaller, with POOF never seeing the install or the uninstall. Then a cold sweep.
+    try {
+      const ps = (cmd) => require('child_process').execFileSync('powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd],
+        { encoding: 'utf8', timeout: 300000, windowsHide: true });
+      const sevenZipUrl = 'https://www.7-zip.org/a/7z2408-x64.exe';
+      const setup = path.join(require('os').tmpdir(), '7z-setup.exe');
+      say('REAL-INSTALL: downloading 7-Zip');
+      ps(`$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '${sevenZipUrl}' -OutFile '${setup}' -UseBasicParsing; (Get-AuthenticodeSignature '${setup}').Status`);
+      const sig = String(ps(`(Get-AuthenticodeSignature '${setup}').Status`)).trim();
+      say('REAL-INSTALL: signature ' + sig);
+      if (sig !== 'Valid') report.failures.push({ step: '33-real-uninstall-sweep', error: 'the installer is not validly signed: ' + sig });
+      ps(`Start-Process -FilePath '${setup}' -ArgumentList '/S' -Wait`);
+      const installed = fs.existsSync('C:\\Program Files\\7-Zip\\7zFM.exe');
+      say('REAL-INSTALL: installed=' + installed);
+      // Run it once so it writes what a first run writes, then close it.
+      try { ps(`Start-Process -FilePath 'C:\\Program Files\\7-Zip\\7zFM.exe'; Start-Sleep -Seconds 3; Stop-Process -Name 7zFM -Force -ErrorAction SilentlyContinue`) } catch (_) {}
+      const before = fs.existsSync('C:\\Program Files\\7-Zip');
+      // Its own uninstaller, so POOF never sees the removal.
+      ps(`if (Test-Path 'C:\\Program Files\\7-Zip\\Uninstall.exe') { Start-Process -FilePath 'C:\\Program Files\\7-Zip\\Uninstall.exe' -ArgumentList '/S' -Wait }; Start-Sleep -Seconds 3`);
+      const after = fs.existsSync('C:\\Program Files\\7-Zip');
+      say('REAL-INSTALL: folder before=' + before + ' after=' + after);
+      const leftoverKeys = String(ps(`$k=@(); foreach ($h in @('HKLM:\\SOFTWARE','HKLM:\\SOFTWARE\\WOW6432Node','HKCU:\\SOFTWARE')) { $k += Get-ChildItem $h -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like '*7-Zip*' -or $_.PSChildName -like '*Igor Pavlov*' } | ForEach-Object { $_.Name } }; $k -join ';'`)).trim();
+      say('REAL-INSTALL: surviving keys ' + (leftoverKeys || 'none'));
+      // A cold sweep, then what it says about 7-Zip.
+      await view('sweep');
+      await page.evaluate(() => window.__rigSweepAuto && window.__rigSweepAuto(false));
+      await clickText(/start the sweep/);
+      let found = null;
+      for (let i = 0; i < 90; i++) {
+        await page.waitForTimeout(1000);
+        found = await page.evaluate(() => {
+          const rows = Array.from(document.querySelectorAll('.sweep-list .sw-row')).map((r) => (r.textContent || '').replace(/\s+/g, ' ').trim());
+          const done = /Sweep finished|انتهى البحث/.test(document.body.textContent || '');
+          return { done, rows };
+        });
+        if (found && found.done) break;
+      }
+      const hits = (found && found.rows || []).filter((t) => /7-?zip|igor pavlov/i.test(t));
+      say('REAL-INSTALL: sweep hits ' + JSON.stringify(hits.slice(0, 8)));
+      await shot('33-real-uninstall-sweep', 'a real program uninstalled by its own uninstaller, and what a cold sweep says it left behind');
+      report.shots.push({ name: '33-real-facts', file: '', note: JSON.stringify({ sig, installed, before, after, leftoverKeys, hits: hits.slice(0, 8) }) });
+    } catch (e) { report.failures.push({ step: '33-real-uninstall-sweep', error: String((e && e.message) || e).slice(0, 400) }); }
+
     // What Windows itself remembers about programs that are gone. Read-only probe on a real
     // machine: the numbers decide whether any of it can be used as evidence, and they are
     // printed in the run log so the answer is a measurement, not a belief.
