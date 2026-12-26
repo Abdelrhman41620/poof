@@ -1293,7 +1293,13 @@ function paintSweepList() {
   const rows = (st.filter ? st.items.filter((i) => i.kind === st.filter) : st.items.slice())
     // Sorted by the program they belong to, so a program's leftovers sit together under one
     // heading instead of appearing in whatever order the scan walked the disk.
-    .sort((a, b) => String(a.owner || '~').localeCompare(String(b.owner || '~'), 'en'));
+    .sort((a, b) => {
+      const ao = a.owner || '';
+      const bo = b.owner || '';
+      if (!ao && bo) return 1;      // a leftover that belongs to no program goes last
+      if (ao && !bo) return -1;
+      return ao < bo ? -1 : ao > bo ? 1 : 0;
+    });
   const total = rows.length * SWEEP_ROW_H;
   let spacer = list.querySelector('.sw-spacer');
   if (!spacer) {
@@ -1322,6 +1328,8 @@ function paintSweepList() {
     const prevOwner = i === 0 ? null : (rows[i - 1].owner || '');
     if (i === 0 || owner !== prevOwner) {
       const head = el('span', 'sw-owner', owner || t('No single program'));
+      // The owner itself on the element, so a check reads the name, not the translation.
+      head.dataset.owner = owner;
       row.insertBefore(head, row.firstChild);
     }
     if (i === 0 || rows[i - 1].kind !== it.kind) {
@@ -1467,6 +1475,13 @@ function sweepRow(it) {
     if (small.scrollWidth > small.clientWidth + 1) small.textContent = sweepReason(it, true);
   });
   row.appendChild(title);
+  if (it.path) {
+    // The path itself, on the row: he asked which leftovers belong to which program, and a path
+    // is the evidence for the answer.
+    const p = el('div', 'sw-path', it.path);
+    p.title = it.path;
+    row.appendChild(p);
+  }
   if (it.action === 'uninstall') {
     const open = el('button', 'btn');
     open.style.padding = '4px 9px';

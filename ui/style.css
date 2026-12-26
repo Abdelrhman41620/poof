@@ -478,6 +478,7 @@ body.scrolling .plog .l { animation: none !important; }
 .tile .bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, rgba(255,196,173,0.9), rgba(240,150,127,0.9)); transition: width 0.4s var(--ease); }
 
 .sweep-list { flex: 1; min-height: 0; overflow: auto; padding-right: 4px; position: relative; }
+.sw-path { font-size: 10px; color: #8d87a8; direction: ltr; text-align: left; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 8px; }
 .sw-owner { font-size: 9.5px; font-weight: 800; letter-spacing: 0.04em; color: #cfc9ea; background: rgba(140, 120, 255, 0.16); border: 1px solid rgba(140, 120, 255, 0.24); border-radius: 7px; padding: 2px 7px; margin-right: 7px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
 .sweep-list::-webkit-scrollbar { width: 10px; }
 .sweep-list::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.05); border-radius: 99px; margin: 4px 0; }

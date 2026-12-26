@@ -262,7 +262,13 @@ async function main() {
         const b0 = boxAt(0); if (b0) b0.click(); await wait(120);
         const one = { label: label(), row: sizeAt(0) };
         const b1 = boxAt(1); if (b1) b1.click(); await wait(60);
-        const b2 = boxAt(2); if (b2) b2.click(); await wait(120);
+        // The next two rows that carry bytes: a registry key weighs 0 B, and ticking it would
+        // not move the number this check is about.
+        const heavy = Array.from(document.querySelectorAll('.sweep-list .sw-row'))
+          .map((r) => ({ r, v: (r.querySelector('.v') || {}).textContent || '' }))
+          .filter((x) => /\d/.test(x.v) && !/^0\s/.test(x.v.trim()))
+          .slice(0, 2);
+        for (const h of heavy) { const b = h.r.querySelector('.box'); if (b) { b.click(); await wait(120); } }
         const three = { label: label(), rows: [sizeAt(0), sizeAt(1), sizeAt(2)] };
         await untickAll();
         const back = { label: label(), inert: inert() };
@@ -1039,14 +1045,18 @@ async function main() {
       });
       await page.waitForTimeout(600);
       const said = await page.evaluate(() => {
-        const chips = Array.from(document.querySelectorAll('.sweep-list .sw-owner')).map((e) => (e.textContent || '').trim());
+        const chips = Array.from(document.querySelectorAll('.sweep-list .sw-owner')).map((e) => e.dataset.owner || '');
         const rows = Array.from(document.querySelectorAll('.sweep-list .sw-row'));
-        return { chips, rows: rows.length, hasPath: rows.filter((r) => /[A-Za-z]:\\/.test(r.textContent || '')).length };
+        const paths = Array.from(document.querySelectorAll('.sweep-list .sw-path')).map((e) => e.textContent || '');
+        return { chips, rows: rows.length, paths };
       });
       if (!seeded) report.failures.push({ step: '30-sweep-owners', error: 'the sweep list door did not seed anything' });
       if (!said.chips.length) report.failures.push({ step: '30-sweep-owners', error: 'no leftover says which program it belongs to: ' + JSON.stringify(said) });
       if (said.chips.length && said.chips[0] !== 'Google') report.failures.push({ step: '30-sweep-owners', error: 'the list is not grouped by program: ' + JSON.stringify(said.chips) });
-      if (!said.hasPath) report.failures.push({ step: '30-sweep-owners', error: 'the rows do not carry their paths: ' + JSON.stringify(said) });
+      if (said.chips.indexOf('') !== -1 && said.chips.indexOf('') < said.chips.length - 1) {
+        report.failures.push({ step: '30-sweep-owners', error: 'the row with no owner is not last: ' + JSON.stringify(said.chips) });
+      }
+      if (said.paths.length < 4) report.failures.push({ step: '30-sweep-owners', error: 'the rows do not carry their paths: ' + JSON.stringify(said.paths) });
       await shot('30-sweep-owners', 'the sweep list grouped by the program each leftover belongs to, with its path on the row');
       await page.evaluate(() => window.__rigClose && window.__rigClose());
     } catch (e) { report.failures.push({ step: '30-sweep-owners', error: String((e && e.message) || e) }); }
