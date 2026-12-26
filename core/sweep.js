@@ -482,7 +482,9 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
         apps: apps || [],
         otherInstallLocations: (apps || []).map((a) => a && a.installLocation).filter(Boolean)
       };
-      const parts = confidence.partsFor(Object.assign({}, entry, { explicit: entry.kind === 'orphan' }), ctx);
+      // An orphan is not "explicitly named by the program's record": that record is gone. It
+      // earns its score from what is left on the disk, which is what partsFor reads.
+      const parts = confidence.partsFor(entry, ctx);
       if (parts) entry.confidence = confidence.score(parts);
     }
     if (entry.selected === false && !entry.riskReason) entry.riskReason = 'nothing matched this program';

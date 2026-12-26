@@ -30,7 +30,16 @@ const RECORDS = {
   similarApp: { change: -2, code: 'similar-app' },
   storeApp: { change: -10, code: 'store-app' },
   itemIsCompanyName: { change: -2, code: 'item-is-company' },
-  insideKnownFolder: { change: -1, code: 'inside-known-folder' }
+  insideKnownFolder: { change: -1, code: 'inside-known-folder' },
+  // The evidence that survives when the uninstall record is already gone: this is the case the
+  // Sweep exists for. A program uninstalled years ago leaves no uninstall key, so the weight has
+  // to come from what is still on the disk - a signature, a service that points into the folder,
+  // a vendor key, a publisher still installed here.
+  signedByPublisher: { change: 4, code: 'signed-by-publisher' },
+  serviceInside: { change: 4, code: 'service-inside' },
+  vendorKeyMatch: { change: 2, code: 'vendor-key' },
+  publisherStillInstalled: { change: 3, code: 'publisher-still-installed' },
+  recordedPath: { change: 2, code: 'recorded-path' }
 };
 
 const LEVELS = { bad: 0, questionable: 2, good: 5, veryGood: 12 };
@@ -83,6 +92,16 @@ function partsFor(item, ctx) {
   const apps = (ctx && ctx.apps) || [];
   const otherLocations = (ctx && ctx.otherInstallLocations) || [];
   if (item && item.explicit) parts.push(RECORDS.explicit);
+  // Evidence that survives an uninstall, each of it its own piece.
+  if (item && item.signedBy) {
+    const signer = String(item.signedBy).toLowerCase();
+    const pub = String((ctx && ctx.publisher) || '').toLowerCase();
+    if (signer && (!pub || signer.includes(pub) || pub.includes(signer))) parts.push(RECORDS.signedByPublisher);
+  }
+  if (item && item.serviceInside) parts.push(RECORDS.serviceInside);
+  if (item && item.vendorKey) parts.push(RECORDS.vendorKeyMatch);
+  if (item && item.recordedPath) parts.push(RECORDS.recordedPath);
+  if (item && item.publisherStillInstalled) parts.push(RECORDS.publisherStillInstalled);
   if (item && item.kind === 'registry' && /uninstall/i.test(String(item.key || ''))) parts.push(RECORDS.uninstallKey);
   if (item && item.kind === 'empty-folder') parts.push(RECORDS.emptyFolder);
   if (item && item.empty && !(item.subfolders > 0)) parts.push(RECORDS.noSubfolders);
@@ -128,11 +147,21 @@ function score(parts) {
 /* The rule the screen follows: only a Good candidate or better is ticked by itself, and a
  * candidate that scores below zero is not offered at all. */
 const PRE_TICK_LEVELS = ['good', 'veryGood'];
+// A weight can be outvoted; these cannot. Another installed program living inside the folder is
+// a veto, whatever else is true of it: on his machine a wrong delete costs more than a missed
+// leftover, and the folder that holds another program is exactly how that happens.
+const VETO = ['dir-still-used'];
+// Ticked by itself only when nothing says a program still uses it.
+const NO_PRE_TICK = ['executables-present', 'name-still-used', 'publisher-still-used', 'similar-app'];
+
 function preTicked(confidence) {
-  return !!confidence && PRE_TICK_LEVELS.indexOf(confidence.level) !== -1;
+  if (!confidence) return false;
+  if (PRE_TICK_LEVELS.indexOf(confidence.level) === -1) return false;
+  return !(confidence.codes || []).some((c) => NO_PRE_TICK.indexOf(c) !== -1);
 }
 function offered(confidence) {
-  return !!confidence && confidence.raw >= 0;
+  if (!confidence || confidence.raw <= 0) return false;
+  return !(confidence.codes || []).some((c) => VETO.indexOf(c) !== -1);
 }
 
 module.exports = { RECORDS, LEVELS, matchName, editDistance, partsFor, score, preTicked, offered };

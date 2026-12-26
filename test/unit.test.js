@@ -918,6 +918,29 @@ test('confidence: a leftover is scored, not guessed, and the subtraction protect
     { productName: 'Inno Setup 6', apps: [] }), null);
 });
 
+test('an orphan with no uninstall record can still earn its place, and a shared folder cannot', () => {
+  const c = require('../core/confidence');
+  const R = c.RECORDS;
+  // The uninstall key is gone, which is where BCU gets most of its weight. What is left: the
+  // folder name, a signature from the publisher, a service pointing into the folder, and the
+  // publisher still installed here.
+  const strong = c.score([R.namePerfect, R.signedByPublisher, R.serviceInside, R.publisherStillInstalled, R.insideKnownFolder]);
+  assert.equal(strong.raw, 12);
+  assert.equal(c.preTicked(strong), true, 'strong surviving evidence must reach the pre-ticked band');
+  // A folder whose name matches and nothing else: offered, never ticked by itself.
+  const weak = c.score([R.namePerfect, R.insideKnownFolder]);
+  assert.equal(weak.raw, 1);
+  assert.equal(c.preTicked(weak), false);
+  assert.equal(c.offered(weak), true);
+  // The veto: another installed program lives inside this folder. No score outvotes it.
+  const shared = c.score([R.namePerfect, R.signedByPublisher, R.serviceInside, R.publisherStillInstalled, R.insideKnownFolder, R.dirStillUsed]);
+  assert.equal(c.offered(shared), false, 'a folder another program lives inside is never offered');
+  // Executables still inside: offered, but never ticked by itself.
+  const used = c.score([R.namePerfect, R.explicit, R.publisherMatch, R.executablesPresent]);
+  assert.equal(c.offered(used), true);
+  assert.equal(c.preTicked(used), false);
+});
+
 /* ---------------- 4.7.0: a program is its identity, not its name ---------------- */
 
 test('identity: the same record always resolves the same way, and two programs never collide', () => {
