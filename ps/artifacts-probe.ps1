@@ -11,11 +11,22 @@ function Add-Artefact($name, $path, $note, $probe) {
   try {
     if (Test-Path -LiteralPath $path) {
       $a.exists = $true
-      $i = Get-Item -LiteralPath $path -Force -ErrorAction Stop
-      if ($i.PSIsContainer) { $a.size = 0 } else { $a.size = $i.Length }
-      $a.newest = $i.LastWriteTime.ToString('o')
-      if ($probe) { $r = & $probe $path; if ($r) { $a.count = $r.count; if ($r.newest) { $a.newest = $r.newest }; $a.readable = $true } }
-      else { $a.readable = $true }
+      if ($path -like 'HK*') {
+        # A registry key is not a file: it has no length and no LastWriteTime of its own here.
+        $a.readable = $true
+        if ($probe) {
+          $r = & $probe $path
+          if ($r) { $a.count = [int]$r.count; if ($r.newest) { $a.newest = $r.newest } }
+        }
+      } else {
+        $i = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if (-not $i.PSIsContainer) { $a.size = $i.Length }
+        $a.newest = $i.LastWriteTime.ToString('o')
+        if ($probe) {
+          $r = & $probe $path
+          if ($r) { $a.count = [int]$r.count; if ($r.newest) { $a.newest = $r.newest }; $a.readable = $true }
+        } else { $a.readable = $true }
+      }
     }
   } catch { $a.error = $_.Exception.Message }
   $script:out.artefacts += $a
@@ -30,12 +41,15 @@ Add-Artefact 'amcache' "$env:WINDIR\AppCompat\Programs\Amcache.hve" 'app-compat 
   $r = @{ count = 0; newest = $null }
   if (Test-Path "$env:SystemRoot\System32\reg.exe") {
     & reg.exe load 'HKLM\POOFProbeAmcache' $tmp 2>&1 | Out-Null
-    $files = Get-ChildItem 'Registry::HKEY_LOCAL_MACHINE\POOFProbeAmcache\Root\File' -ErrorAction SilentlyContinue
+    # Two layouts: Windows 8 used Root\File, Windows 10 and 11 use Root\InventoryApplicationFile
+    # and friends. Count the entries in whichever is there.
     $n = 0; $newest = $null
-    foreach ($k in $files) {
-      $subs = Get-ChildItem -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
-      foreach ($s in $subs) { $n++; if ($s.PSChildName -match '^[0-9a-f]{8}$') { } }
-      if (-not $newest) { $newest = $k.PSChildName }
+    foreach ($branch in @('Root\File', 'Root\InventoryApplicationFile', 'Root\InventoryApplication', 'Root\Programs', 'Root\InventoryDeviceContainer')) {
+      $b = 'Registry::HKEY_LOCAL_MACHINE\POOFProbeAmcache\' + $branch
+      if (-not (Test-Path -LiteralPath $b)) { continue }
+      $keys = Get-ChildItem -LiteralPath $b -Recurse -ErrorAction SilentlyContinue
+      $n += @($keys).Count
+      if (-not $newest -and @($keys).Count -gt 0) { $newest = (@($keys) | Select-Object -First 1).PSChildName }
     }
     $r.count = $n
     [gc]::Collect(); Start-Sleep -Milliseconds 200
@@ -63,16 +77,20 @@ Add-Artefact 'msi-cache' "$env:WINDIR\Installer" 'installed package cache' {
 # 4. UserAssist: per-user record of what was launched, ROT13-encoded.
 Add-Artefact 'userassist' 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist' 'per-user launches' {
   param($p)
-  $keys = Get-ChildItem -LiteralPath $p -ErrorAction SilentlyContinue
   $n = 0
-  foreach ($k in $keys) { $n += @(Get-ChildItem -LiteralPath ($k.PSPath + '\Count') -ErrorAction SilentlyContinue).Count }
+  foreach ($k in @(Get-ChildItem -LiteralPath $p -ErrorAction SilentlyContinue)) {
+    $count = Join-Path $k.PSPath 'Count'
+    $n += @(Get-ItemProperty -LiteralPath $count -ErrorAction SilentlyContinue).PSObject.Properties.Count
+  }
   @{ count = $n; newest = $null }
 }
 
 # 5. Event log providers: a program registers one and it survives the program.
 Add-Artefact 'event-providers' 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\Publishers' 'provider registrations' {
   param($p)
-  @{ count = @(Get-ChildItem -LiteralPath $p -ErrorAction SilentlyContinue).Count; newest = $null }
+  $n = 0
+  try { $n = @(Get-ChildItem -LiteralPath $p -ErrorAction Stop).Count } catch { $n = 0 }
+  @{ count = $n; newest = $null }
 }
 
 # 6. The app-compat store: shims and compatibility records keyed by executable path.
@@ -86,8 +104,9 @@ Add-Artefact 'appcompat-store' "$env:WINDIR\AppCompat\Store" 'shim and compat re
 # 7. MUICache: the display names of programs that have run, per user.
 Add-Artefact 'muicache' 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache' 'display names of what ran' {
   param($p)
-  $k = Get-Item -LiteralPath $p -ErrorAction SilentlyContinue
-  @{ count = if ($k) { @($k.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' }).Count } else { 0 }; newest = $null }
+  $props = @()
+  try { $props = @((Get-Item -LiteralPath $p -ErrorAction Stop).PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' }) } catch { $props = @() }
+  @{ count = $props.Count; newest = $null }
 }
 
 ConvertTo-Json -InputObject $out -Compress -Depth 5
