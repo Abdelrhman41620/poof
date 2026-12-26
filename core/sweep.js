@@ -713,67 +713,49 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
    * same key under HKCU - Revo walks only HKCU, so the machine-wide half is invisible to it. */
   emit('vendor-keys', '');
   try {
-    const VENDOR_HIVES = [
-      { reg: 'HKLM\\SOFTWARE', ps: 'HKLM:\\SOFTWARE' },
-      { reg: 'HKLM\\SOFTWARE\\WOW6432Node', ps: 'HKLM:\\SOFTWARE\\WOW6432Node' },
-      { reg: 'HKCU\\SOFTWARE', ps: 'HKCU:\\SOFTWARE' }
-    ];
-    const SKIP = new Set(['microsoft', 'windows', 'classes', 'policies', 'clients', 'wow6432node', 'registeredapplications', 'intel', 'nvidia corporation', 'google']);
-    const PATH_VALUES = ['installpath', 'install dir', 'installdir', 'installdirectory', 'path', 'apppath', 'exepath', 'location'];
+    const vendorStats = { keys: 0, withPath: 0, folderGone: 0, skippedInstalled: 0, offered: 0 };
     const installedNames = (apps || []).map((a) => String(a && a.name || '').toLowerCase()).filter(Boolean);
-    // Counted as it goes: the rig prints these, so "found nothing" can be told apart from
-    // "never looked".
-    const vendorStats = { hives: 0, keys: 0, withPath: 0, folderGone: 0, skippedInstalled: 0, offered: 0 };
-    for (const hive of VENDOR_HIVES) {
+    // One PowerShell pass for all three hives. A call per key took minutes on a real machine and
+    // made the stage look like a hang.
+    let rows = [];
+    try {
+      const res = await runJson('vendor-keys.ps1', [], { timeout: 120000 });
+      rows = Array.isArray(res) ? res : [];
+    } catch (e) {
+      errors.push('vendor keys: ' + String((e && e.message) || e));
+      rows = [];
+    }
+    vendorStats.keys = rows.length;
+    for (const row of rows) {
       if (shouldAbort() || overBudget()) return finish('stopped');
-      vendorStats.hives += 1;
-      let names = [];
-      try {
-        const res = await runJson('reg-list.ps1', ['-Path', hive.ps], { timeout: 30000 });
-        names = Array.isArray(res) ? res.map((r) => r.name).filter(Boolean) : [];
-      } catch (_) { names = []; }
-      for (const vendor of names) {
-        if (shouldAbort() || overBudget()) return finish('stopped');
-        vendorStats.keys += 1;
-        const lower = vendor.toLowerCase();
-        if (SKIP.has(lower)) continue;
-        // A vendor key whose name belongs to an installed program is not an orphan.
-        if (installedNames.some((n) => n === lower || (n.length > 3 && (n.includes(lower) || lower.includes(n))))) { vendorStats.skippedInstalled += 1; continue; }
-        const keyPath = hive.reg + '\\' + vendor;
-        let values = [];
-        try {
-          const v = await runJson('reg-values.ps1', ['-Path', hive.ps + '\\' + vendor], { timeout: 20000 });
-          values = Array.isArray(v) ? v : [];
-        } catch (_) { values = []; }
-        const hit = values.find((x) => PATH_VALUES.indexOf(String(x.name || '').toLowerCase()) !== -1 && String(x.value || '').trim().length > 3);
-        emit('vendor-keys', keyPath);
-        if (!hit) continue;
-        vendorStats.withPath += 1;
-        const recorded = String(hit.value).replace(/^"|"$/g, '').replace(/\\+$/, '').trim();
-        if (!recorded || recorded.length < 4) continue;
-        // Only a path that is genuinely gone makes this an orphan. A live folder is somebody's
-        // installed program and is not ours to touch.
-        if (exists(recorded)) continue;
-        vendorStats.folderGone += 1;
-        push({
-          kind: 'registry',
-          action: 'delete-key',
-          key: keyPath,
-          name: vendor,
-          owner: vendor,
-          detail: 'the vendor key survives, and the folder it names is not on the disk',
-          bytes: 0,
-          files: 0,
-          risk: 'caution',
-          selected: false,
-          reason: 'no uninstall entry, and the folder this key records (' + recorded + ') is gone',
-          i18n: { k: 'vendor-orphan' },
-          vendorKey: true,
-          recordedPath: true,
-          evidence: { recordedPath: recorded, hive: hive.reg, valueName: hit.name }
-        });
-        vendorStats.offered += 1;
-      }
+      const vendor = String(row.vendor || '');
+      const lower = vendor.toLowerCase();
+      if (!vendor) continue;
+      if (installedNames.some((n) => n === lower || (n.length > 3 && (n.includes(lower) || lower.includes(n))))) { vendorStats.skippedInstalled += 1; continue; }
+      vendorStats.withPath += 1;
+      const recorded = String(row.value || '').replace(/^"|"$/g, '').replace(/\\+$/, '').trim();
+      if (!recorded || recorded.length < 4) continue;
+      if (exists(recorded)) continue;
+      vendorStats.folderGone += 1;
+      emit('vendor-keys', row.key);
+      push({
+        kind: 'registry',
+        action: 'delete-key',
+        key: row.key,
+        name: vendor,
+        owner: vendor,
+        detail: 'the vendor key survives, and the folder it names is not on the disk',
+        bytes: 0,
+        files: 0,
+        risk: 'caution',
+        selected: false,
+        reason: 'no uninstall entry, and the folder this key records (' + recorded + ') is gone',
+        i18n: { k: 'vendor-orphan' },
+        vendorKey: true,
+        recordedPath: true,
+        evidence: { recordedPath: recorded, hive: row.hive, valueName: row.valueName }
+      });
+      vendorStats.offered += 1;
     }
     totals.vendorKeys = vendorStats;
   } catch (e) {
