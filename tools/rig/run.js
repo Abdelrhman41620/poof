@@ -1077,7 +1077,7 @@ async function main() {
       const tree = path.join(require('os').tmpdir(), 'poof-rig-sweep-' + Date.now());
       fs.mkdirSync(path.join(tree, 'cache'), { recursive: true });
       for (let i = 0; i < 6; i++) fs.writeFileSync(path.join(tree, 'cache', 'f' + i + '.bin'), Buffer.alloc(2048, 7));
-      const ran = await page.evaluate((p0) => (window.__rigCleanAuto ? window.__rigCleanAuto([{ kind: 'cache', owner: 'Rig', name: 'rig cache', path: p0, bytes: 12288, files: 6 }]) : 0), tree);
+      const ran = await page.evaluate((p0) => (window.__rigCleanAuto ? window.__rigCleanAuto([{ kind: 'cache', action: 'delete-path', risk: 'ok', selected: true, owner: 'Rig', name: 'rig cache', path: p0, bytes: 12288, files: 6 }]) : 0), tree);
       let gone = false;
       for (let i = 0; i < 60; i++) { if (!fs.existsSync(tree)) { gone = true; break; } await page.waitForTimeout(250); }
       const said = await page.evaluate(() => {
