@@ -524,11 +524,26 @@ function renderDetail() {
     return;
   }
   const card = el('div', 'card');
+  // The program's own icon, bare: no plate, no rounded square, no letter badge. A program with
+  // no icon to give shows no icon here rather than a box with its initials in it.
   const big = el('div', 'big');
-  big.style.background = tile(0);
-  big.textContent = initials(app.name);
-  if (app.iconUrl) { big.textContent = ''; const img = el('img'); img.src = app.iconUrl; big.appendChild(img); }
-  card.appendChild(big);
+  if (app.iconUrl) {
+    const img = el('img');
+    img.src = app.iconUrl;
+    big.appendChild(img);
+    card.appendChild(big);
+  } else if (!app.iconTried && app.icon) {
+    app.iconTried = true;
+    api.apps.icon(app.icon).then((url) => {
+      if (!url) { big.remove(); return; }
+      app.iconUrl = url;
+      big.textContent = '';
+      const img = el('img');
+      img.src = url;
+      big.appendChild(img);
+    }).catch(() => big.remove());
+    card.appendChild(big);
+  }
   card.appendChild(el('h2', '', app.name));
   const sub = el('div', 'sub');
   sub.appendChild(el('span', '', (app.publisher || t('Unknown publisher')) + ' · '));
