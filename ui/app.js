@@ -1616,7 +1616,9 @@ function paintSweep() {
     if (!r) continue;
     const f = byKind[k.kind] || { items: 0, bytes: 0 };
     r.em.textContent = f.bytes ? fmtBytes(f.bytes) : '';
-    r.line.textContent = f.items ? f.items.toLocaleString() + ' ' + t('left') : t('nothing left');
+    r.line.textContent = f.items
+      ? f.items.toLocaleString() + ' ' + t(st.state === 'scanning' ? 'found' : 'left')
+      : t(st.state === 'scanning' ? 'nothing found yet' : 'nothing left');
   }
 }
 
@@ -1659,7 +1661,16 @@ async function startSweep() {
     st.progress.elapsed = e.elapsed || st.progress.elapsed;
     st.progress.drive = e.drive || st.progress.drive;
     if (e.stage) st.progress.stage = e.stage;
-    if (S.view === 'sweep') paintSweep();
+    if (S.view === 'sweep') {
+      paintSweep();
+      // The live counters live in the side panel, which paintSweep does not touch: without this
+      // they read 0 / 0 / 0s for the whole run, which is exactly what a hang looks like.
+      const now2 = Date.now();
+      if (!startSweep._lastSide || now2 - startSweep._lastSide > 500) {
+        startSweep._lastSide = now2;
+        renderDetail();
+      }
+    }
   }) : () => {};
   try {
     const res = await api.sweep.start({});
