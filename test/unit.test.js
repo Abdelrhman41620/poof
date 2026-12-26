@@ -942,6 +942,24 @@ test('an orphan with no uninstall record can still earn its place, and a shared 
   assert.equal(c.preTicked(used), false);
 });
 
+test('a vendor key whose program is gone is an orphan candidate, on surviving evidence only', () => {
+  const c = require('../core/confidence');
+  const parts = c.partsFor(
+    { kind: 'registry', key: 'HKLM\\SOFTWARE\\Don Ho', name: 'Don Ho', owner: 'Don Ho', vendorKey: true, recordedPath: true },
+    { productName: 'Don Ho', apps: [], otherInstallLocations: [] }
+  );
+  assert.ok(parts, 'a vendor key with a recorded path is a candidate');
+  const score = c.score(parts);
+  assert.ok(score.codes.indexOf('vendor-key') !== -1, 'the vendor key itself is evidence');
+  assert.ok(score.codes.indexOf('recorded-path') !== -1, 'the path it records is evidence');
+  // No uninstall key and no signature: offered, never ticked by itself.
+  assert.equal(c.offered(score), true);
+  assert.equal(c.preTicked(score), false);
+  // The same key, once the name matches a publisher that is still installed, can be pre-ticked.
+  const strong = c.score(parts.concat([c.RECORDS.signedByPublisher, c.RECORDS.publisherStillInstalled]));
+  assert.equal(c.preTicked(strong), true);
+});
+
 /* ---------------- 4.7.0: a program is its identity, not its name ---------------- */
 
 test('identity: the same record always resolves the same way, and two programs never collide', () => {

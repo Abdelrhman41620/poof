@@ -1368,6 +1368,8 @@ function sweepReason(it, short) {
       return t('no installed program matches this folder') + ' · ' + t('nothing written since ') + ago(r.ms);
     case 'registry':
       return t('the uninstall entry points at ') + r.target + t(', which does not exist');
+    case 'vendor-orphan':
+      return t('no uninstall entry, and the folder this vendor key names is gone');
     case 'startup':
       return t('it starts ') + r.file + t(', which does not exist');
     case 'unused':

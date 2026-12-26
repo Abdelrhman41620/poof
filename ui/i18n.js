@@ -158,6 +158,8 @@ window.POOF_AR = {
   'Clean ': 'نظّف ',
   'Nothing is ticked': 'لم تحدد شيئًا',
   'Caches': 'الكاشات',
+  'Vendor keys': 'مفاتيح الشركات',
+  'no uninstall entry, and the folder this vendor key names is gone': 'مفيش مدخل إزالة، والفولدر اللي مفتاح الشركة ده بيشاور عليه مش موجود',
   'Old installers': 'المثبتات القديمة',
   'Empty folders': 'المجلدات الفارغة',
   'Orphaned files': 'الملفات بلا صاحب',

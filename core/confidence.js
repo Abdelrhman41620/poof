@@ -106,7 +106,9 @@ function partsFor(item, ctx) {
   if (item && item.kind === 'empty-folder') parts.push(RECORDS.emptyFolder);
   if (item && item.empty && !(item.subfolders > 0)) parts.push(RECORDS.noSubfolders);
   const product = String((ctx && ctx.productName) || '');
-  if (product && name) {
+  // A vendor key matching its own name proves nothing: the key is the record being judged, not
+  // evidence about it. Its weight comes from surviving values and signatures instead.
+  if (product && name && !item.vendorKey) {
     const m = matchName(product, name);
     if (m === -1) return null;             // the name does not match: this is not a candidate
     parts.push(m <= 1 ? RECORDS.namePerfect : RECORDS.nameDodgy);
