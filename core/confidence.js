@@ -39,7 +39,9 @@ const RECORDS = {
   serviceInside: { change: 4, code: 'service-inside' },
   vendorKeyMatch: { change: 2, code: 'vendor-key' },
   publisherStillInstalled: { change: 3, code: 'publisher-still-installed' },
-  recordedPath: { change: 2, code: 'recorded-path' }
+  recordedPath: { change: 2, code: 'recorded-path' },
+  // A cache directory POOF knows by name is not a guess: it is on the list because it is a cache.
+  knownCache: { change: 6, code: 'known-cache' }
 };
 
 const LEVELS = { bad: 0, questionable: 2, good: 5, veryGood: 12 };
@@ -105,6 +107,7 @@ function partsFor(item, ctx) {
   if (item && item.kind === 'registry' && /uninstall/i.test(String(item.key || ''))) parts.push(RECORDS.uninstallKey);
   if (item && item.kind === 'empty-folder') parts.push(RECORDS.emptyFolder);
   if (item && item.empty && !(item.subfolders > 0)) parts.push(RECORDS.noSubfolders);
+  if (item && item.kind === 'cache' && item.labelKey) parts.push(RECORDS.knownCache);
   const product = String((ctx && ctx.productName) || '');
   // A vendor key matching its own name proves nothing: the key is the record being judged, not
   // evidence about it. Its weight comes from surviving values and signatures instead.

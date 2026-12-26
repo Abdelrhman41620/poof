@@ -443,6 +443,8 @@ window.POOF_AR = {
   'left': 'فاضل',
   'nothing left': 'مفيش حاجة فاضلة',
   'nothing found yet': 'لسه مفيش حاجة',
+  '{n} items are in Quarantine for 7 days. The Quarantine page puts them back where they were.': '{n} عنصر في الحجر ٧ أيام. صفحة الحجر بترجعهم مكانهم.',
+  '{n} items found, none strong enough to remove on their own': '{n} عنصر اتلقى، ومفيش فيهم واحد الدليل عليه قوي كفاية يتشال لوحده',
   'Those programs are not in the list any more; rescan and try again.': 'البرامج دي مبقتش في اللستة؛ اعمل بحث تاني وجرّب.',
   '{n} items belong to Riot, and the game is open, so POOF left them alone.': '{n} عنصر بتاع Riot، واللعبة مفتوحة، فبوف سابهم.',
   'This entry has no uninstaller, so there is no way to remove it the way its installer would.': 'المدخل ده مالوش برنامج إزالة، ومفيش فولدر على القرص، فمفيش حاجة تتشال.',

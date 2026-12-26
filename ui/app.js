@@ -1695,8 +1695,12 @@ async function startSweep() {
   // A sweep that only lists is not a sweep: the run removes what it found and can act on, with
   // the same quarantine and the same restore point as any other removal. Nothing above "ok"
   // risk is ever ticked by itself, so what is left is only what he ticked.
-  if (st.state === 'done' && st.sel.size && S.settings.sweepClean !== false) {
-    await cleanSweep({ auto: true });
+  if (st.state === 'done' && S.settings.sweepClean !== false) {
+    // Only what the evidence puts at Good or above, and only what the scan ticked.
+    const strong = st.items.filter((i) => i.selected && i.confidence
+      && (i.confidence.level === 'good' || i.confidence.level === 'veryGood'));
+    if (strong.length) await cleanSweep({ auto: true });
+    else if (st.items.length) toast('{n} items found, none strong enough to remove on their own', { n: st.items.length });
   }
 }
 
@@ -1719,6 +1723,14 @@ async function cleanSweep(opts = {}) {
     toast('{n} unused app(s) are removed from the library, not here', { n: appItems.length });
   }
   if (!items.length) return;
+  // An automatic run acts only on Good and above. Below that the run reports the item and leaves
+  // it alone: a sweep that takes a guess is the thing he would never forgive.
+  if (auto) {
+    const strong = items.filter((i) => i.confidence && (i.confidence.level === 'good' || i.confidence.level === 'veryGood'));
+    if (!strong.length) return;
+    items.length = 0;
+    items.push(...strong);
+  }
   const danger = items.filter((i) => i.risk === 'danger');
   let confirmedDanger = false;
   if (danger.length && auto) {
@@ -1848,8 +1860,10 @@ async function cleanSweep(opts = {}) {
   }) : () => {};
   try {
     const r = await api.sweep.clean(items, {
-      restorePoint: S.settings.restorePoint,
-      quarantine: S.settings.deleteMode !== 'delete',
+      // A sweep run always takes a restore point and always quarantines, whatever his settings
+      // say: it deletes on one press, so the net is not optional.
+      restorePoint: auto ? true : S.settings.restorePoint,
+      quarantine: auto ? true : S.settings.deleteMode !== 'delete',
       confirmedDanger
     }, S.apps);
     off();
@@ -1932,6 +1946,11 @@ async function cleanSweep(opts = {}) {
           : t('Nothing deleted'));
     const b = $('#mBody');
     b.appendChild(el('div', 'plog', (r && r.bytesFreed ? fmtBytes(r.bytesFreed) + ' ' + t('Reclaimed') : t('Nothing could be measured'))));
+    // A sweep run says where what it took went, on the screen, without him having to know the
+    // settings page: the net is only a net if he can find it.
+    if (auto && counts.quarantined) {
+      b.appendChild(el('div', 'plog', t('{n} items are in Quarantine for 7 days. The Quarantine page puts them back where they were.', { n: count(counts.quarantined, 'items') })));
+    }
     // The same rows, with what happened to each one: the record of the work, not a claim.
     const sum = el('div', 'plog clean-log');
     for (const it of items) {

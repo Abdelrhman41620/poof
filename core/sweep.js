@@ -492,9 +492,9 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     // model is BCU's (see core/confidence.js). It is recorded for every path item and shown on
     // the row; it does not decide the tick yet - that comes after it is checked against a real
     // machine, because a wrong subtraction would hide a real leftover instead of protecting one.
-    if (entry.owner && (entry.path || entry.key)) {
+    if ((entry.owner || (entry.kind === 'cache' && entry.labelKey)) && (entry.path || entry.key)) {
       const ctx = {
-        productName: entry.owner,
+        productName: entry.owner || entry.labelKey || '',
         publisher: '',
         apps: apps || [],
         otherInstallLocations: (apps || []).map((a) => a && a.installLocation).filter(Boolean)
