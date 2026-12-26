@@ -1145,6 +1145,12 @@ async function main() {
       }
       const hits = (found && found.rows || []).filter((t) => /7-?zip|igor pavlov/i.test(t));
       say('REAL-INSTALL: sweep hits ' + JSON.stringify(hits.slice(0, 8)));
+      const diag = await page.evaluate(() => ({
+        vendorKeys: (S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorKeys) || null,
+        errors: (S.sweep.result && S.sweep.result.errors) || [],
+        items: S.sweep.items.length
+      }));
+      say('REAL-INSTALL: sweep diagnostics ' + JSON.stringify(diag).slice(0, 600));
       await shot('33-real-uninstall-sweep', 'a real program uninstalled by its own uninstaller, and what a cold sweep says it left behind');
       report.shots.push({ name: '33-real-facts', file: '', note: JSON.stringify({ sig, installed, before, after, leftoverKeys, hits: hits.slice(0, 8) }) });
     } catch (e) { report.failures.push({ step: '33-real-uninstall-sweep', error: String((e && e.message) || e).slice(0, 400) }); }

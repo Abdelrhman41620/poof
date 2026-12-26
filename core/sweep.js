@@ -721,8 +721,12 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     const SKIP = new Set(['microsoft', 'windows', 'classes', 'policies', 'clients', 'wow6432node', 'registeredapplications', 'intel', 'nvidia corporation', 'google']);
     const PATH_VALUES = ['installpath', 'install dir', 'installdir', 'installdirectory', 'path', 'apppath', 'exepath', 'location'];
     const installedNames = (apps || []).map((a) => String(a && a.name || '').toLowerCase()).filter(Boolean);
+    // Counted as it goes: the rig prints these, so "found nothing" can be told apart from
+    // "never looked".
+    const vendorStats = { hives: 0, keys: 0, withPath: 0, folderGone: 0, skippedInstalled: 0, offered: 0 };
     for (const hive of VENDOR_HIVES) {
       if (shouldAbort() || overBudget()) return finish('stopped');
+      vendorStats.hives += 1;
       let names = [];
       try {
         const res = await runJson('reg-list.ps1', ['-Path', hive.ps], { timeout: 30000 });
@@ -730,10 +734,11 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       } catch (_) { names = []; }
       for (const vendor of names) {
         if (shouldAbort() || overBudget()) return finish('stopped');
+        vendorStats.keys += 1;
         const lower = vendor.toLowerCase();
         if (SKIP.has(lower)) continue;
         // A vendor key whose name belongs to an installed program is not an orphan.
-        if (installedNames.some((n) => n === lower || n.includes(lower) || lower.includes(n))) continue;
+        if (installedNames.some((n) => n === lower || (n.length > 3 && (n.includes(lower) || lower.includes(n))))) { vendorStats.skippedInstalled += 1; continue; }
         const keyPath = hive.reg + '\\' + vendor;
         let values = [];
         try {
@@ -743,11 +748,13 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
         const hit = values.find((x) => PATH_VALUES.indexOf(String(x.name || '').toLowerCase()) !== -1 && String(x.value || '').trim().length > 3);
         emit('vendor-keys', keyPath);
         if (!hit) continue;
+        vendorStats.withPath += 1;
         const recorded = String(hit.value).replace(/^"|"$/g, '').replace(/\\+$/, '').trim();
         if (!recorded || recorded.length < 4) continue;
         // Only a path that is genuinely gone makes this an orphan. A live folder is somebody's
         // installed program and is not ours to touch.
         if (exists(recorded)) continue;
+        vendorStats.folderGone += 1;
         push({
           kind: 'registry',
           action: 'delete-key',
@@ -765,9 +772,15 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
           recordedPath: true,
           evidence: { recordedPath: recorded, hive: hive.reg, valueName: hit.name }
         });
+        vendorStats.offered += 1;
       }
     }
-  } catch (_) { /* a hive that cannot be read is a stage that found nothing, not a failed sweep */ }
+    totals.vendorKeys = vendorStats;
+  } catch (e) {
+    // A stage that cannot read a hive is a stage that found nothing - but it must say so, or a
+    // silent failure looks exactly like a clean machine.
+    errors.push('vendor keys: ' + String((e && e.message) || e));
+  }
 
   /* ---- 5. dead registry entries ---- */
   emit('registry', '');
