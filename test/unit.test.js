@@ -872,6 +872,19 @@ test('the screen is told which reason a record cannot be acted on', () => {
   assert.ok(withUninstaller.steps.some((st) => st.kind === 'run-uninstaller'));
 });
 
+test('the zero-byte entry he pressed answers instead of sitting on "Preparing removal"', () => {
+  const { buildPlan } = require('../core/plan');
+  const empty = { paths: [], keys: [], services: [], tasks: [], startup: [], shortcuts: [] };
+  // Exactly the record from his video: a Windows entry, 0 B, no uninstaller, no folder on disk.
+  const rec = { id: 'z', name: '184968SteamPipe_Screenbox.exe', sizeKB: 0, installLocation: '', uninstallString: '' };
+  const plan = buildPlan(rec, empty, {});
+  assert.equal(plan.nothingToDo, true, 'a record with nothing to act on must say so, not look busy');
+  assert.equal(plan.noTargetReason, 'no-uninstaller');
+  // And the same record with a folder it claims but that is not on the disk is its own reason.
+  const ghost = buildPlan({ id: 'g', name: 'Gone', sizeKB: 0, installLocation: 'C:\\Nope\\Gone', uninstallString: 'C:\\Nope\\Gone\\uninstall.exe' }, empty, {});
+  assert.equal(ghost.nothingToDo, false, 'an uninstaller is something to act on even with no folder');
+});
+
 /* ---------------- 4.7.0: a program is its identity, not its name ---------------- */
 
 test('identity: the same record always resolves the same way, and two programs never collide', () => {
