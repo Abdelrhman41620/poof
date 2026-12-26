@@ -974,6 +974,42 @@ async function main() {
     await shot('22-files-page', 'the Files page: a place to drop anything, a Browse button, and the right-click switch',
       () => !!document.querySelector('.drop-panel'));
 
+    // The Apps list: a real scrollbar, the wheel scrolling the view, and a selection that keeps
+    // its place instead of the list rebuilding itself under him.
+    try {
+      await view('library:all');
+      await page.waitForTimeout(400);
+      const scrolled = await page.evaluate(async () => {
+        const rows = document.querySelector('.rows');
+        if (!rows) return { ok: false, why: 'no list' };
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const bar = rows.offsetWidth - rows.clientWidth; // the gutter a scrollbar takes
+        rows.scrollTop = 400;
+        await wait(300);
+        const top = rows.scrollTop;
+        const row = document.querySelector('.rows .row');
+        if (row) row.click();
+        await wait(400);
+        const rows2 = document.querySelector('.rows');
+        return {
+          ok: true,
+          bar,
+          tall: rows2.scrollHeight > rows2.clientHeight + 50,
+          top,
+          after: rows2.scrollTop,
+          sel: !!document.querySelector('.rows .row.sel')
+        };
+      });
+      if (!scrolled.ok) report.failures.push({ step: '29-list-scroll', error: scrolled.why });
+      else {
+        if (!scrolled.tall) report.failures.push({ step: '29-list-scroll', error: 'the list is not long enough to scroll on this machine' });
+        if (!(scrolled.top > 0)) report.failures.push({ step: '29-list-scroll', error: 'the list did not scroll: ' + JSON.stringify(scrolled) });
+        if (scrolled.after !== scrolled.top) report.failures.push({ step: '29-list-scroll', error: 'the list jumped away from where he scrolled: ' + JSON.stringify(scrolled) });
+        if (!scrolled.sel) report.failures.push({ step: '29-list-scroll', error: 'no row is marked selected after a click' });
+      }
+      await shot('29-list-scroll', 'the program list scrolled down with a row selected: the scroll position and the selection both survive the click');
+    } catch (e) { report.failures.push({ step: '29-list-scroll', error: String((e && e.message) || e) }); }
+
     // A drop, end to end: the dialog a dropped file opens, and the real delete behind it.
     const dropFile = path.join(require('os').tmpdir(), 'poof-rig-drop-' + Date.now() + '.tmp');
     fs.writeFileSync(dropFile, 'poof rig');

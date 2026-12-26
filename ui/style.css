@@ -211,12 +211,14 @@ body { display: flex; flex-direction: column; overflow: hidden; }
   color: var(--dim); font-weight: 700;
 }
 .rows { flex: 1; overflow: auto; padding: 0 10px 12px; }
-.rows::-webkit-scrollbar { width: 10px; }
+.rows { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.28) rgba(255, 255, 255, 0.07); }
+.rows::-webkit-scrollbar { width: 12px; }
 /* A thumb alone at the edge of a list reads as a stray mark, not as a scrollbar - which is
  * exactly how it was read in a right-to-left frame, where the bar sits on the left. The track
  * makes it a rail, so it can only be read as a scrollbar. */
 .rows::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.05); border-radius: 99px; margin: 4px 0; }
-.rows::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 99px; border: 3px solid transparent; background-clip: content-box; }
+.rows::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.3); border-radius: 99px; border: 3px solid transparent; background-clip: content-box; }
+.rows::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.45); }
 
 .row {
   display: grid; grid-template-columns: 1fr 118px 84px; gap: 12px;

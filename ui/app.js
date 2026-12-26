@@ -328,6 +328,11 @@ function renderLibrary(main) {
   main.appendChild(th);
 
   const rows = el('div', 'rows');
+  // The list is rebuilt for a scan, a category change, a tick of the header count and every
+  // checkbox press. Without this the container came back at the top and he lost his place in a
+  // list of three hundred programs.
+  const listKey = S.cat + '|' + S.q;
+  if (S.libKey !== listKey) { S.libKey = listKey; S.libScroll = 0; }
   if (!items.length) {
     rows.appendChild(el('div', 'empty', S.scanError
       ? t('Could not read the program list: ') + S.scanError
@@ -361,9 +366,11 @@ function renderLibrary(main) {
     S.rendered = end - start;
   };
   rows.onscroll = () => {
+    S.libScroll = rows.scrollTop;
     if (rows._raf) return;
     rows._raf = requestAnimationFrame(() => { rows._raf = null; paint(); });
   };
+  if (S.libScroll) rows.scrollTop = S.libScroll;
   paint();
 }
 
@@ -413,7 +420,14 @@ function appRow(app, i) {
   row.appendChild(el('div', 'c', fmtBytes(app.sizeBytes)));
   const when = el('div', 'c when', fmtDate(app.installDate));
   row.appendChild(when);
-  row.onclick = () => { S.selected = app; renderMain(); renderDetail(); };
+  // Selecting a program repaints the row and the panel, not the list: rebuilding the list for a
+  // click is what threw the scroll position away.
+  row.onclick = () => {
+    S.selected = app;
+    for (const other of document.querySelectorAll('.rows .row.sel')) other.classList.remove('sel');
+    row.classList.add('sel');
+    renderDetail();
+  };
   row.ondblclick = () => openReview([app]);
   return row;
 }
