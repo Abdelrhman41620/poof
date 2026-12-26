@@ -18,13 +18,17 @@ const { buildPlan } = require('./plan');
 // The job currently allowed to be interrupted. Only the executor registers here;
 // scans are cancelled by terminating the thread.
 let cancellable = null;
+// Which job the cancellable belongs to: a stop is for the run it was pressed on, never for the
+// next one.
+let cancellableId = null;
 
 parentPort.on('message', async (msg) => {
   const { id, type } = msg;
   const reply = (payload) => parentPort.postMessage(Object.assign({ id }, payload));
 
   if (type === 'cancel') {
-    if (cancellable) cancellable.aborted = true;
+    const forThis = !msg.id || msg.id === cancellableId;
+    if (cancellable && forThis) cancellable.aborted = true;
     // Kill the PowerShell children first: an aborted thread would leave them running,
     // and on Windows a child outlives the thread that spawned it.
     const killed = require('./ps').killAll();
@@ -50,6 +54,7 @@ parentPort.on('message', async (msg) => {
       const { sweep } = require('./sweep');
       const ctl = { aborted: false };
       cancellable = ctl;
+      cancellableId = id;
       try {
         const result = await sweep(
           msg.opts || {},

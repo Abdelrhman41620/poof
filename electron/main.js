@@ -82,9 +82,11 @@ function getWorker() {
   return worker;
 }
 
+let activeJobId = null;
 function runJob(type, payload, timeoutMs = 300000) {
   return new Promise((resolve, reject) => {
     const id = ++workerSeq;
+    activeJobId = id;
     jobs.set(id, { resolve, reject });
     const timer = setTimeout(() => {
       if (jobs.has(id)) { jobs.delete(id); reject(new Error('job timed out')); cancelWorker(); }
@@ -101,7 +103,9 @@ function runJob(type, payload, timeoutMs = 300000) {
  */
 function sendCancel() {
   if (!worker) return;
-  try { worker.postMessage({ type: 'cancel' }); } catch (_) {}
+  // The id travels with the cancel. A stop pressed for one run used to land on the next one,
+  // because the message arrived after a new job had already registered itself as cancellable.
+  try { worker.postMessage({ type: 'cancel', id: activeJobId }); } catch (_) {}
 }
 
 function requestCancel(graceMs = 20000) {
