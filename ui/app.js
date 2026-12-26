@@ -2015,7 +2015,9 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
     S.sweep.result = S.sweep.result || { totals: { byKind: {} } };
     S.settings.restorePoint = false;
     setView('sweep');
-    return cleanSweep({ auto: true }).then(() => S.sweep.items.length);
+    // True when the automatic run ran, whatever it left behind: the number of items is not the
+    // answer, because a successful removal leaves none.
+    return cleanSweep({ auto: true }).then(() => true);
   };
 }
 
