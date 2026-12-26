@@ -210,7 +210,8 @@ async function main() {
       // the removal itself.
       await page.evaluate(() => window.__rigSweepAuto && window.__rigSweepAuto(false));
       await view('sweep');
-      await clickText(/start the sweep/);
+      // Pressed by structure, not by English text: the window is in Arabic by this point in the run.
+      await page.evaluate(() => { const b = document.querySelector('.hero .btn.primary'); if (b) b.click(); });
       // A sweep that walks the machine properly does not produce rows in four seconds. Wait for
       // rows, not for a fixed moment, so the frames after this one have a list to work with.
       for (let i = 0; i < 40; i++) {
@@ -1150,7 +1151,8 @@ async function main() {
       });
       await view('sweep');
       await page.evaluate(() => window.__rigSweepAuto && window.__rigSweepAuto(false));
-      await clickText(/start the sweep/);
+      // Pressed by structure, not by English text: the window is in Arabic by this point in the run.
+      await page.evaluate(() => { const b = document.querySelector('.hero .btn.primary'); if (b) b.click(); });
       let found = null;
       for (let i = 0; i < 90; i++) {
         await page.waitForTimeout(1000);
