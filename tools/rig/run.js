@@ -1139,7 +1139,15 @@ async function main() {
       say('REAL-INSTALL: folder before=' + before + ' after=' + after);
       const leftoverKeys = String(ps(`$k=@(); foreach ($h in @('HKLM:\\SOFTWARE','HKLM:\\SOFTWARE\\WOW6432Node','HKCU:\\SOFTWARE')) { $k += Get-ChildItem $h -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like '*7-Zip*' -or $_.PSChildName -like '*Igor Pavlov*' } | ForEach-Object { $_.Name } }; $k -join ';'`)).trim();
       say('REAL-INSTALL: surviving keys ' + (leftoverKeys || 'none'));
-      // A cold sweep, then what it says about 7-Zip.
+      // A cold sweep, then what it says about 7-Zip. The sweep state is cleared first: an
+      // earlier frame's fabricated list must not be mistaken for this run's result.
+      await page.evaluate(() => {
+        S.sweep.items = [];
+        S.sweep.sel = new Set();
+        S.sweep.result = null;
+        S.sweep.state = 'idle';
+        S.sweep.progress = { pct: 0, phase: '', items: 0, bytes: 0, files: 0, current: '', elapsed: 0 };
+      });
       await view('sweep');
       await page.evaluate(() => window.__rigSweepAuto && window.__rigSweepAuto(false));
       await clickText(/start the sweep/);
