@@ -13,6 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const safety = require('./safety');
+const confidence = require('./confidence');
 const { cleanId } = require('./cleanid');
 const { runJson } = require('./ps');
 const cloud = require('./cloud');
@@ -470,6 +471,20 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     // Whose leftover this is: the program itself for an unused app, the folder under Program
     // Files or AppData for everything else, and nothing when the path belongs to no program.
     entry.owner = item.owner || (entry.kind === 'unused-app' ? (entry.name || '') : '') || ownerOfPath(entry.path || '');
+    // How sure the sweep is that this belongs to that program, with the reasons as codes. The
+    // model is BCU's (see core/confidence.js). It is recorded for every path item and shown on
+    // the row; it does not decide the tick yet - that comes after it is checked against a real
+    // machine, because a wrong subtraction would hide a real leftover instead of protecting one.
+    if (entry.path && entry.owner) {
+      const ctx = {
+        productName: entry.owner,
+        publisher: '',
+        apps: apps || [],
+        otherInstallLocations: (apps || []).map((a) => a && a.installLocation).filter(Boolean)
+      };
+      const parts = confidence.partsFor(Object.assign({}, entry, { explicit: entry.kind === 'orphan' }), ctx);
+      if (parts) entry.confidence = confidence.score(parts);
+    }
     if (entry.selected === false && !entry.riskReason) entry.riskReason = 'nothing matched this program';
     items.push(entry);
     totals.items++;

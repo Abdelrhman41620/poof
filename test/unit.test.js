@@ -894,6 +894,30 @@ test('a leftover is grouped under the program it belongs to', () => {
   assert.equal(ownerOfPath(''), '');
 });
 
+test('confidence: a leftover is scored, not guessed, and the subtraction protects a shared folder', () => {
+  const c = require('../core/confidence');
+  // Names: a perfect match, a loose one, and two that must never match.
+  assert.equal(c.matchName('Google Chrome', 'Google Chrome'), 0);
+  assert.equal(c.matchName('Google Chrome', 'Google'), 2);
+  assert.equal(c.matchName('VLC', 'VLC'), -1, 'a four-letter name is never distinctive enough');
+  assert.equal(c.matchName('Inno Setup 6', 'NVIDIA Corporation'), -1);
+  // Levels, with BCU's boundaries.
+  assert.equal(c.score([c.RECORDS.uninstallKey]).level, 'veryGood');
+  assert.equal(c.score([c.RECORDS.explicit]).level, 'questionable');
+  assert.equal(c.score([c.RECORDS.namePerfect, c.RECORDS.explicit, c.RECORDS.publisherMatch]).level, 'good');
+  assert.equal(c.score([c.RECORDS.dirStillUsed]).level, 'bad');
+  // Only a Good candidate is ticked by itself; nothing below zero is offered.
+  assert.equal(c.preTicked(c.score([c.RECORDS.explicit, c.RECORDS.namePerfect])), true);
+  assert.equal(c.preTicked(c.score([c.RECORDS.explicit])), false);
+  assert.equal(c.offered(c.score([c.RECORDS.dirStillUsed])), false);
+  // A folder another installed program lives inside loses more than the match gained.
+  const shared = c.score([c.RECORDS.explicit, c.RECORDS.namePerfect, c.RECORDS.dirStillUsed]);
+  assert.ok(shared.raw < 0, 'a shared folder must not be pre-ticked');
+  // A name that does not match is not a candidate at all, whatever else is true of it.
+  assert.equal(c.partsFor({ name: 'NVIDIA Corporation', path: 'C:\\Program Files\\NVIDIA' },
+    { productName: 'Inno Setup 6', apps: [] }), null);
+});
+
 /* ---------------- 4.7.0: a program is its identity, not its name ---------------- */
 
 test('identity: the same record always resolves the same way, and two programs never collide', () => {
