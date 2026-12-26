@@ -212,6 +212,12 @@ async function main() {
       await view('sweep');
       await clickText(/start the sweep/);
       await page.waitForTimeout(4000);
+      // A long sweep has to say which stage it is in: a silent run looks like a hang.
+      const stageLine = await page.evaluate(() => {
+        const p0 = document.querySelector('.hero .live .path');
+        return p0 ? (p0.textContent || '').trim() : '';
+      });
+      if (!stageLine) report.failures.push({ step: '10-sweep-running', error: 'the running sweep names no stage' });
       await shot('10-sweep-running', 'a sweep actually running: phase, the path being read, files read so far',
         () => !!document.querySelector('.hero') && /Sweeping this PC|Sweep this PC|Sweep finished/.test(document.body.textContent || ''));
       await clickText(/^stop$/);

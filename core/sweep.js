@@ -362,6 +362,18 @@ function looksLikeAppDir(dir) {
   return false;
 }
 
+/* The stages a sweep walks, in order. Each one is named on the screen while it runs, so a pass
+ * that takes hours shows where it is instead of one long silence. */
+const STAGES = [
+  { id: 'caches', label: 'Caches' },
+  { id: 'installers', label: 'Old installers' },
+  { id: 'empty', label: 'Empty folders' },
+  { id: 'orphans', label: 'Orphaned files' },
+  { id: 'registry', label: 'Registry' },
+  { id: 'drive', label: 'Whole drives' },
+  { id: 'unused', label: 'Unused programs' }
+];
+
 async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false) {
   const started = Date.now();
   const deadline = opts.deadlineMs ? started + opts.deadlineMs : 0;
@@ -436,9 +448,13 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     const t = Date.now();
     if (t - lastEmit < 120 && current) return;
     lastEmit = t;
+    // Which stage of how many: a long sweep has to say where it is, or two silent hours look
+    // like a hang and get killed.
+    const at = STAGES.findIndex((x) => x.id === phase);
     onProgress({
       phase, items: totals.items, bytes: totals.bytes, files: totals.files,
-      current: current || '', elapsed: t - started, drive: currentDrive
+      current: current || '', elapsed: t - started, drive: currentDrive,
+      stage: at === -1 ? null : { index: at + 1, count: STAGES.length, id: STAGES[at].id, label: STAGES[at].label }
     });
   };
 
@@ -940,4 +956,4 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
   }
 }
 
-module.exports = { sweep, ownerOfPath, looksLikeInstaller, withinAllowedRoot, fixedDrives, readDrives, sizeOf, newestInside, humanDays, neverOffer, looksLikeAppDir, CACHE_DIRS, SYSTEM_DRIVE };
+module.exports = { sweep, STAGES, ownerOfPath, looksLikeInstaller, withinAllowedRoot, fixedDrives, readDrives, sizeOf, newestInside, humanDays, neverOffer, looksLikeAppDir, CACHE_DIRS, SYSTEM_DRIVE };

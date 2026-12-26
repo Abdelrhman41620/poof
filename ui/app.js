@@ -1593,7 +1593,13 @@ function paintSweep() {
     refs.ring.small.textContent = st.state === 'scanning' ? t('scanned') : t('ready');
   }
   refs.pulseBar.style.width = pct + '%';
-  if (st.state === 'scanning' && st.progress.drive) {
+  // Which stage, of how many, and what it is reading right now: a long sweep has to look alive.
+  const stage = st.progress.stage;
+  if (st.state === 'scanning' && stage) {
+    refs.pathEl.textContent = t('Stage {n} of {total}', { n: stage.index, total: stage.count })
+      + ' · ' + t(stage.label)
+      + (st.progress.current ? ' · ' + st.progress.current : '');
+  } else if (st.state === 'scanning' && st.progress.drive) {
     refs.pathEl.textContent = t('Reading drive') + ' ' + st.progress.drive + (st.progress.current ? ' · ' + st.progress.current : '');
   } else if (st.progress.current) refs.pathEl.textContent = st.progress.current;
   // Counted from the items that are still here, not from the scan's own totals: after a removal
@@ -1652,6 +1658,7 @@ async function startSweep() {
     st.progress.current = e.current || st.progress.current;
     st.progress.elapsed = e.elapsed || st.progress.elapsed;
     st.progress.drive = e.drive || st.progress.drive;
+    if (e.stage) st.progress.stage = e.stage;
     if (S.view === 'sweep') paintSweep();
   }) : () => {};
   try {
