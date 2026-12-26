@@ -219,10 +219,14 @@ async function main() {
         if (n >= 3) break;
       }
       // A long sweep has to say which stage it is in: a silent run looks like a hang.
-      const stageLine = await page.evaluate(() => {
-        const p0 = document.querySelector('.hero .live .path');
-        return p0 ? (p0.textContent || '').trim() : '';
-      });
+      let stageLine = '';
+      for (let i = 0; i < 15 && !stageLine; i++) {
+        stageLine = await page.evaluate(() => {
+          const p0 = document.querySelector('.hero .live .path');
+          return p0 ? (p0.textContent || '').trim() : '';
+        });
+        if (!stageLine) await page.waitForTimeout(500);
+      }
       if (!stageLine) report.failures.push({ step: '10-sweep-running', error: 'the running sweep names no stage' });
       await shot('10-sweep-running', 'a sweep actually running: phase, the path being read, files read so far',
         () => !!document.querySelector('.hero') && /Sweeping this PC|Sweep this PC|Sweep finished/.test(document.body.textContent || ''));
@@ -1155,6 +1159,7 @@ async function main() {
         state: S.sweep.state,
         elapsed: S.sweep.progress && S.sweep.progress.elapsed,
         stage: S.sweep.progress && S.sweep.progress.stage,
+        totalsKeys: (S.sweep.result && S.sweep.result.totals) ? Object.keys(S.sweep.result.totals) : null,
         vendorKeys: (S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorKeys) || null,
         errors: (S.sweep.result && S.sweep.result.errors) || [],
         items: S.sweep.items.length
