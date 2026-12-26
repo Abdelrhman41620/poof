@@ -1065,6 +1065,30 @@ async function main() {
       await page.evaluate(() => window.__rigClose && window.__rigClose());
     } catch (e) { report.failures.push({ step: '30-sweep-owners', error: String((e && e.message) || e) }); }
 
+    // The sweep's own removal: a real temp tree, the automatic path the run takes when it
+    // finishes, and the tree gone afterwards. This is the frame that proves the sweep removes.
+    try {
+      const tree = path.join(require('os').tmpdir(), 'poof-rig-sweep-' + Date.now());
+      fs.mkdirSync(path.join(tree, 'cache'), { recursive: true });
+      for (let i = 0; i < 6; i++) fs.writeFileSync(path.join(tree, 'cache', 'f' + i + '.bin'), Buffer.alloc(2048, 7));
+      const ran = await page.evaluate((p0) => (window.__rigCleanAuto ? window.__rigCleanAuto([{ kind: 'cache', owner: 'Rig', name: 'rig cache', path: p0, bytes: 12288, files: 6 }]) : 0), tree);
+      let gone = false;
+      for (let i = 0; i < 60; i++) { if (!fs.existsSync(tree)) { gone = true; break; } await page.waitForTimeout(250); }
+      const said = await page.evaluate(() => {
+        const m = document.getElementById('modal');
+        return {
+          run: m ? m.dataset.run || '' : '',
+          title: ((document.querySelector('#mTitle') || {}).textContent || '').trim(),
+          body: ((document.querySelector('#mBody') || {}).textContent || '').trim().slice(0, 300)
+        };
+      });
+      if (!ran) report.failures.push({ step: '31-sweep-removes', error: 'the automatic sweep door did not run' });
+      if (!gone) report.failures.push({ step: '31-sweep-removes', error: 'the sweep finished and the files it listed are still on the disk: ' + JSON.stringify(said).slice(0, 200) });
+      await shot('31-sweep-removes', 'a sweep run that removed what it found: the record of what went, and the list left behind');
+      await page.evaluate(() => window.__rigClose && window.__rigClose());
+      try { fs.rmSync(tree, { recursive: true, force: true }); } catch (_) {}
+    } catch (e) { report.failures.push({ step: '31-sweep-removes', error: String((e && e.message) || e) }); }
+
     // A drop, end to end: the dialog a dropped file opens, and the real delete behind it.
     const dropFile = path.join(require('os').tmpdir(), 'poof-rig-drop-' + Date.now() + '.tmp');
     fs.writeFileSync(dropFile, 'poof rig');

@@ -1998,6 +1998,18 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
     cleanSweep();
     return S.sweep.items.length;
   };
+  // The same run, but through the automatic path a real sweep takes when it finishes: the door
+  // exists so the removal itself can be photographed and checked, not just the dialog.
+  window.__rigCleanAuto = (items) => {
+    S.sweep.items = (items || []).map((i, n) => Object.assign({ id: 'rig-' + n, risk: 'ok', selected: true, bytes: 0, files: 0 }, i));
+    S.sweep.sel = new Set(S.sweep.items.map((i) => i.id));
+    S.sweep.filter = '';
+    S.sweep.state = 'done';
+    S.sweep.result = S.sweep.result || { totals: { byKind: {} } };
+    S.settings.restorePoint = false;
+    setView('sweep');
+    return cleanSweep({ auto: true }).then(() => S.sweep.items.length);
+  };
 }
 
 /* The rig photographs the screen that answers for an entry with nothing to act on. Same door as
