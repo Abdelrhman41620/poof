@@ -1,34 +1,36 @@
-# Every vendor key that records where its program lived, in one pass.
-# One call per hive listing plus one property read per key is what made this stage take minutes;
-# this reads the properties as it walks and returns only the keys that name a path.
+# Every vendor key that records where its program lived, in one fast pass.
+# The cmdlet version of this (Get-ChildItem + Get-ItemProperty per key) took tens of seconds on a
+# machine with a few hundred vendor keys, which is why the sweep never reached the end of this
+# stage. This walks the same keys through the .NET registry API: same data, milliseconds.
 $ErrorActionPreference = 'SilentlyContinue'
-$hives = @(
-    @{ reg = 'HKLM\SOFTWARE'; ps = 'HKLM:\SOFTWARE' },
-    @{ reg = 'HKLM\SOFTWARE\WOW6432Node'; ps = 'HKLM:\SOFTWARE\WOW6432Node' },
-    @{ reg = 'HKCU\SOFTWARE'; ps = 'HKCU:\SOFTWARE' }
-)
 $names = @('installpath', 'install dir', 'installdir', 'installdirectory', 'path', 'apppath', 'exepath', 'location')
+$hives = @(
+    @{ reg = 'HKLM\SOFTWARE'; root = 'LocalMachine'; sub = 'SOFTWARE' },
+    @{ reg = 'HKLM\SOFTWARE\WOW6432Node'; root = 'LocalMachine'; sub = 'SOFTWARE\WOW6432Node' },
+    @{ reg = 'HKCU\SOFTWARE'; root = 'CurrentUser'; sub = 'SOFTWARE' }
+)
 $out = @()
 foreach ($h in $hives) {
-    if (-not (Test-Path -LiteralPath $h.ps)) { continue }
-    foreach ($k in (Get-ChildItem -LiteralPath $h.ps -ErrorAction SilentlyContinue)) {
-        $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
-        if (-not $p) { continue }
+    $base = $null
+    try { $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($h.root, 'Default') } catch { continue }
+    if (-not $base) { continue }
+    $root = $null
+    try { $root = $base.OpenSubKey($h.sub) } catch { $root = $null }
+    if (-not $root) { continue }
+    foreach ($name in $root.GetSubKeyNames()) {
+        $k = $null
+        try { $k = $root.OpenSubKey($name) } catch { $k = $null }
+        if (-not $k) { continue }
         $hitName = $null; $hitValue = $null
-        foreach ($prop in $p.PSObject.Properties) {
-            if ($prop.Name -like 'PS*') { continue }
-            if ($names -notcontains $prop.Name.ToLowerInvariant()) { continue }
-            $v = [string]$prop.Value
-            if ($v -and $v.Length -gt 3) { $hitName = $prop.Name; $hitValue = $v; break }
+        foreach ($vn in $k.GetValueNames()) {
+            if ($names -notcontains $vn.ToLowerInvariant()) { continue }
+            $v = [string]$k.GetValue($vn, $null, 'DoNotExpandEnvironmentNames')
+            if ($v -and $v.Length -gt 3) { $hitName = $vn; $hitValue = $v; break }
         }
+        $k.Close()
         if (-not $hitValue) { continue }
-        $out += [ordered]@{
-            hive = $h.reg
-            key = $h.reg + '\' + $k.PSChildName
-            vendor = $k.PSChildName
-            valueName = $hitName
-            value = $hitValue
-        }
+        $out += [ordered]@{ hive = $h.reg; key = $h.reg + '\' + $name; vendor = $name; valueName = $hitName; value = $hitValue }
     }
+    $root.Close(); $base.Close()
 }
 ConvertTo-Json -InputObject @($out) -Compress -Depth 3

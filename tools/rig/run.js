@@ -211,7 +211,13 @@ async function main() {
       await page.evaluate(() => window.__rigSweepAuto && window.__rigSweepAuto(false));
       await view('sweep');
       await clickText(/start the sweep/);
-      await page.waitForTimeout(4000);
+      // A sweep that walks the machine properly does not produce rows in four seconds. Wait for
+      // rows, not for a fixed moment, so the frames after this one have a list to work with.
+      for (let i = 0; i < 40; i++) {
+        await page.waitForTimeout(1000);
+        const n = await page.evaluate(() => (S.sweep && S.sweep.items ? S.sweep.items.length : 0));
+        if (n >= 3) break;
+      }
       // A long sweep has to say which stage it is in: a silent run looks like a hang.
       const stageLine = await page.evaluate(() => {
         const p0 = document.querySelector('.hero .live .path');
