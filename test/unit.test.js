@@ -935,6 +935,7 @@ test('an orphan with no uninstall record can still earn its place, and a shared 
   // The veto: another installed program lives inside this folder. No score outvotes it.
   const shared = c.score([R.namePerfect, R.signedByPublisher, R.serviceInside, R.publisherStillInstalled, R.insideKnownFolder, R.dirStillUsed]);
   assert.equal(c.offered(shared), false, 'a folder another program lives inside is never offered');
+  assert.equal(c.preTicked(shared), false, 'and never ticked, whatever its score');
   // Executables still inside: offered, but never ticked by itself.
   const used = c.score([R.namePerfect, R.explicit, R.publisherMatch, R.executablesPresent]);
   assert.equal(c.offered(used), true);

@@ -157,7 +157,9 @@ const NO_PRE_TICK = ['executables-present', 'name-still-used', 'publisher-still-
 function preTicked(confidence) {
   if (!confidence) return false;
   if (PRE_TICK_LEVELS.indexOf(confidence.level) === -1) return false;
-  return !(confidence.codes || []).some((c) => NO_PRE_TICK.indexOf(c) !== -1);
+  const codes = confidence.codes || [];
+  if (codes.some((c) => VETO.indexOf(c) !== -1)) return false;
+  return !codes.some((c) => NO_PRE_TICK.indexOf(c) !== -1);
 }
 function offered(confidence) {
   if (!confidence || confidence.raw <= 0) return false;
