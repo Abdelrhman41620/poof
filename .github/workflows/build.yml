@@ -123,7 +123,7 @@ jobs:
       # because a runner is already an administrator. Written in place here, then read back.
       - name: Write POOF's manifest and prove Windows will see it
         run: |
-          node tools/stamp-manifest.js build/win-unpacked/POOF.stamped.exe app.manifest
+          node tools/stamp-manifest.js build/win-unpacked/POOF.stamped.exe
           node tools/check-manifest.js build/win-unpacked/POOF.stamped.exe requireAdministrator
 
       - name: Swap in the stamped exe
@@ -147,10 +147,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "the installed exe does not ask for administrator rights" }
           $result = "$env:LOCALAPPDATA\POOF\selftest.json"
           Remove-Item $result -ErrorAction SilentlyContinue
-          $p = Start-Process -FilePath $app -ArgumentList "--selftest" -PassThru
+          $out = "$env:RUNNER_TEMP\selftest.out"
+          $err = "$env:RUNNER_TEMP\selftest.err"
+          $p = Start-Process -FilePath $app -ArgumentList "--selftest" -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
           $deadline = (Get-Date).AddSeconds(120)
           while (-not (Test-Path $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
-          if (-not (Test-Path $result)) { throw "selftest wrote no result (exited: $($p.HasExited), code: $($p.ExitCode))" }
+          if (-not (Test-Path $result)) {
+            # Say why, not just that: a crash code alone sent me looking at the wrong thing once.
+            Write-Host ("stdout: " + (Get-Content $out -Raw -ErrorAction SilentlyContinue))
+            Write-Host ("stderr: " + (Get-Content $err -Raw -ErrorAction SilentlyContinue))
+            Get-WinEvent -LogName Application -MaxEvents 12 -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match 'POOF' } |
+              Select-Object -First 3 | ForEach-Object { Write-Host ("event " + $_.Id + " " + $_.LevelDisplayName + ": " + ($_.Message -replace "\s+", " ").Substring(0, [Math]::Min(600, $_.Message.Length))) }
+            throw "selftest wrote no result (exited: $($p.HasExited), code: $($p.ExitCode))"
+          }
           Get-Content $result
           $json = Get-Content $result -Raw | ConvertFrom-Json
           $failed = $json.checks | Where-Object { -not $_.ok }

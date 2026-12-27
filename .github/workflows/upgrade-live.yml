@@ -57,7 +57,7 @@ jobs:
           --company-name VYRON
           --file-description "POOF by VYRON"
           --allow-shrink
-          node tools/stamp-manifest.js build/win-unpacked/POOF.stamped.exe app.manifest
+          node tools/stamp-manifest.js build/win-unpacked/POOF.stamped.exe
           node tools/check-manifest.js build/win-unpacked/POOF.stamped.exe requireAdministrator
 
       - name: Swap in the stamped exe

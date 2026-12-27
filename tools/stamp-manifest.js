@@ -79,13 +79,41 @@ function locate(b) {
 }
 
 const exe = process.argv[2];
-const manifestFile = process.argv[3] || 'app.manifest';
+// No manifest file: take the one Electron already ships and change only the execution level. That
+// is the safe direction - every dependency, supportedOS and windowsSetting stays exactly as the
+// runtime expects, and the only difference is the rights POOF asks for.
+const manifestFile = process.argv[3] || '';
 if (!exe) {
   console.error('usage: node tools/stamp-manifest.js <exe> [manifest]');
   process.exit(2);
 }
-const manifest = Buffer.from(fs.readFileSync(manifestFile, 'utf8').replace(/\r\n/g, '\n'), 'utf8');
 const b = fs.readFileSync(exe);
+let manifest;
+if (manifestFile) {
+  manifest = Buffer.from(fs.readFileSync(manifestFile, 'utf8').replace(/\r\n/g, '\n'), 'utf8');
+} else {
+  const slotNow = locate(b);
+  const current = b.toString('utf8', slotNow.start, slotNow.start + slotNow.size);
+  if (!/level="asInvoker"/.test(current)) {
+    console.error('the exe does not carry an asInvoker manifest to change: ' + current.slice(0, 200));
+    process.exit(1);
+  }
+  // Whitespace between tags is not part of the manifest; stripping it buys the room the longer
+  // level name needs, and changes nothing Windows reads.
+  const tightened = current
+    .replace(/\r/g, '')
+    .replace(/>\s+</g, '><')
+    // uiAccess defaults to false, so dropping the attribute changes nothing and pays for the
+    // longer level name. If a future manifest still does not fit, this refuses rather than
+    // shipping something Windows may reject.
+    .replace(/level="asInvoker" uiAccess="false"/, 'level="requireAdministrator"')
+    .replace(/level="asInvoker"/, 'level="requireAdministrator"');
+  manifest = Buffer.from(tightened, 'utf8');
+  if (manifest.length > slotNow.size) {
+    console.error('the tightened manifest is still ' + manifest.length + ' bytes for a ' + slotNow.size + '-byte slot');
+    process.exit(1);
+  }
+}
 const slot = locate(b);
 if (manifest.length > slot.size) {
   console.error('the manifest is ' + manifest.length + ' bytes and the slot is ' + slot.size
