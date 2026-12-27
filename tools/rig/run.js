@@ -1168,8 +1168,12 @@ async function main() {
       if (!gone) report.failures.push({ step: '36-real-drop', error: 'the dropped file is still on the disk after the delete' });
       await shot('36-real-drop', 'a real file dropped on the window, the dialog it opened, and the file gone from the disk',
         () => !!document.querySelector('#scrim.on'));
-      await page.evaluate(() => { const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /done|تم|cancel|إلغاء/i.test(x.textContent || '')); if (b) b.click(); }).catch(() => {});
-      await page.waitForTimeout(400);
+      // The dialog has to be gone before the next frame: its button says "إغلاق", not "تم", and
+      // the first version of this cleanup left it open over every frame after it.
+      await page.evaluate(() => { const b = Array.from(document.querySelectorAll('#mFoot .btn, #mClose')).find((x) => /done|تم|close|إغلاق|cancel|إلغاء/i.test(x.textContent || '')); if (b) b.click(); }).catch(() => {});
+      await page.waitForTimeout(600);
+      const shut = await page.evaluate(() => !document.querySelector('#scrim.on')).catch(() => false);
+      if (!shut) report.failures.push({ step: '36-real-drop', error: 'the delete dialog stayed open after the drop test, so every frame after it would show it' });
       try { fs.rmSync(dropDir, { recursive: true, force: true }); } catch (_) {}
     } catch (e) {
       report.failures.push({ step: '36-real-drop', error: String((e && e.message) || e).slice(0, 300) });
@@ -1237,6 +1241,8 @@ async function main() {
           report.failures.push({ step: '29-list-scroll', error: 'the click selected a different row: ' + JSON.stringify(scrolled) });
         }
       }
+      const over = await page.evaluate(() => !!document.querySelector('#scrim.on')).catch(() => false);
+      if (over) report.failures.push({ step: '29-list-scroll', error: 'a dialog is still open over the list, so this frame shows the dialog instead of the list' });
       await shot('29-list-scroll', 'the program list scrolled down with a row selected: the scroll position and the selection both survive the click');
     } catch (e) { report.failures.push({ step: '29-list-scroll', error: String((e && e.message) || e) }); }
 
