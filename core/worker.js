@@ -80,6 +80,24 @@ parentPort.on('message', async (msg) => {
           { selfDir: msg.selfDir, isAdmin: msg.isAdmin !== false, apps: msg.apps || [], shouldAbort: () => ctl.aborted },
           (event) => reply({ event })
         );
+        // A run that answers with nothing is not a run that did nothing, and it is not allowed to
+        // look like one: an undefined result used to reach the window as a TypeError about a
+        // property of nothing, and the report was never written. Say what is known instead.
+        if (!result || typeof result !== 'object') {
+          return reply({
+            ok: true,
+            result: {
+              app: msg.plan.app,
+              startedAt: new Date().toISOString(),
+              finishedAt: new Date().toISOString(),
+              steps: [],
+              counts: { deleted: 0, quarantined: 0, pending: 0, refused: 0, failed: 0, keys: 0, processes: 0, services: 0, tasks: 0, startup: 0, shortcuts: 0 },
+              bytesFreed: 0,
+              aborted: ctl.aborted === true,
+              executorReturnedNothing: true
+            }
+          });
+        }
         return reply({ ok: true, result });
       } finally {
         if (cancellable === ctl) { cancellable = null; cancellableId = null; }

@@ -747,6 +747,8 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       const ev = await runJson('amcache-names.ps1', [], { timeout: 90000 });
       evidence = (ev && Array.isArray(ev.entries)) ? ev.entries : [];
       vendorStats.evidenceEntries = evidence.length;
+      vendorStats.evidenceScanned = (ev && typeof ev.scanned === 'number') ? ev.scanned : 0;
+      vendorStats.evidenceBranches = (ev && Array.isArray(ev.branches)) ? ev.branches : [];
       if (ev && ev.error) vendorStats.evidenceError = String(ev.error);
     } catch (e) {
       vendorStats.evidenceError = String((e && e.message) || e);
