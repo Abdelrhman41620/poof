@@ -57,6 +57,9 @@ contextBridge.exposeInMainWorld('poof', {
     get: () => ipcRenderer.invoke('settings:get'),
     set: (patch) => ipcRenderer.invoke('settings:set', patch)
   },
+  power: {
+    restart: () => ipcRenderer.invoke('power:restart')
+  },
   firmware: {
     info: () => ipcRenderer.invoke('firmware:info'),
     reboot: () => ipcRenderer.invoke('firmware:reboot')

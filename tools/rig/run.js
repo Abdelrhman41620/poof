@@ -1014,6 +1014,28 @@ async function main() {
     await shot('21-window-controls', 'the window buttons POOF draws itself, in the title bar, with no native box around them',
       () => !!document.getElementById('wctl'));
 
+    // The restart control: when POOF has left files for Windows to delete, the banner carries
+    // the reason and the one press that finishes the job, on the same screen.
+    const restart = await page.evaluate(() => {
+      if (typeof window.__rigPending !== 'function') return null;
+      window.__rigPending(3);
+      const btn = document.getElementById('restartNow');
+      const banner = document.getElementById('banner');
+      return {
+        count: btn ? btn.dataset.count : null,
+        visible: !!(banner && !banner.hidden),
+        label: btn ? (btn.textContent || '').trim() : '',
+        text: banner ? (banner.textContent || '').slice(0, 160) : ''
+      };
+    }).catch(() => null);
+    say('restart banner: ' + JSON.stringify(restart));
+    if (!restart || !restart.visible || restart.count !== '3') {
+      report.failures.push({ step: '34-restart-banner', error: 'the banner does not offer the restart that finishes a queued removal: ' + JSON.stringify(restart) });
+    }
+    await shot('34-restart-banner', 'a removal that left files for Windows: the banner says so and offers the restart',
+      () => !!document.getElementById('restartNow'));
+    await page.evaluate(() => { S.restartCount = 0; renderBanner(); }).catch(() => {});
+
     // The Files page: the drop area and the Browse button.
     await view('files');
     const filesPage = await page.evaluate(() => {

@@ -2130,6 +2130,11 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
 /* The rig photographs the screen that answers for an entry with nothing to act on. Same door as
  * the clean hook: only present when the app was started by the rig or on a demo page. */
 if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
+  window.__rigPending = (n) => {
+    S.restartCount = Math.max(1, Number(n) || 1);
+    renderBanner();
+    return S.restartCount;
+  };
   window.__rigNoTarget = (name) => {
     setView('library');
     // The screen fills a dialog that is already open, the way the review does; without this the
@@ -2911,6 +2916,7 @@ function renderResult(results, opts) {
   const bytes = results.reduce((a, r) => a + (r.bytesFreed || 0), 0);
   const removed = results.reduce((a, r) => a + r.counts.deleted + r.counts.quarantined, 0);
   const pending = results.reduce((a, r) => a + r.counts.pending, 0);
+  if (pending) { S.restartCount = pending; renderBanner(); }
   const left = results.reduce((a, r) => a + r.counts.failed + r.counts.refused, 0);
 
   const tot = el('div', 'tot');
@@ -3267,19 +3273,43 @@ function renderBanner() {
   // The anti-cheat state comes first: it is the one that decides what the next press will do,
   // and finding out from a dialog after the click is what went wrong.
   const guardLine = (S.guard && (S.guard.active || S.guard.loaded)) ? guardSentence(S.guard) : '';
-  if (S.admin && !guardLine) { box.hidden = true; return; }
+  // A restart POOF is the reason for: files it had to leave for Windows to delete. The control
+  // lives where the reason is, not two screens away on a page he would have to know about.
+  const restartCount = Number(S.restartCount || 0);
+  if (S.admin && !guardLine && !restartCount) { box.hidden = true; return; }
   box.hidden = false;
   const icon0 = icon('i-warn');
   box.appendChild(icon0);
   const txt = el('div', 'txt');
+  if (restartCount) {
+    txt.appendChild(el('b', '', count(restartCount, 'items') + ' ' + t('are waiting for a restart: Windows deletes them when it starts again.')));
+  }
   if (S.admin) {
-    txt.appendChild(el('b', '', guardLine));
+    if (guardLine) txt.appendChild(el('b', '', guardLine));
   } else {
     // One statement: what is true, and what it costs him. The pill says the rest.
     txt.appendChild(el('b', '', t('POOF is running without administrator rights, so it cannot remove everything. Some items will be left behind.')));
     if (guardLine) txt.appendChild(el('div', '', guardLine));
   }
   box.appendChild(txt);
+  if (restartCount) {
+    const go = el('button', 'btn primary');
+    go.id = 'restartNow';
+    go.appendChild(icon('i-refresh'));
+    go.appendChild(el('span', '', t('Restart now')));
+    go.dataset.count = String(restartCount);
+    go.onclick = async () => {
+      go.disabled = true;
+      go.querySelector('span').textContent = t('Restarting…');
+      const r = await api.power.restart();
+      if (!r || !r.started) {
+        go.disabled = false;
+        go.querySelector('span').textContent = t('Restart now');
+        toast(t('Windows did not accept the restart: ') + ((r && (r.message || r.output)) || ''));
+      }
+    };
+    box.appendChild(go);
+  }
   if (!S.admin) {
     const go = el('button', 'btn');
     go.appendChild(el('span', '', t('Restart as administrator')));
@@ -3345,6 +3375,14 @@ async function boot() {
   setAdmin(!!a.isAdmin);
   refreshGuard();
   setInterval(refreshGuard, 20000);
+  // A queue left by an earlier run is the reason a restart is offered at all: ask Windows once
+  // at start, so the control is there before he has to go looking for the page.
+  if (api.tools && api.tools.pending) {
+    api.tools.pending().then((r) => {
+      const own = ((r && r.items) || []).filter((i) => i.own).length;
+      if (own) { S.restartCount = own; renderBanner(); }
+    }).catch(() => {});
+  }
   $('#search').oninput = (e) => { S.q = e.target.value; if (S.view.startsWith('library:')) renderMain(); };
   initUpdate();
   wireWindowControls();

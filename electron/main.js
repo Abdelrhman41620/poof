@@ -889,6 +889,20 @@ function applyShellSettings(s0) {
 ipcMain.handle('firmware:info', async () => (isWin ? firmware.info() : { error: 'not windows' }));
 ipcMain.handle('firmware:reboot', async () => (isWin ? firmware.rebootToFirmware() : { rebooted: false, message: 'not windows' }));
 
+/* A plain Windows restart, for the one case where POOF is the reason to restart: files it had to
+ * leave for Windows to delete. It is only reachable from the banner that appears when such a
+ * queue exists, and the person presses it. */
+ipcMain.handle('power:restart', async () => {
+  if (!isWin) return { started: false, message: 'not windows' };
+  try {
+    const r = await runExe('shutdown.exe', ['/r', '/t', '0'], { timeout: 20000 });
+    const ok = r && (r.code === 0 || r.code === 1116 || r.code === 1190);
+    return { started: !!ok, code: r && r.code, output: String((r && r.out) || '').slice(-300) };
+  } catch (e) {
+    return { started: false, message: String((e && e.message) || e) };
+  }
+});
+
 ipcMain.handle('quarantine:list', async () => (isWin ? quarantine.listBatches() : []));
 ipcMain.handle('quarantine:restore', async (_e, id) => quarantine.restoreBatch(id));
 ipcMain.handle('quarantine:purge', async (_e, id) => quarantine.purgeBatch(id));
