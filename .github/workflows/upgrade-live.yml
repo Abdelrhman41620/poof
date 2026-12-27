@@ -51,13 +51,14 @@ jobs:
           --in build/win-unpacked/POOF.exe
           --out build/win-unpacked/POOF.stamped.exe
           --icon 1,assets/icon.ico
-          --raw manifest,1,@app.manifest
           --product-name POOF
           --product-version ${{ steps.ver.outputs.four }}
           --file-version ${{ steps.ver.outputs.four }}
           --company-name VYRON
           --file-description "POOF by VYRON"
           --allow-shrink
+          node tools/stamp-manifest.js build/win-unpacked/POOF.stamped.exe app.manifest
+          node tools/check-manifest.js build/win-unpacked/POOF.stamped.exe requireAdministrator
 
       - name: Swap in the stamped exe
         shell: pwsh

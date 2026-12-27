@@ -110,13 +110,21 @@ jobs:
           --in build/win-unpacked/POOF.exe
           --out build/win-unpacked/POOF.stamped.exe
           --icon 1,assets/icon.ico
-          --raw manifest,1,@app.manifest
           --product-name POOF
           --product-version ${{ steps.ver.outputs.four }}
           --file-version ${{ steps.ver.outputs.four }}
           --company-name VYRON
           --file-description "POOF by VYRON"
           --allow-shrink
+
+      # The manifest is not resedit's job: `--raw manifest,1` did not replace RT_MANIFEST id 1, so
+      # 4.8.1 shipped with Electron's asInvoker manifest and ran without administrator rights.
+      # Everything that removes something failed silently on a real machine, and no test saw it
+      # because a runner is already an administrator. Written in place here, then read back.
+      - name: Write POOF's manifest and prove Windows will see it
+        run: |
+          node tools/stamp-manifest.js build/win-unpacked/POOF.stamped.exe app.manifest
+          node tools/check-manifest.js build/win-unpacked/POOF.stamped.exe requireAdministrator
 
       - name: Swap in the stamped exe
         shell: pwsh
@@ -134,6 +142,9 @@ jobs:
           Start-Process -FilePath $exe.FullName -ArgumentList "/S" -Wait
           $app = "C:\Program Files\POOF\POOF.exe"
           if (-not (Test-Path $app)) { throw "installer did not place POOF.exe" }
+          # The manifest that Windows reads, in the file the installer actually placed.
+          node tools/check-manifest.js $app requireAdministrator
+          if ($LASTEXITCODE -ne 0) { throw "the installed exe does not ask for administrator rights" }
           $result = "$env:LOCALAPPDATA\POOF\selftest.json"
           Remove-Item $result -ErrorAction SilentlyContinue
           $p = Start-Process -FilePath $app -ArgumentList "--selftest" -PassThru
