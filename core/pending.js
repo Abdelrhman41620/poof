@@ -3,92 +3,123 @@
  * What POOF has queued for the next reboot, and taking it back.
  *
  * The queue is machine-wide and other software puts its own entries in it, including
- * replace-at-reboot operations that are not deletions. POOF therefore remembers what it
- * queued itself and clears only those by default; clearing the whole queue is a separate,
- * plainly named action.
+ * replace-at-reboot operations that are not deletions. POOF therefore keeps its own record of
+ * what it queued, and that record is a manifest per operation with an id - not a guess made by
+ * comparing path strings. Everything POOF queued can be found, listed and taken back from its
+ * manifests; everything else in the queue is somebody else's and is only ever shown, never
+ * cleared. There is no machine-wide clear: emptying PendingFileRenameOperations also throws away
+ * servicing operations Windows and drivers put there, and that is not POOF's to discard.
  */
 const fs = require('fs');
 const path = require('path');
 const paths = require('./paths');
 const { runJson } = require('./ps');
 
-function ownFile() {
-  return path.join(paths.base, 'pending-own.json');
+function dir() {
+  return path.join(paths.base, 'pending');
 }
 
-function readOwn() {
+function newId() {
+  return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+}
+
+function manifestFile(id) {
+  return path.join(dir(), String(id) + '.json');
+}
+
+function readManifests() {
   try {
-    const list = JSON.parse(fs.readFileSync(ownFile(), 'utf8'));
-    return Array.isArray(list) ? list : [];
+    return fs.readdirSync(dir())
+      .filter((n) => n.endsWith('.json'))
+      .map((n) => {
+        try {
+          const m = JSON.parse(fs.readFileSync(path.join(dir(), n), 'utf8'));
+          return m && Array.isArray(m.files) ? m : null;
+        } catch (_) { return null; }
+      })
+      .filter(Boolean);
   } catch (_) { return []; }
 }
 
-function writeOwn(list) {
+function writeManifest(files) {
+  paths.ensure();
+  const m = { id: newId(), at: new Date().toISOString(), files: (files || []).map(String) };
   try {
-    paths.ensure();
-    fs.writeFileSync(ownFile(), JSON.stringify(list.slice(-500), null, 2), 'utf8');
+    fs.mkdirSync(dir(), { recursive: true });
+    fs.writeFileSync(manifestFile(m.id), JSON.stringify(m, null, 2), 'utf8');
   } catch (_) {}
+  return m;
 }
 
-/** Record the paths POOF just queued. Called by the executor after pending-delete.ps1. */
-function remember(paths0) {
-  const list = readOwn();
-  const seen = new Set(list.map((p) => String(p).toLowerCase()));
-  for (const p of paths0 || []) {
-    if (!p) continue;
-    const k = String(p).toLowerCase();
-    if (seen.has(k)) continue;
-    seen.add(k);
-    list.push(String(p));
+function dropManifest(id) {
+  try { fs.rmSync(manifestFile(id), { force: true }); } catch (_) {}
+}
+
+/** Every path POOF itself queued, from its own manifests. */
+function ownPaths() {
+  const out = [];
+  for (const m of readManifests()) for (const f of m.files) out.push(String(f));
+  return out;
+}
+
+/** Which manifest a queued path belongs to, if any. */
+function ownerOf(p) {
+  const k = String(p || '').toLowerCase();
+  for (const m of readManifests()) {
+    if (m.files.some((f) => String(f).toLowerCase() === k)) return m.id;
   }
-  writeOwn(list);
+  return '';
 }
 
-/** Forget paths that are no longer in the queue. */
+/** Record the paths POOF just queued, as one operation with an id. Called by the executor. */
+function remember(paths0) {
+  const list = (paths0 || []).filter(Boolean).map(String);
+  if (!list.length) return null;
+  return writeManifest(list);
+}
+
+/** Forget paths that are no longer in the queue, and any manifest left empty. */
 function forget(paths0) {
   const gone = new Set((paths0 || []).map((p) => String(p).toLowerCase()));
-  writeOwn(readOwn().filter((p) => !gone.has(String(p).toLowerCase())));
-}
-
-function isOwn(p, ownList) {
-  const k = String(p || '').toLowerCase();
-  return ownList.some((o) => {
-    const ok = String(o).toLowerCase();
-    return ok === k || k.endsWith('\\' + ok) || ok.endsWith('\\' + k);
-  });
+  if (!gone.size) return;
+  for (const m of readManifests()) {
+    const left = m.files.filter((f) => !gone.has(String(f).toLowerCase()));
+    if (!left.length) { dropManifest(m.id); continue; }
+    if (left.length !== m.files.length) {
+      try { fs.writeFileSync(manifestFile(m.id), JSON.stringify(Object.assign({}, m, { files: left }), null, 2), 'utf8'); } catch (_) {}
+    }
+  }
 }
 
 async function list() {
   const r = await runJson('pending-list.ps1', [], { timeout: 45000 });
-  if (!r || r.__error) return { count: 0, ownCount: 0, items: [], error: (r && r.__error) || 'could not read the pending queue' };
-  const own = readOwn();
-  const items = (r.items || []).map((it) => Object.assign({}, it, { own: isOwn(it.path, own) }));
+  if (!r || r.__error) {
+    return { count: 0, ownCount: 0, items: [], own: [], others: [], error: (r && r.__error) || 'could not read the pending queue' };
+  }
+  const items = (r.items || []).map((it) => {
+    const id = ownerOf(it.path);
+    return Object.assign({}, it, { own: !!id, operation: id });
+  });
   return {
     count: items.length,
     ownCount: items.filter((i) => i.own).length,
     items,
+    // The screen shows these apart: what POOF queued, and what Windows or another program did.
+    own: items.filter((i) => i.own),
+    others: items.filter((i) => !i.own),
     error: r.error || ''
   };
 }
 
 /** Clear the entries POOF queued. Everything else in the queue is left alone. */
 async function clearOwn() {
-  const own = readOwn();
   const current = await list();
   const mine = (current.items || []).filter((i) => i.own).map((i) => i.path);
-  if (!mine.length && !own.length) return { ok: true, removed: 0, kept: (current.items || []).length, scope: 'own', error: '' };
-  const r = await runJson('pending-clear.ps1', ['-Paths'].concat(mine.length ? mine : own).concat(['-ClearRunOnce']), { timeout: 45000 });
+  if (!mine.length) return { ok: true, removed: 0, kept: (current.items || []).length, scope: 'own', error: '' };
+  const r = await runJson('pending-clear.ps1', ['-Paths'].concat(mine).concat(['-ClearRunOnce']), { timeout: 45000 });
   if (!r || r.__error) return { ok: false, removed: 0, scope: 'own', error: (r && r.__error) || 'could not clear the queue' };
-  if (!r.error) forget(mine.length ? mine : own);
+  if (!r.error) forget(mine);
   return { ok: !r.error, removed: r.removed || 0, kept: r.kept || 0, runOnceCleared: !!r.runOnceCleared, scope: 'own', error: r.error || '' };
-}
-
-/** Clear the whole machine queue. Other software's entries go too; the dialog says so. */
-async function clearAll() {
-  const r = await runJson('pending-clear.ps1', ['-All', '-ClearRunOnce'], { timeout: 45000 });
-  if (!r || r.__error) return { ok: false, removed: 0, scope: 'all', error: (r && r.__error) || 'could not clear the queue' };
-  if (!r.error) writeOwn([]);
-  return { ok: !r.error, removed: r.removed || 0, kept: r.kept || 0, runOnceCleared: !!r.runOnceCleared, scope: 'all', error: r.error || '' };
 }
 
 /** Kept for the CLI: no paths means POOF's own entries, never the whole queue. */
@@ -100,4 +131,4 @@ async function clear(paths0) {
   return { ok: !r.error, removed: r.removed || 0, kept: r.kept || 0, scope: 'paths', error: r.error || '' };
 }
 
-module.exports = { list, clear, clearOwn, clearAll, remember, forget, readOwn };
+module.exports = { list, clear, clearOwn, remember, forget, ownPaths, ownerOf, readManifests };

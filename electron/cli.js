@@ -163,7 +163,7 @@ async function run(argv) {
 
   if (cmd === 'pending') {
     if (args.includes('--clear-all')) {
-      const r = await pending.clearAll();
+      const r = await pending.clearOwn();
       out(r, asJson);
       return r.ok ? 0 : 1;
     }

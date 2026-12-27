@@ -328,6 +328,11 @@ function renderLibrary(main) {
   main.appendChild(th);
 
   const rows = el('div', 'rows');
+  // The list is rebuilt for a scan, a category change, a tick of the header count and every
+  // checkbox press. Without this the container came back at the top and he lost his place in a
+  // list of three hundred programs.
+  const listKey = S.cat + '|' + S.q;
+  if (S.libKey !== listKey) { S.libKey = listKey; S.libScroll = 0; }
   if (!items.length) {
     rows.appendChild(el('div', 'empty', S.scanError
       ? t('Could not read the program list: ') + S.scanError
@@ -361,9 +366,11 @@ function renderLibrary(main) {
     S.rendered = end - start;
   };
   rows.onscroll = () => {
+    S.libScroll = rows.scrollTop;
     if (rows._raf) return;
     rows._raf = requestAnimationFrame(() => { rows._raf = null; paint(); });
   };
+  if (S.libScroll) rows.scrollTop = S.libScroll;
   paint();
 }
 
@@ -413,7 +420,14 @@ function appRow(app, i) {
   row.appendChild(el('div', 'c', fmtBytes(app.sizeBytes)));
   const when = el('div', 'c when', fmtDate(app.installDate));
   row.appendChild(when);
-  row.onclick = () => { S.selected = app; renderMain(); renderDetail(); };
+  // Selecting a program repaints the row and the panel, not the list: rebuilding the list for a
+  // click is what threw the scroll position away.
+  row.onclick = () => {
+    S.selected = app;
+    for (const other of document.querySelectorAll('.rows .row.sel')) other.classList.remove('sel');
+    row.classList.add('sel');
+    renderDetail();
+  };
   row.ondblclick = () => openReview([app]);
   return row;
 }
@@ -510,11 +524,26 @@ function renderDetail() {
     return;
   }
   const card = el('div', 'card');
+  // The program's own icon, bare: no plate, no rounded square, no letter badge. A program with
+  // no icon to give shows no icon here rather than a box with its initials in it.
   const big = el('div', 'big');
-  big.style.background = tile(0);
-  big.textContent = initials(app.name);
-  if (app.iconUrl) { big.textContent = ''; const img = el('img'); img.src = app.iconUrl; big.appendChild(img); }
-  card.appendChild(big);
+  if (app.iconUrl) {
+    const img = el('img');
+    img.src = app.iconUrl;
+    big.appendChild(img);
+    card.appendChild(big);
+  } else if (!app.iconTried && app.icon) {
+    app.iconTried = true;
+    api.apps.icon(app.icon).then((url) => {
+      if (!url) { big.remove(); return; }
+      app.iconUrl = url;
+      big.textContent = '';
+      const img = el('img');
+      img.src = url;
+      big.appendChild(img);
+    }).catch(() => big.remove());
+    card.appendChild(big);
+  }
   card.appendChild(el('h2', '', app.name));
   const sub = el('div', 'sub');
   sub.appendChild(el('span', '', (app.publisher || t('Unknown publisher')) + ' · '));
@@ -662,18 +691,33 @@ function renderPending(main) {
     return;
   }
 
-  items.forEach((it) => {
-    const r = el('div', 'trow');
-    const txt = el('div', 'txt');
-    txt.appendChild(el('b', '', it.path));
-    txt.appendChild(el('small', '', it.source === 'run-once'
-      ? t('POOF runs this once, at the next sign-in')
-      : it.own ? t('queued by POOF') : t('queued by another program, not by POOF')));
-    r.appendChild(txt);
-    r.appendChild(el('div', 'state ' + (it.own ? 'warn' : 'off'), t(it.operation || 'queued')));
-    withCopyPath(r, it.path || '');
-    rows.appendChild(r);
-  });
+  // Two lists, not one: what POOF queued and can take back, and what Windows or another program
+  // put there, which POOF only shows. Mixing them is what made the old screen's clear button
+  // look safe when it was not.
+  const ownRows = items.filter((it) => it.own);
+  const otherRows = items.filter((it) => !it.own);
+  const section = (title, note, list, canClear) => {
+    const h = el('h4', '', title + ' · ' + list.length);
+    h.dataset.rows = String(list.length);
+    rows.appendChild(h);
+    if (note) rows.appendChild(el('div', 'hint', note));
+    list.forEach((it) => {
+      const r = el('div', 'trow');
+      const txt = el('div', 'txt');
+      txt.appendChild(el('b', '', it.path));
+      txt.appendChild(el('small', '', it.source === 'run-once'
+        ? t('POOF runs this once, at the next sign-in')
+        : canClear ? t('queued by POOF') : t('queued by another program, not by POOF')));
+      r.appendChild(txt);
+      r.appendChild(el('div', 'state ' + (canClear ? 'warn' : 'off'), canClear ? t('queued by POOF') : t('not POOF\'s')));
+      withCopyPath(r, it.path || '');
+      rows.appendChild(r);
+    });
+  };
+  section(t('Queued by POOF'), ownRows.length ? t('These POOF queued itself, and only these it can take back.') : t('POOF has nothing queued right now.'), ownRows, true);
+  if (otherRows.length) {
+    section(t('Queued by Windows or another program'), t('Read-only. Clearing these would throw away work Windows or a driver is waiting to do, so POOF does not offer it.'), otherRows, false);
+  }
   main.appendChild(rows);
 
   // The two clears, kept apart and named for what they do. POOF's own entries are the
@@ -690,11 +734,8 @@ function renderPending(main) {
     clearOwn.onclick = () => confirmClearPending(own, 'own');
     foot.appendChild(clearOwn);
   }
-  const clearAll = el('button', 'btn danger');
-  clearAll.appendChild(icon('i-trash'));
-  clearAll.appendChild(el('span', '', t('Clear the whole queue')));
-  clearAll.onclick = () => confirmClearPending(items, 'all');
-  foot.appendChild(clearAll);
+  // No machine-wide clear. PendingFileRenameOperations also carries servicing work that Windows
+  // and drivers queued; emptying it is not a decision this app makes for the machine.
   main.appendChild(foot);
 }
 
@@ -771,6 +812,17 @@ function renderTool(main, kind) {
   };
   const cfg = map[kind];
   main.appendChild(head(cfg.title, cfg.sub));
+  if (kind === 'startup') {
+    // What a row is, and what the switch does to it. "Startup" alone is a word people guess at:
+    // the honest answer is that nothing is deleted and the switch goes back.
+    const ex = el('div', 'tool-explain');
+    ex.id = 'startupExplainer';
+    ex.appendChild(el('b', '', t('What this page lists')));
+    ex.appendChild(el('div', '', t('Every row is something Windows starts on its own when you sign in: a program, an updater, a helper a game installed.')));
+    ex.appendChild(el('b', '', t('What the switch does')));
+    ex.appendChild(el('div', '', t('Turning a row off stops it starting with Windows. Nothing is deleted and nothing is uninstalled: the entry stays in the list, and the switch puts it back the way it was.')));
+    main.appendChild(ex);
+  }
   const rows = el('div', 'tool-rows');
 
   if (kind === 'leftovers') {
@@ -1067,9 +1119,11 @@ const SWEEP_KINDS = [
   { kind: 'orphan', icon: 'i-trash', label: t('Orphaned files') },
   { kind: 'registry', icon: 'i-shield', label: t('Dead registry') },
   { kind: 'unused-app', icon: 'i-clock', label: t('Unused apps') },
-  { kind: 'startup', icon: 'i-bolt', label: t('Dead startup entries') }
+  { kind: 'startup', icon: 'i-bolt', label: t('Dead startup entries') },
+  { kind: 'service', icon: 'i-shield', label: t('Dead services') },
+  { kind: 'task', icon: 'i-clock', label: t('Dead scheduled tasks') }
 ];
-const SWEEP_PHASE_PCT = { caches: 14, installers: 28, empty: 46, orphans: 62, registry: 78, unused: 92, finished: 100 };
+const SWEEP_PHASE_PCT = { caches: 12, installers: 20, empty: 30, orphans: 40, 'vendor-keys': 48, services: 56, tasks: 62, drivers: 70, providers: 76, packages: 82, registry: 90, unused: 95, finished: 100 };
 const RING_C = 364.42;
 
 /* What is ticked AND visible. With a filter on, the button must not claim bytes that are
@@ -1249,7 +1303,16 @@ function paintSweepList() {
             : t('Nothing yet. Press Start the sweep.')));
     return;
   }
-  const rows = st.filter ? st.items.filter((i) => i.kind === st.filter) : st.items;
+  const rows = (st.filter ? st.items.filter((i) => i.kind === st.filter) : st.items.slice())
+    // Sorted by the program they belong to, so a program's leftovers sit together under one
+    // heading instead of appearing in whatever order the scan walked the disk.
+    .sort((a, b) => {
+      const ao = a.owner || '';
+      const bo = b.owner || '';
+      if (!ao && bo) return 1;      // a leftover that belongs to no program goes last
+      if (ao && !bo) return -1;
+      return ao < bo ? -1 : ao > bo ? 1 : 0;
+    });
   const total = rows.length * SWEEP_ROW_H;
   let spacer = list.querySelector('.sw-spacer');
   if (!spacer) {
@@ -1272,6 +1335,16 @@ function paintSweepList() {
     row.style.right = '0';
     row.style.top = (i * SWEEP_ROW_H) + 'px';
     row.style.height = (SWEEP_ROW_H - 2) + 'px';
+    // Grouped by the program the leftover belongs to, which is the question he asked and the
+    // sweep could not answer: a row with no owner says so instead of pretending to belong.
+    const owner = it.owner || '';
+    const prevOwner = i === 0 ? null : (rows[i - 1].owner || '');
+    if (i === 0 || owner !== prevOwner) {
+      const head = el('span', 'sw-owner', owner || t('No single program'));
+      // The owner itself on the element, so a check reads the name, not the translation.
+      head.dataset.owner = owner;
+      row.insertBefore(head, row.firstChild);
+    }
     if (i === 0 || rows[i - 1].kind !== it.kind) {
       const label = (SWEEP_KINDS.find((k) => k.kind === it.kind) || {}).label || it.kind;
       const tag = el('span', 'sw-kind', t(label));
@@ -1308,8 +1381,22 @@ function sweepReason(it, short) {
       return t('no installed program matches this folder') + ' · ' + t('nothing written since ') + ago(r.ms);
     case 'registry':
       return t('the uninstall entry points at ') + r.target + t(', which does not exist');
+    case 'vendor-orphan':
+      return t('no uninstall entry, and the folder this vendor key names is gone');
+    case 'vendor-husk':
+      return t('no uninstall entry, no folder, and this key holds nothing at all');
+    case 'driver-orphan':
+      return t('the driver package ') + r.pkg + t(' is in the store and no installed driver points at it');
+    case 'provider-orphan':
+      return t('the event-log provider ') + r.provider + t(' names ') + r.file + t(', which does not exist');
+    case 'package-orphan':
+      return t('the store package ') + r.pkg + t(' is registered and its folder is not on the disk');
     case 'startup':
       return t('it starts ') + r.file + t(', which does not exist');
+    case 'service-orphan':
+      return t('the service ') + r.service + t(' runs ') + r.exe + t(', which does not exist');
+    case 'task-orphan':
+      return t('the task ') + r.task + t(' runs ') + r.exe + t(', which does not exist');
     case 'unused':
       // The second clause is what makes this row long, so it is the first thing to go when the
       // row cannot hold it: a sentence that ends beats a sentence that is cut.
@@ -1403,7 +1490,18 @@ function sweepRow(it) {
   // The reason he needs to weigh is on the row itself, on the same line as the evidence,
   // so a row never grows and the list stays one height.
   const why = riskText(it);
-  const small = el('small', '', sweepReason(it) + why);
+  // The confidence line: how sure POOF is, and on what. The level leads the reason, so a row
+  // says "likely - the folder this key records is gone" rather than leaving him to guess why it
+  // is on the list. The codes behind the level are on the row's tooltip, translated.
+  const conf = it.confidence;
+  const confText = conf && conf.level ? t('confidence.' + conf.level) + ' - ' : '';
+  const small = el('small', '', confText + sweepReason(it) + why);
+  if (conf && conf.level) {
+    row.dataset.confidence = conf.level;
+    small.dataset.confidence = conf.level;
+    const codes = (conf.codes || []).map((c) => t('conf.' + c)).filter(Boolean);
+    if (codes.length) row.title = t('why this is on the list: ') + codes.join(' - ');
+  }
   if (why) small.dataset.marker = '1';
   title.appendChild(small);
   // A row has to end where its sentence ends. If the reason and the marker together do not fit,
@@ -1411,10 +1509,19 @@ function sweepRow(it) {
   // the review dialog either way.
   requestAnimationFrame(() => {
     if (!small.isConnected) return;
-    if (small.dataset.marker && small.scrollWidth > small.clientWidth + 1) small.textContent = sweepReason(it);
-    if (small.scrollWidth > small.clientWidth + 1) small.textContent = sweepReason(it, true);
+    // The confidence level stays in front however tight the row gets: it is the shortest part
+    // of the sentence and the part that says how much weight the rest deserves.
+    if (small.dataset.marker && small.scrollWidth > small.clientWidth + 1) small.textContent = confText + sweepReason(it);
+    if (small.scrollWidth > small.clientWidth + 1) small.textContent = confText + sweepReason(it, true);
   });
   row.appendChild(title);
+  if (it.path) {
+    // The path itself, on the row: he asked which leftovers belong to which program, and a path
+    // is the evidence for the answer.
+    const p = el('div', 'sw-path', it.path);
+    p.title = it.path;
+    row.appendChild(p);
+  }
   if (it.action === 'uninstall') {
     const open = el('button', 'btn');
     open.style.padding = '4px 9px';
@@ -1444,6 +1551,9 @@ function sweepRow(it) {
 
 function renderSweepSide(d) {
   const st = S.sweep;
+  if (!S.restoreStatus && api && api.restore && api.restore.status) {
+    api.restore.status().then((r) => { S.restoreStatus = r || { protectionEnabled: false }; if (S.view === 'sweep') renderDetail(); }).catch(() => {});
+  }
   const sel = sweepSelected();
   const card = el('div', 'sw-total');
   card.appendChild(el('div', 'k', t('Found')));
@@ -1491,6 +1601,15 @@ function renderSweepSide(d) {
   d.appendChild(el('div', 'safe', S.settings.deleteMode === 'delete'
     ? t('Permanent: these files are deleted, not quarantined')
     : t('Moves to Quarantine for ') + (S.settings.deleteMode === 'quarantine30' ? '30' : '7') + ' ' + t('days')));
+  // What the second net is, before he presses, not after. Read from Windows, not assumed.
+  if (S.restoreStatus) {
+    const on = S.restoreStatus.protectionEnabled;
+    const line = el('div', 'safe', on
+      ? t('System Protection is on: a restore point is made before anything is removed.')
+      : t('System Protection is off: there is no restore point to go back to. POOF will offer to turn it on.'));
+    line.dataset.protection = on ? 'on' : 'off';
+    d.appendChild(line);
+  }
 
   const counters = el('div');
   counters.style.cssText = 'margin-top:auto;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);border-radius:13px;padding:12px 13px';
@@ -1526,17 +1645,32 @@ function paintSweep() {
     refs.ring.small.textContent = st.state === 'scanning' ? t('scanned') : t('ready');
   }
   refs.pulseBar.style.width = pct + '%';
-  if (st.state === 'scanning' && st.progress.drive) {
+  // Which stage, of how many, and what it is reading right now: a long sweep has to look alive.
+  const stage = st.progress.stage;
+  if (st.state === 'scanning' && stage) {
+    refs.pathEl.textContent = t('Stage {n} of {total}', { n: stage.index, total: stage.count })
+      + ' · ' + t(stage.label)
+      + (st.progress.current ? ' · ' + st.progress.current : '');
+  } else if (st.state === 'scanning' && st.progress.drive) {
     refs.pathEl.textContent = t('Reading drive') + ' ' + st.progress.drive + (st.progress.current ? ' · ' + st.progress.current : '');
   } else if (st.progress.current) refs.pathEl.textContent = st.progress.current;
-  const byKind = (st.result && st.result.totals && st.result.totals.byKind) || {};
+  // Counted from the items that are still here, not from the scan's own totals: after a removal
+  // the old numbers would keep promising bytes that are already gone.
+  const byKind = {};
+  for (const it of st.items) {
+    const k = byKind[it.kind] || (byKind[it.kind] = { items: 0, bytes: 0, files: 0 });
+    k.items += 1;
+    k.bytes += it.bytes || 0;
+    k.files += it.files || 0;
+  }
   for (const k of SWEEP_KINDS) {
     const r = refs.tileRefs[k.kind];
     if (!r) continue;
-    const f = byKind[k.kind];
-    if (!f) continue;
+    const f = byKind[k.kind] || { items: 0, bytes: 0 };
     r.em.textContent = f.bytes ? fmtBytes(f.bytes) : '';
-    r.line.textContent = f.items.toLocaleString() + ' ' + t('found');
+    r.line.textContent = f.items
+      ? f.items.toLocaleString() + ' ' + t(st.state === 'scanning' ? 'found' : 'left')
+      : t(st.state === 'scanning' ? 'nothing found yet' : 'nothing left');
   }
 }
 
@@ -1578,7 +1712,17 @@ async function startSweep() {
     st.progress.current = e.current || st.progress.current;
     st.progress.elapsed = e.elapsed || st.progress.elapsed;
     st.progress.drive = e.drive || st.progress.drive;
-    if (S.view === 'sweep') paintSweep();
+    if (e.stage) st.progress.stage = e.stage;
+    if (S.view === 'sweep') {
+      paintSweep();
+      // The live counters live in the side panel, which paintSweep does not touch: without this
+      // they read 0 / 0 / 0s for the whole run, which is exactly what a hang looks like.
+      const now2 = Date.now();
+      if (!startSweep._lastSide || now2 - startSweep._lastSide > 500) {
+        startSweep._lastSide = now2;
+        renderDetail();
+      }
+    }
   }) : () => {};
   try {
     const res = await api.sweep.start({});
@@ -1598,14 +1742,25 @@ async function startSweep() {
   if (frame) cancelAnimationFrame(frame);
   queued = [];
   if (S.view === 'sweep') { renderMain(); renderDetail(); }
+  // A sweep that only lists is not a sweep: the run removes what it found and can act on, with
+  // the same quarantine and the same restore point as any other removal. Nothing above "ok"
+  // risk is ever ticked by itself, so what is left is only what he ticked.
+  if (st.state === 'done' && S.settings.sweepClean !== false) {
+    // Only what the evidence puts at Good or above, and only what the scan ticked.
+    const strong = st.items.filter((i) => i.selected && i.confidence && !i.confidence.displayOnly
+      && (i.confidence.level === 'good' || i.confidence.level === 'veryGood'));
+    if (strong.length) await cleanSweep({ auto: true });
+    else if (st.items.length) toast('{n} items found, none strong enough to remove on their own', { n: st.items.length });
+  }
 }
 
 async function stopSweep() {
   if (api && api.sweep) await api.sweep.cancel();
 }
 
-async function cleanSweep() {
+async function cleanSweep(opts = {}) {
   const st = S.sweep;
+  const auto = !!opts.auto;
   // One clean at a time. A second one started over the first would post a second job to the
   // worker, and the stop would then be sent to the wrong one.
   if (S.cleaning) return;
@@ -1618,9 +1773,24 @@ async function cleanSweep() {
     toast('{n} unused app(s) are removed from the library, not here', { n: appItems.length });
   }
   if (!items.length) return;
+  // An automatic run acts only on Good and above. Below that the run reports the item and leaves
+  // it alone: a sweep that takes a guess is the thing he would never forgive.
+  if (auto) {
+    const strong = items.filter((i) => i.confidence && (i.confidence.level === 'good' || i.confidence.level === 'veryGood'));
+    if (!strong.length) return;
+    items.length = 0;
+    items.push(...strong);
+  }
   const danger = items.filter((i) => i.risk === 'danger');
   let confirmedDanger = false;
-  if (danger.length) {
+  if (danger.length && auto) {
+    // An automatic run never takes a dangerous item: it was not ticked, and it will not be
+    // confirmed by a dialog nobody opened.
+    const safe = items.filter((i) => i.risk !== 'danger');
+    items.length = 0;
+    items.push(...safe);
+    if (!items.length) return;
+  } else if (danger.length) {
     const ok = await askDanger(danger);
     if (!ok) return;
     confirmedDanger = true;
@@ -1668,8 +1838,12 @@ async function cleanSweep() {
   // what it had already done, so the stop lands somewhere honest.
   const foot = $('#mFoot');
   foot.innerHTML = '';
+  // A stop he pressed is remembered here too: if the run ends badly on its way out, the screen
+  // still has to say he stopped it rather than closing on him as if nothing happened.
+  let stopPressed = false;
   const stopBtn = el('button', 'btn', t('Stop'));
   stopBtn.onclick = async () => {
+    stopPressed = true;
     stopBtn.disabled = true;
     stopBtn.textContent = t('Stopping…');
     try { await api.sweep.cancel(); } catch (_) {}
@@ -1740,8 +1914,10 @@ async function cleanSweep() {
   }) : () => {};
   try {
     const r = await api.sweep.clean(items, {
-      restorePoint: S.settings.restorePoint,
-      quarantine: S.settings.deleteMode !== 'delete',
+      // A sweep run always takes a restore point and always quarantines, whatever his settings
+      // say: it deletes on one press, so the net is not optional.
+      restorePoint: opts.skipRestorePoint ? false : (auto ? true : S.settings.restorePoint),
+      quarantine: auto ? true : S.settings.deleteMode !== 'delete',
       confirmedDanger
     }, S.apps);
     off();
@@ -1752,7 +1928,12 @@ async function cleanSweep() {
       closeModal();
       if (r.blocked === 'restore-point') {
         const rp = r.restorePoint || {};
-        openModal(t('Nothing was removed'), t('POOF stops before deleting when it cannot make the restore point.'));
+        const why2 = rp.why === 'policy'
+          ? t('System Protection is turned off by group policy on this machine, so POOF cannot make a restore point even with administrator rights.')
+          : rp.why === 'service'
+            ? t('The Windows service that makes restore points is not running, so POOF cannot make one.')
+            : t('System Protection is off for the system drive, so POOF cannot make a restore point.');
+        openModal(t('No restore point'), why2 + ' ' + t('Nothing has been deleted yet. Turn it on and POOF runs the sweep with both nets, or go ahead with Quarantine only.'));
         const b = $('#mBody');
         b.appendChild(el('div', 'plog r', rp.error || r.reason || t('Windows did not create a restore point.')));
         const f = $('#mFoot');
@@ -1761,16 +1942,29 @@ async function cleanSweep() {
         stop.onclick = closeModal;
         f.appendChild(el('div', 'safe', t('The list is untouched')));
         f.appendChild(stop);
+        // The honest second press: Quarantine is still a way back, so a person who does not want
+        // System Protection on is not left with nothing. This runs the same items, with the net
+        // that is actually there.
+        const only = el('button', 'btn', t('Go ahead with Quarantine only'));
+        only.onclick = async () => {
+          only.disabled = true;
+          closeModal();
+          await cleanSweep({ auto, skipRestorePoint: true, net: 'quarantine' });
+        };
         if (rp.needsEnable) {
-          const on = el('button', 'btn', t('Turn on System Protection'));
+          const on = el('button', 'btn primary', t('Turn it on and run the sweep'));
           on.onclick = async () => {
             on.disabled = true;
             const res = await api.restore.enable();
-            if (res && res.ok) { closeModal(); toast('System Protection is on — press Clean again'); }
-            else { on.disabled = false; toast((res && res.error) || 'Windows refused'); }
+            if (res && res.ok) { closeModal(); await cleanSweep({ auto, net: 'restore-point' }); }
+            else {
+              on.disabled = false;
+              toast((res && res.error) || 'Windows refused to turn it on');
+            }
           };
           f.appendChild(on);
         }
+        f.appendChild(only);
         return;
       }
       openModal(t('Nothing was removed'), r.reason || t('POOF stopped before touching anything.'));
@@ -1819,6 +2013,15 @@ async function cleanSweep() {
           : t('Nothing deleted'));
     const b = $('#mBody');
     b.appendChild(el('div', 'plog', (r && r.bytesFreed ? fmtBytes(r.bytesFreed) + ' ' + t('Reclaimed') : t('Nothing could be measured'))));
+    // A sweep run says where what it took went, on the screen, without him having to know the
+    // settings page: the net is only a net if he can find it.
+    // Which safety net was actually in force for this run, not the word "protected".
+    const netUsed = opts.skipRestorePoint ? t('Quarantine only for this run: System Protection is off, so there is no restore point to go back to.')
+      : t('Restore point and Quarantine for this run.');
+    b.appendChild(el('div', 'plog', netUsed));
+    if (auto && counts.quarantined) {
+      b.appendChild(el('div', 'plog', t('{n} items are in Quarantine for 7 days. The Quarantine page puts them back where they were.', { n: count(counts.quarantined, 'items') })));
+    }
     // The same rows, with what happened to each one: the record of the work, not a claim.
     const sum = el('div', 'plog clean-log');
     for (const it of items) {
@@ -1833,7 +2036,7 @@ async function cleanSweep() {
       sum.appendChild(row);
     }
     b.appendChild(sum);
-    if (r && r.skippedUninstall) b.appendChild(el('div', 'plog', r.skippedUninstall + ' unused app(s) were left for the library'));
+    appendSweepLeftovers(b, r);
     const f = $('#mFoot');
     f.innerHTML = '';
     const ok = el('button', 'btn primary', t('Done'));
@@ -1843,8 +2046,57 @@ async function cleanSweep() {
   } catch (e) {
     off();
     endClean();
+    if (stopPressed) {
+      // He pressed Stop and the run ended on an error instead of a result. The honest screen is
+      // the stopped one, with the reason, not a closed dialog and a toast he may not have seen.
+      openModal(t('Stopped'), t('You stopped it. This is what had already been removed.'));
+      const b2 = $('#mBody');
+      b2.appendChild(el('div', 'plog r', t('The run ended early: ') + ((e && e.message) || e)));
+      const f2 = $('#mFoot');
+      f2.innerHTML = '';
+      const ok2 = el('button', 'btn primary', t('Done'));
+      ok2.onclick = () => { closeModal(); renderMain(); renderDetail(); };
+      f2.appendChild(el('div', 'safe', ''));
+      f2.appendChild(ok2);
+      return;
+    }
     closeModal();
     toast('Cleaning failed: {why}', { why: (e && e.message) || e });
+  }
+}
+
+/* An app row in the Sweep is not a leftover to delete: it is a program to remove, which is a
+ * different screen with a different job. It is named here, with the way to it, never dropped. */
+function appendSweepLeftovers(body, r) {
+  const appsLeft = (r && r.appsToRemove) || [];
+  if (appsLeft.length) {
+    // The subtitle is the first line he reads: it cannot say nothing was left while the body
+    // names a program that is still there.
+    const one = appsLeft.length === 1;
+    const sub = $('#mSub');
+    if (sub) sub.textContent = one
+      ? t('One program is left, not a leftover.')
+      : t('{n} programs are left, not leftovers.', { n: appsLeft.length });
+    const line = el('div', 'plog');
+    line.dataset.apps = String(appsLeft.length);
+    line.appendChild(el('div', '', one
+      ? t('One program is in this list, not leftovers. POOF does not remove programs from here: the button opens it in All programs, where POOF runs its uninstaller and checks what it left behind.')
+      : t('{n} of these are programs, not leftovers. Removing a program is done from All programs, where POOF runs its uninstaller and checks what it left behind.', { n: appsLeft.length })));
+    const go = el('button', 'btn');
+    go.appendChild(el('span', '', t(one ? 'Remove it in All programs' : 'Remove them in All programs')));
+    go.onclick = async () => {
+      closeModal();
+      setView('library');
+      const ids = new Set(appsLeft.map((a) => String(a.id)));
+      const records = (S.apps || []).filter((a) => ids.has(String(a.id)));
+      if (records.length) openReview(records);
+      else { toast(t('Those programs are not in the list any more; rescan and try again.')); loadApps(true); }
+    };
+    line.appendChild(go);
+    body.appendChild(line);
+  }
+  if (r && r.guardHeld && r.guardHeld.length) {
+    body.appendChild(el('div', 'plog r', t('{n} items belong to Riot, and the game is open, so POOF left them alone.', { n: r.guardHeld.length })));
   }
 }
 
@@ -1869,6 +2121,81 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
     setView('sweep');
     cleanSweep();
     return S.sweep.items.length;
+  };
+  // The same run, but through the automatic path a real sweep takes when it finishes: the door
+  // exists so the removal itself can be photographed and checked, not just the dialog.
+  window.__rigCleanAuto = (items) => {
+    S.sweep.items = (items || []).map((i, n) => Object.assign({ id: 'rig-' + n, risk: 'ok', selected: true, bytes: 0, files: 0 }, i));
+    S.sweep.sel = new Set(S.sweep.items.map((i) => i.id));
+    S.sweep.filter = '';
+    S.sweep.state = 'done';
+    S.sweep.result = S.sweep.result || { totals: { byKind: {} } };
+    S.settings.restorePoint = false;
+    setView('sweep');
+    // True when the automatic run ran, whatever it left behind: the number of items is not the
+    // answer, because a successful removal leaves none.
+    return cleanSweep({ auto: true }).then(() => true);
+  };
+}
+
+/* The rig photographs the screen that answers for an entry with nothing to act on. Same door as
+ * the clean hook: only present when the app was started by the rig or on a demo page. */
+if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
+  window.__rigPending = (n) => {
+    S.restartCount = Math.max(1, Number(n) || 1);
+    renderBanner();
+    return S.restartCount;
+  };
+  window.__rigNoTarget = (name) => {
+    setView('library');
+    // The screen fills a dialog that is already open, the way the review does; without this the
+    // door would paint the window and leave the screen hidden.
+    openModal('', '');
+    renderNothingToActOn([{ app: { name: String(name || '184968SteamPipe_Screenbox.exe') }, nothingToDo: true, steps: [] }]);
+    return true;
+  };
+}
+
+/* Rig doors for two states a clean runner cannot produce on demand: the anti-cheat banner, and a
+ * sweep result that kept its app rows. Present only for the rig or a demo page. */
+if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
+  window.__rigGuard = (state) => {
+    S.guard = state === 'active' ? { active: true, loaded: true, running: true }
+      : state === 'loaded' ? { active: false, loaded: true, running: false }
+        : {};
+    renderBanner();
+    return true;
+  };
+  window.__rigClose = () => {
+    closeModal();
+    return !document.querySelector('#scrim.on');
+  };
+  window.__rigSweepAuto = (on) => { S.settings.sweepClean = !!on; return S.settings.sweepClean; };
+  window.__rigSweepList = (items) => {
+    const st = S.sweep;
+    st.state = 'done';
+    st.filter = '';
+    st.items = (items || []).map((i, n) => Object.assign({
+      id: 'sw-' + (n + 1), risk: 'ok', selected: true, bytes: 0, files: 0, kind: 'cache'
+    }, i));
+    st.sel = new Set(st.items.map((i) => i.id));
+    st.result = { totals: { byKind: {} } };
+    setView('sweep');
+    renderMain();
+    renderDetail();
+    return st.items.length;
+  };
+  window.__rigSweepApps = (names) => {
+    openModal(t('Cleaned'), t('Nothing left behind'));
+    const b = $('#mBody');
+    b.innerHTML = '';
+    appendSweepLeftovers(b, { appsToRemove: (names || []).map((n, i) => ({ id: 'rig-app-' + i, name: n })) });
+    const f = $('#mFoot');
+    f.innerHTML = '';
+    const ok = el('button', 'btn primary', t('Done'));
+    ok.onclick = closeModal;
+    f.appendChild(ok);
+    return true;
   };
 }
 
@@ -2205,10 +2532,82 @@ async function openReview(apps) {
     $('#mBody').appendChild(el('div', 'plog r', t('Could not build the plan: ') + e.message));
     return;
   }
+  // A row the list showed must not end at a button that removes nothing. When the record gives
+  // the planner nothing to act on, say what the entry is and what the person can do instead.
+  const actionable = plans.filter((p) => !p.nothingToDo);
+  if (!actionable.length) {
+    renderNothingToActOn(plans);
+    return;
+  }
+  if (actionable.length !== plans.length) {
+    const skipped = plans.filter((p) => p.nothingToDo).map((p) => p.app && p.app.name).filter(Boolean);
+    if (skipped.length) toast(t('{n} entries have no folder and no uninstaller to act on', { n: skipped.length }));
+    plans = actionable;
+  }
   S.plan = plans[0];
   S.plans = plans;
   S.confirmRisky = false;
   renderReview(plans);
+}
+
+/* The entry is in the list and there is nothing on this machine to remove it by. That is not a
+ * failed run and it is not "nothing was removed" with no reason: it is a fact about the entry,
+ * said in the language he picked, with the way forward. */
+function renderNothingToActOn(plans) {
+  const names = plans.map((p) => (p.app && p.app.name) || '').filter(Boolean);
+  $('#mTitle').textContent = names.length === 1 ? names[0] : count(names.length, 'programs');
+  const why = plans.map((p) => p.noTargetReason).filter(Boolean)[0] || 'no-uninstaller';
+  const WHY = {
+    'no-uninstaller': t('This entry has no uninstaller, so there is no way to remove it the way its installer would.'),
+    'no-folder': t('This entry has an uninstaller but records no folder, and nothing of it is on the disk.'),
+    'ghost': t('The folder this entry records is not on the disk any more: what is left is its registry record.')
+  };
+  $('#mSub').textContent = WHY[why] || t('This entry has no folder and no uninstaller on this machine.');
+  // The reason on the element itself, so a check can tell which of the three it is without
+  // reading either language's words.
+  $('#mSub').dataset.why = why;
+  const body = $('#mBody');
+  body.innerHTML = '';
+  const box = el('div', 'plog');
+  box.appendChild(el('div', '', t('Windows still lists it, so POOF can show it, but there is nothing here to remove: its folder is not on the disk and it registered no uninstaller.')));
+  body.appendChild(box);
+  const sec = el('div', 'sec');
+  const h = el('h4');
+  h.appendChild(el('span', '', t('What you can do instead')));
+  sec.appendChild(h);
+  const tip1 = el('div', 'item');
+  tip1.appendChild(el('div', 'txt', t('If you know the file or folder, drop it on the window or use Browse, and POOF deletes it with the same checks.')));
+  sec.appendChild(tip1);
+  const keyPath = (plans[0] && plans[0].app && plans[0].app.keyPath) || '';
+  if (keyPath) {
+    const tip3 = el('div', 'item');
+    const txt3 = el('div', 'txt', t('Or remove just its registry entry, so Windows stops listing a program that is not there.'));
+    const open = el('button', 'btn');
+    open.appendChild(el('span', '', t('Remove the entry only')));
+    open.onclick = async () => {
+      open.disabled = true;
+      const r = await api.plan.removeEntry({ name: (plans[0].app && plans[0].app.name) || '', keyPath });
+      if (r && r.ok === false && r.empty) toast(t('Nothing was changed'));
+      else { toast(t('Entry removed')); closeModal(); loadApps(true); }
+    };
+    txt3.appendChild(open);
+    tip3.appendChild(txt3);
+    sec.appendChild(tip3);
+  }
+  const tip2 = el('div', 'item');
+  tip2.appendChild(el('div', 'txt', t('If the program really is installed, install it once more so it records its folder, then remove it here.')));
+  sec.appendChild(tip2);
+  body.appendChild(sec);
+  const f = $('#mFoot');
+  f.innerHTML = '';
+  f.appendChild(el('div', 'safe', t('Nothing was touched')));
+  const browse = el('button', 'btn primary');
+  browse.appendChild(el('span', '', t('Browse for it')));
+  browse.onclick = () => { closeModal(); browseFiles(); };
+  const close = el('button', 'btn', t('Close'));
+  close.onclick = closeModal;
+  f.appendChild(close);
+  f.appendChild(browse);
 }
 
 function renderReview(plans) {
@@ -2440,7 +2839,12 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
         off();
         S.running = false;
         const rp = r.restorePoint || {};
-        openModal(t('No restore point'), 'POOF stops here, before anything is deleted, because the safety net could not be made.');
+        const why = rp.why === 'policy'
+          ? t('System Protection is turned off by group policy on this machine, so POOF cannot make a restore point even with administrator rights.')
+          : rp.why === 'service'
+            ? t('The Windows service that makes restore points is not running, so POOF cannot make one.')
+            : t('System Protection is off for the system drive, so POOF cannot make a restore point.');
+        openModal(t('No restore point'), why + ' ' + t('You choose: turn System Protection on and press Remove again, or remove without the safety net. Nothing has been deleted yet.'));
         const b = $('#mBody');
         b.appendChild(el('div', 'plog r', rp.error || t('Windows did not create a restore point.')));
         const info = el('div', 'item');
@@ -2523,6 +2927,7 @@ function renderResult(results, opts) {
   const bytes = results.reduce((a, r) => a + (r.bytesFreed || 0), 0);
   const removed = results.reduce((a, r) => a + r.counts.deleted + r.counts.quarantined, 0);
   const pending = results.reduce((a, r) => a + r.counts.pending, 0);
+  if (pending) { S.restartCount = pending; renderBanner(); }
   const left = results.reduce((a, r) => a + r.counts.failed + r.counts.refused, 0);
 
   const tot = el('div', 'tot');
@@ -2657,7 +3062,9 @@ function wireDrop() {
     depth = 0;
     show(false);
     const files = Array.from(e.dataTransfer.files || []);
-    const paths = files.map((f) => (api && api.pathForFile ? api.pathForFile(f) : '')).filter(Boolean);
+    // The bridge knows the real path of a file dragged from Explorer. A file that arrives any
+    // other way carries its own path, and that is used rather than dropped on the floor.
+    const paths = files.map((f) => ((api && api.pathForFile ? api.pathForFile(f) : '') || f.path || '')).filter(Boolean);
     if (!paths.length) { toast('That was not a file POOF can reach on the disk'); return; }
     deleteForever(paths);
   });
@@ -2876,22 +3283,78 @@ function renderBanner() {
   const box = document.getElementById('banner');
   if (!box) return;
   box.innerHTML = '';
-  if (S.admin) { box.hidden = true; return; }
+  // The anti-cheat state comes first: it is the one that decides what the next press will do,
+  // and finding out from a dialog after the click is what went wrong.
+  const guardLine = (S.guard && (S.guard.active || S.guard.loaded)) ? guardSentence(S.guard) : '';
+  // A restart POOF is the reason for: files it had to leave for Windows to delete. The control
+  // lives where the reason is, not two screens away on a page he would have to know about.
+  const restartCount = Number(S.restartCount || 0);
+  if (S.admin && !guardLine && !restartCount) { box.hidden = true; return; }
   box.hidden = false;
   const icon0 = icon('i-warn');
   box.appendChild(icon0);
   const txt = el('div', 'txt');
-  // One statement: what is true, and what it costs him. The pill says the rest.
-  txt.appendChild(el('b', '', t('POOF is running without administrator rights, so it cannot remove everything. Some items will be left behind.')));
+  if (restartCount) {
+    txt.appendChild(el('b', '', count(restartCount, 'items') + ' ' + t('are waiting for a restart: Windows deletes them when it starts again.')));
+  }
+  if (S.admin) {
+    if (guardLine) txt.appendChild(el('b', '', guardLine));
+  } else {
+    // One statement: what is true, and what it costs him. The pill says the rest.
+    txt.appendChild(el('b', '', t('POOF is running without administrator rights, so it cannot remove everything. Some items will be left behind.')));
+    if (guardLine) txt.appendChild(el('div', '', guardLine));
+  }
   box.appendChild(txt);
-  const go = el('button', 'btn');
-  go.appendChild(el('span', '', t('Restart as administrator')));
-  go.onclick = async () => {
-    go.disabled = true;
-    const r = await api.admin.relaunch();
-    if (r && r.declined) { go.disabled = false; toast(t('Windows did not grant administrator rights')); }
-  };
-  box.appendChild(go);
+  if (restartCount) {
+    const go = el('button', 'btn primary');
+    go.id = 'restartNow';
+    go.appendChild(icon('i-refresh'));
+    go.appendChild(el('span', '', t('Restart now')));
+    go.dataset.count = String(restartCount);
+    go.onclick = async () => {
+      go.disabled = true;
+      go.querySelector('span').textContent = t('Restarting…');
+      const r = await api.power.restart();
+      if (!r || !r.started) {
+        go.disabled = false;
+        go.querySelector('span').textContent = t('Restart now');
+        toast(t('Windows did not accept the restart: ') + ((r && (r.message || r.output)) || ''));
+      }
+    };
+    box.appendChild(go);
+  }
+  if (!S.admin) {
+    const go = el('button', 'btn');
+    go.appendChild(el('span', '', t('Restart as administrator')));
+    go.onclick = async () => {
+      go.disabled = true;
+      const r = await api.admin.relaunch();
+      if (r && r.declined) { go.disabled = false; toast(t('Windows did not grant administrator rights')); }
+    };
+    box.appendChild(go);
+  }
+}
+
+/* The anti-cheat state in his words: what is true now, and what it changes. */
+function guardSentence(g) {
+  if (!g) return '';
+  if (g.active) {
+    return t('Valorant or the Riot client is open. POOF will not stop processes or touch Riot\'s own files until it is closed; everything else still works.');
+  }
+  if (g.loaded) return t('Vanguard is installed on this machine, but the game is not open, so POOF is not standing down.');
+  return '';
+}
+
+/* Read the guard once at start, and again when the view changes, so the banner is the truth of
+ * this moment rather than of the moment the window opened. */
+async function refreshGuard() {
+  if (!api || !api.guard) return;
+  try {
+    const g = await api.guard.check(false);
+    const was = JSON.stringify(S.guard || {});
+    S.guard = g || {};
+    if (JSON.stringify(S.guard) !== was) renderBanner();
+  } catch (_) {}
 }
 
 function setAdmin(ok) {
@@ -2923,6 +3386,16 @@ async function boot() {
   const info = api.info ? await api.info() : { version: '4.3.0' };
   const a = api.admin ? await api.admin.check(true) : { isAdmin: true };
   setAdmin(!!a.isAdmin);
+  refreshGuard();
+  setInterval(refreshGuard, 20000);
+  // A queue left by an earlier run is the reason a restart is offered at all: ask Windows once
+  // at start, so the control is there before he has to go looking for the page.
+  if (api.tools && api.tools.pending) {
+    api.tools.pending().then((r) => {
+      const own = ((r && r.items) || []).filter((i) => i.own).length;
+      if (own) { S.restartCount = own; renderBanner(); }
+    }).catch(() => {});
+  }
   $('#search').oninput = (e) => { S.q = e.target.value; if (S.view.startsWith('library:')) renderMain(); };
   initUpdate();
   wireWindowControls();

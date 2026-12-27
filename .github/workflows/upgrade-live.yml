@@ -2,8 +2,10 @@ name: upgrade-live
 
 # The upgrade path, on a real Windows machine, over a real install - not a test folder and not a
 # clean silent install. Two cases:
-#   1. The published 4.5.1 installed under Program Files and running, then this build's installer
-#      run over it. That is what he will do by hand, and a clean install never covered it.
+#   1. The version he has now, installed under Program Files and running, then this build's
+#      installer run over it. That is what he will do by hand, and a clean install never covered
+#      it. The version is pinned to the newest published release rather than the oldest, because a
+#      release he cannot upgrade FROM is the fault this case exists to catch.
 #   2. The press-Install path of the fixed build: the request file, the elevated helper, the swap,
 #      and POOF coming back as the new version - driven from the installed app itself.
 on:
@@ -64,19 +66,26 @@ jobs:
       - name: Build the installer
         run: npx electron-builder --win nsis --prepackaged build/win-unpacked --config electron-builder.yml --publish never
 
-      - name: Case 1 - this installer over a running 4.5.1, which is his path
+      - name: Case 1 - this installer over the running published version, which is his path
         shell: pwsh
         run: |
           $new = "${{ steps.ver.outputs.version }}"
           $inst = "$env:RUNNER_TEMP\inst"
           New-Item -ItemType Directory -Force -Path $inst | Out-Null
-          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Abdelrhman41620/poof/releases/download/v4.5.1/POOF-Setup-4.5.1.exe" -OutFile "$inst\old.exe"
+          # The newest published release: the one his machine is on when he presses Install.
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/Abdelrhman41620/poof/releases/latest" -Headers @{ 'User-Agent' = 'poof-rig' }
+          $oldTag = $rel.tag_name
+          $oldVer = $oldTag.TrimStart('v')
+          $oldAsset = ($rel.assets | Where-Object { $_.name -like 'POOF-Setup-*.exe' } | Select-Object -First 1)
+          if (-not $oldAsset) { throw "the newest release has no installer to upgrade from" }
+          Write-Host "upgrading from the published $oldVer"
+          Invoke-WebRequest -UseBasicParsing -Uri $oldAsset.browser_download_url -OutFile "$inst\old.exe"
           Start-Process -FilePath "$inst\old.exe" -ArgumentList "/S" -Wait
           Start-Sleep -Seconds 5
           $pkg = "C:\Program Files\POOF\resources\app\package.json"
           $before = (Get-Content $pkg -Raw | ConvertFrom-Json).version
           Write-Host "installed first: $before"
-          if ($before -ne '4.5.1') { throw "the published 4.5.1 did not install (got $before)" }
+          if ($before -ne $oldVer) { throw "the published $oldVer did not install (got $before)" }
 
           # Running, with its window open, exactly as he had it when he pressed Install.
           Start-Process -FilePath "C:\Program Files\POOF\POOF.exe" | Out-Null

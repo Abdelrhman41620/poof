@@ -199,19 +199,73 @@ async function main() {
     for (const [id, name] of [['tool:startup', '04-startup'], ['tool:services', '05-services'], ['tool:tasks', '06-scheduled-tasks'], ['tool:pending', '07-pending-reboot'], ['quarantine', '08-quarantine'], ['reports', '09-reports']]) {
       try {
         await view(id);
+        if (id === 'tool:startup') {
+          // The page has to explain itself: what a row is, and what the switch does to it.
+          const ex = await page.evaluate(() => {
+            const b = document.getElementById('startupExplainer');
+            return b ? { text: (b.textContent || '').trim(), blocks: b.children.length } : null;
+          }).catch(() => null);
+          say('startup explainer: ' + JSON.stringify(ex));
+          if (!ex || ex.blocks < 4 || ex.text.length < 80) {
+            report.failures.push({ step: '04-startup', error: 'the Startup page does not explain what a row is and what turning it off does: ' + JSON.stringify(ex) });
+          }
+        }
         await shot(name, 'the ' + id + ' screen with what this machine really has',
           () => { const sc = document.getElementById('scrim'); return !!sc && !sc.classList.contains('on') && !!document.querySelector('.main-head'); });
       } catch (e) { report.failures.push({ step: name, error: String((e && e.message) || e) }); }
     }
 
     try {
+      // The sweep removes what it finds as part of the run now. These frames are about the scan
+      // and the tick arithmetic, so the automatic removal is off for them; a later frame proves
+      // the removal itself.
+      await page.evaluate(() => window.__rigSweepAuto && window.__rigSweepAuto(false));
       await view('sweep');
-      await clickText(/start the sweep/);
-      await page.waitForTimeout(4000);
+      // Pressed by structure, not by English text: the window is in Arabic by this point in the run.
+      await page.evaluate(() => { const b = document.querySelector('.hero .btn.primary'); if (b) b.click(); });
+      // A sweep that walks the machine properly does not produce rows in four seconds. Rows and
+      // the stage line are read on the same tick: the run on this runner is over in about six
+      // seconds, so waiting for the rows first and asking for the stage afterwards always came
+      // back empty and reported a running sweep that named no stage.
+      let stageLine = '';
+      let rows = 0;
+      const sweepStart = Date.now();
+      // How long a sweep takes is the machine's business, not the rig's: one runner finds its first
+      // rows in six seconds and another spends a minute in the first stage before anything is worth
+      // showing. So the wait ends when there are rows to look at, when the sweep finishes by itself,
+      // or after long enough that a quiet sweep is a real finding rather than a slow disk.
+      let state = '';
+      for (let i = 0; i < 1500; i++) {
+        const tick = await page.evaluate(() => {
+          const p0 = document.querySelector('.hero .live .path');
+          return {
+            stage: p0 ? (p0.textContent || '').trim() : '',
+            rows: (typeof S !== 'undefined' && S.sweep && S.sweep.items) ? S.sweep.items.length : 0,
+            state: (typeof S !== 'undefined' && S.sweep) ? String(S.sweep.state || '') : ''
+          };
+        });
+        if (!stageLine && tick.stage) stageLine = tick.stage;
+        rows = tick.rows;
+        state = tick.state;
+        if ((rows >= 3 && stageLine) || state === 'done') break;
+        if (Date.now() - sweepStart > 150000) break;
+        await page.waitForTimeout(100);
+      }
+      if (!stageLine) report.failures.push({ step: '10-sweep-running', error: 'the running sweep names no stage' });
+      if (rows < 3) report.failures.push({ step: '10-sweep-running', error: 'the sweep showed ' + rows + ' rows after ' + Math.round((Date.now() - sweepStart) / 1000) + 's on a machine with leftovers on it: ' + JSON.stringify({ state, stageLine }) });
       await shot('10-sweep-running', 'a sweep actually running: phase, the path being read, files read so far',
         () => !!document.querySelector('.hero') && /Sweeping this PC|Sweep this PC|Sweep finished/.test(document.body.textContent || ''));
-      await clickText(/^stop$/);
-      await page.waitForTimeout(2500);
+      // Stopping a sweep that has already finished would prove nothing, so only press it while the
+      // sweep is still running, and then wait for the result screen instead of a fixed pause.
+      if (state !== 'done') {
+        await clickText(/^stop$/);
+        for (let i = 0; i < 150; i++) {
+          const done = await page.evaluate(() => (typeof S !== 'undefined' && S.sweep) ? String(S.sweep.state || '') : '');
+          if (done === 'done' || done === 'stopped') break;
+          await page.waitForTimeout(100);
+        }
+        await page.waitForTimeout(800);
+      }
       await shot('11-sweep-stopped', 'the sweep result screen after pressing Stop: what it found, and what it did not measure',
         () => !!document.querySelector('.hero') && /Sweep finished|Stopped after|Sweep this PC/.test(document.body.textContent || ''));
     } catch (e) { report.failures.push({ step: 'sweep', error: String((e && e.message) || e) }); }
@@ -262,13 +316,62 @@ async function main() {
         const b0 = boxAt(0); if (b0) b0.click(); await wait(120);
         const one = { label: label(), row: sizeAt(0) };
         const b1 = boxAt(1); if (b1) b1.click(); await wait(60);
-        const b2 = boxAt(2); if (b2) b2.click(); await wait(120);
+        // The next two rows that carry bytes: a registry key weighs 0 B, and ticking it would
+        // not move the number this check is about.
+        const heavy = Array.from(document.querySelectorAll('.sweep-list .sw-row'))
+          .map((r) => ({ r, v: (r.querySelector('.v') || {}).textContent || '' }))
+          .filter((x) => /\d/.test(x.v) && !/^0\s/.test(x.v.trim()))
+          .slice(0, 2);
+        for (const h of heavy) { const b = h.r.querySelector('.box'); if (b) { b.click(); await wait(120); } }
         const three = { label: label(), rows: [sizeAt(0), sizeAt(1), sizeAt(2)] };
         await untickAll();
         const back = { label: label(), inert: inert() };
         return { ok: true, empty, one, three, back, rows: rowsNow().length };
       });
       say('totals: ' + JSON.stringify(ticks));
+      // The confidence line: a row has to say how sure POOF is and lead with it, and a row that
+      // carries a level must carry it in its own text too, not only on an attribute.
+      const conf = await page.evaluate(() => {
+        const rows = Array.from(document.querySelectorAll('.sweep-list .sw-row'));
+        const withConf = rows.filter((r) => r.dataset.confidence);
+        const bad = withConf.filter((r) => {
+          const small = r.querySelector('small');
+          return !small || small.dataset.confidence !== r.dataset.confidence || (small.textContent || '').indexOf(' - ') === -1;
+        });
+        return {
+          rows: rows.length,
+          withConf: withConf.length,
+          levels: Array.from(new Set(withConf.map((r) => r.dataset.confidence))),
+          bad: bad.length,
+          // The row on the screen and the item behind it are not in the same order, so the sample
+          // names the kind from the item whose name the row shows, and lists the first items
+          // separately: that is what says which kind of row reached the screen without a score.
+          sample: rows.slice(0, 7).map((r) => {
+            const shown = ((r.querySelector('.t') || {}).textContent || '').trim().slice(0, 40);
+            const items = (window.S && S.sweep && S.sweep.items) || [];
+            const it = items.find((x) => shown.indexOf(String(x.name || x.path || x.key || '').slice(0, 12)) === 0) || null;
+            return {
+              name: shown,
+              conf: r.dataset.confidence || null,
+              kind: it ? it.kind : null,
+              hasPath: !!(it && it.path),
+              hasKey: !!(it && it.key),
+              itemConf: it && it.confidence ? it.confidence.level : null
+            };
+          }),
+          items: ((window.S && S.sweep && S.sweep.items) || []).slice(0, 10).map((x) => ({
+            name: String(x.name || '').slice(0, 20),
+            kind: x.kind || null,
+            path: !!(x.path),
+            conf: x.confidence ? x.confidence.level : null
+          }))
+        };
+      });
+      say('confidence rows: ' + JSON.stringify(conf));
+      // Every row that reaches the screen says how sure POOF is. A row with no level is a row he
+      // has to weigh with nothing to weigh it by, so the check is all of them, not a sample.
+      if (conf.withConf < conf.rows) report.failures.push({ step: '17-totals-follow-ticks', error: 'a sweep row does not say how sure POOF is: ' + JSON.stringify(conf) });
+      if (conf.bad) report.failures.push({ step: '17-totals-follow-ticks', error: conf.bad + ' rows carry a confidence level but their line does not lead with it' });
       const cleanWord = await page.evaluate(() => {
         const b = Array.from(document.querySelectorAll('.detail .btn.primary')).pop();
         return b ? (b.textContent || '').replace(/\s+/g, ' ').trim().split(' ')[0] : '';
@@ -799,7 +902,10 @@ async function main() {
             total: cnt && cnt.dataset.total !== undefined ? Number(cnt.dataset.total) : null,
             bytes: txt('.clean-bytes'),
             now: txt('.clean-now'),
-            foot: Array.from(document.querySelectorAll('#mFoot .btn')).map((b) => (b.textContent || '').trim())
+            foot: Array.from(document.querySelectorAll('#mFoot .btn')).map((b) => (b.textContent || '').trim()),
+            // The body, because a run that ends on an error says why there, and the failure text
+            // is the only thing that can explain a missing report.
+            body: (txt('#mBody') || '').replace(/\s+/g, ' ').trim().slice(0, 300)
           };
         });
         // Progress has to be real: the counter must move on its own while the dialog is up. A
@@ -960,6 +1066,87 @@ async function main() {
     await shot('21-window-controls', 'the window buttons POOF draws itself, in the title bar, with no native box around them',
       () => !!document.getElementById('wctl'));
 
+    // The restart control: when POOF has left files for Windows to delete, the banner carries
+    // the reason and the one press that finishes the job, on the same screen.
+    const restart = await page.evaluate(() => {
+      if (typeof window.__rigPending !== 'function') return null;
+      window.__rigPending(3);
+      const btn = document.getElementById('restartNow');
+      const banner = document.getElementById('banner');
+      return {
+        count: btn ? btn.dataset.count : null,
+        visible: !!(banner && !banner.hidden),
+        label: btn ? (btn.textContent || '').trim() : '',
+        text: banner ? (banner.textContent || '').slice(0, 160) : ''
+      };
+    }).catch(() => null);
+    say('restart banner: ' + JSON.stringify(restart));
+    if (!restart || !restart.visible || restart.count !== '3') {
+      report.failures.push({ step: '34-restart-banner', error: 'the banner does not offer the restart that finishes a queued removal: ' + JSON.stringify(restart) });
+    }
+    await shot('34-restart-banner', 'a removal that left files for Windows: the banner says so and offers the restart',
+      () => !!document.getElementById('restartNow'));
+
+    // A real drop: a real file on the disk, dragged over the window and dropped, then deleted
+    // through the dialog the drop opens. The proof is the disk, not the dialog.
+    try {
+      await view('files');
+      const dropDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'poof-drop-'));
+      const dropFile = path.join(dropDir, 'dropped-proof.txt');
+      fs.writeFileSync(dropFile, 'x'.repeat(4096));
+      const over = await page.evaluate(() => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(['x'], 'dropped-proof.txt', { type: 'text/plain' }));
+        window.dispatchEvent(new DragEvent('dragenter', { dataTransfer: dt, bubbles: true }));
+        const z = document.getElementById('dropzone');
+        return { zone: !!z, visible: !!(z && !z.hidden) };
+      }).catch(() => null);
+      say('drop overlay: ' + JSON.stringify(over));
+      if (!over || !over.visible) report.failures.push({ step: '36-real-drop', error: 'the window did not show its drop area while a file was over it: ' + JSON.stringify(over) });
+      // The dialog opens after the app measures the file, so it is waited for rather than read
+      // on the same tick as the drop.
+      const titleBefore = await page.evaluate(() => ((document.querySelector('#mTitle') || {}).textContent || '').trim()).catch(() => '');
+      await page.evaluate((p) => {
+        const dt = new DataTransfer();
+        const f = new File(['x'], 'dropped-proof.txt', { type: 'text/plain' });
+        f.path = p;
+        dt.items.add(f);
+        window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true }));
+      }, dropFile).catch(() => {});
+      let dropped = { title: '', dialog: false };
+      for (let i = 0; i < 30; i++) {
+        dropped = await page.evaluate(() => {
+          const title = document.querySelector('#mTitle');
+          return { title: title ? (title.textContent || '').trim() : '', dialog: !!document.querySelector('#scrim.on') };
+        }).catch(() => ({ title: '', dialog: false }));
+        if (dropped.dialog && dropped.title && dropped.title !== titleBefore) break;
+        await page.waitForTimeout(150);
+      }
+      say('drop dialog: ' + JSON.stringify(dropped) + ' before=' + JSON.stringify(titleBefore));
+      await page.waitForTimeout(300);
+      const before = fs.existsSync(dropFile);
+      const pressed = await page.evaluate(() => {
+        const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /delete forever|امسح نهائي/i.test(x.textContent || ''));
+        if (!b) return false;
+        b.click();
+        return true;
+      }).catch(() => false);
+      await page.waitForTimeout(2500);
+      const gone = !fs.existsSync(dropFile);
+      say('drop delete: pressed=' + pressed + ' existedBefore=' + before + ' goneAfter=' + gone);
+      if (!dropped || !dropped.dialog) report.failures.push({ step: '36-real-drop', error: 'a dropped file did not open the delete dialog: ' + JSON.stringify(dropped) });
+      if (!pressed) report.failures.push({ step: '36-real-drop', error: 'the drop dialog had no Delete forever to press' });
+      if (!gone) report.failures.push({ step: '36-real-drop', error: 'the dropped file is still on the disk after the delete' });
+      await shot('36-real-drop', 'a real file dropped on the window, the dialog it opened, and the file gone from the disk',
+        () => !!document.querySelector('#scrim.on'));
+      await page.evaluate(() => { const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /done|تم|cancel|إلغاء/i.test(x.textContent || '')); if (b) b.click(); }).catch(() => {});
+      await page.waitForTimeout(400);
+      try { fs.rmSync(dropDir, { recursive: true, force: true }); } catch (_) {}
+    } catch (e) {
+      report.failures.push({ step: '36-real-drop', error: String((e && e.message) || e).slice(0, 300) });
+    }
+    await page.evaluate(() => { S.restartCount = 0; renderBanner(); }).catch(() => {});
+
     // The Files page: the drop area and the Browse button.
     await view('files');
     const filesPage = await page.evaluate(() => {
@@ -973,6 +1160,223 @@ async function main() {
     }
     await shot('22-files-page', 'the Files page: a place to drop anything, a Browse button, and the right-click switch',
       () => !!document.querySelector('.drop-panel'));
+
+    // The Apps list: a real scrollbar, the wheel scrolling the view, and a selection that keeps
+    // its place instead of the list rebuilding itself under him.
+    try {
+      await view('library:all');
+      await page.waitForTimeout(400);
+      const scrolled = await page.evaluate(async () => {
+        const rows = document.querySelector('.rows');
+        if (!rows) return { ok: false, why: 'no list' };
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const bar = rows.offsetWidth - rows.clientWidth; // the gutter a scrollbar takes
+        rows.scrollTop = 400;
+        await wait(300);
+        const top = rows.scrollTop;
+        // The row he would actually press: one whose middle is inside the view, not the first
+        // one in the DOM, which may be scrolled out of sight above the fold.
+        const box = rows.getBoundingClientRect();
+        const inView = Array.from(document.querySelectorAll('.rows .row')).filter((r) => {
+          const b = r.getBoundingClientRect();
+          const mid = b.top + b.height / 2;
+          return mid > box.top + 40 && mid < box.bottom - 40;
+        });
+        const row = inView[Math.floor(inView.length / 2)];
+        const name = row ? (row.querySelector('b') || {}).textContent || '' : '';
+        if (row) row.click();
+        await wait(500);
+        const rows2 = document.querySelector('.rows');
+        return {
+          ok: true,
+          bar,
+          tall: rows2.scrollHeight > rows2.clientHeight + 50,
+          top,
+          after: rows2.scrollTop,
+          name,
+          sel: !!document.querySelector('.rows .row.sel'),
+          selName: ((document.querySelector('.rows .row.sel b') || {}).textContent || '')
+        };
+      });
+      if (!scrolled.ok) report.failures.push({ step: '29-list-scroll', error: scrolled.why });
+      else {
+        if (!scrolled.tall) report.failures.push({ step: '29-list-scroll', error: 'the list is not long enough to scroll on this machine' });
+        if (!(scrolled.top > 0)) report.failures.push({ step: '29-list-scroll', error: 'the list did not scroll: ' + JSON.stringify(scrolled) });
+        if (scrolled.after !== scrolled.top) report.failures.push({ step: '29-list-scroll', error: 'the list jumped away from where he scrolled: ' + JSON.stringify(scrolled) });
+        if (!scrolled.sel) report.failures.push({ step: '29-list-scroll', error: 'no row is marked selected after a click' });
+        if (scrolled.sel && scrolled.name && scrolled.selName !== scrolled.name) {
+          report.failures.push({ step: '29-list-scroll', error: 'the click selected a different row: ' + JSON.stringify(scrolled) });
+        }
+      }
+      await shot('29-list-scroll', 'the program list scrolled down with a row selected: the scroll position and the selection both survive the click');
+    } catch (e) { report.failures.push({ step: '29-list-scroll', error: String((e && e.message) || e) }); }
+
+    // A sweep list that says whose leftovers these are: grouped under the program, each row
+    // carrying its own path, and a row that belongs to no single program saying so.
+    try {
+      const seeded = await page.evaluate(() => {
+        if (!window.__rigSweepList) return 0;
+        return window.__rigSweepList([
+          { kind: 'cache', owner: 'Google', name: 'Chrome cache', path: 'C:\\Program Files\\Google\\Chrome\\User Data\\Default\\Cache', bytes: 24117248, files: 812 },
+          { kind: 'orphan', owner: 'Google', name: 'Update leftovers', path: 'C:\\Program Files\\Google\\Chrome\\Application\\old', bytes: 18874368, files: 41 },
+          { kind: 'cache', owner: 'Inno Setup 6', name: 'Compiler temp', path: 'C:\\Program Files (x86)\\Inno Setup 6\\tmp', bytes: 5242880, files: 12 },
+          { kind: 'installer', owner: 'Inno Setup 6', name: 'setup-6.6.0.exe', path: 'C:\\Users\\RUNNER~1\\Downloads\\setup-6.6.0.exe', bytes: 4718592, files: 1 },
+          { kind: 'registry', owner: '', name: 'Dead uninstall key', key: 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Gone', bytes: 0, files: 0 }
+        ]);
+      });
+      await page.waitForTimeout(600);
+      const said = await page.evaluate(() => {
+        const chips = Array.from(document.querySelectorAll('.sweep-list .sw-owner')).map((e) => e.dataset.owner || '');
+        const rows = Array.from(document.querySelectorAll('.sweep-list .sw-row'));
+        const paths = Array.from(document.querySelectorAll('.sweep-list .sw-path')).map((e) => e.textContent || '');
+        return { chips, rows: rows.length, paths };
+      });
+      if (!seeded) report.failures.push({ step: '30-sweep-owners', error: 'the sweep list door did not seed anything' });
+      if (!said.chips.length) report.failures.push({ step: '30-sweep-owners', error: 'no leftover says which program it belongs to: ' + JSON.stringify(said) });
+      if (said.chips.length && said.chips[0] !== 'Google') report.failures.push({ step: '30-sweep-owners', error: 'the list is not grouped by program: ' + JSON.stringify(said.chips) });
+      if (said.chips.indexOf('') !== -1 && said.chips.indexOf('') < said.chips.length - 1) {
+        report.failures.push({ step: '30-sweep-owners', error: 'the row with no owner is not last: ' + JSON.stringify(said.chips) });
+      }
+      if (said.paths.length < 4) report.failures.push({ step: '30-sweep-owners', error: 'the rows do not carry their paths: ' + JSON.stringify(said.paths) });
+      await shot('30-sweep-owners', 'the sweep list grouped by the program each leftover belongs to, with its path on the row');
+      await page.evaluate(() => window.__rigClose && window.__rigClose());
+    } catch (e) { report.failures.push({ step: '30-sweep-owners', error: String((e && e.message) || e) }); }
+
+    // The sweep's own removal: a real temp tree, the automatic path the run takes when it
+    // finishes, and the tree gone afterwards. This is the frame that proves the sweep removes.
+    try {
+      const tree = path.join(require('os').tmpdir(), 'poof-rig-sweep-' + Date.now());
+      fs.mkdirSync(path.join(tree, 'cache'), { recursive: true });
+      for (let i = 0; i < 6; i++) fs.writeFileSync(path.join(tree, 'cache', 'f' + i + '.bin'), Buffer.alloc(2048, 7));
+      const ran = await page.evaluate((p0) => (window.__rigCleanAuto ? window.__rigCleanAuto([{ kind: 'cache', action: 'delete-path', risk: 'ok', selected: true, owner: 'Rig', name: 'rig cache', path: p0, bytes: 12288, files: 6, confidence: { raw: 12, level: 'veryGood', codes: ['known-cache'] } }]) : 0), tree);
+      let gone = false;
+      for (let i = 0; i < 60; i++) { if (!fs.existsSync(tree)) { gone = true; break; } await page.waitForTimeout(250); }
+      const said = await page.evaluate(() => {
+        const m = document.getElementById('modal');
+        return {
+          run: m ? m.dataset.run || '' : '',
+          title: ((document.querySelector('#mTitle') || {}).textContent || '').trim(),
+          body: ((document.querySelector('#mBody') || {}).textContent || '').trim().slice(0, 300)
+        };
+      });
+      if (!ran) report.failures.push({ step: '31-sweep-removes', error: 'the automatic sweep door did not run' });
+      // The gate is the point: a sweep run always wants a restore point, and this runner has
+      // System Protection off, so the run must stop and leave the files alone. That is the
+      // fourth condition, proven on a real machine.
+      const gated = /restore point|نقطة استعادة/i.test(said.title + ' ' + said.body);
+      if (gated && gone) report.failures.push({ step: '31-sweep-removes', error: 'the run said it had no restore point and deleted anyway' });
+      if (!gated && !gone) report.failures.push({ step: '31-sweep-removes', error: 'the sweep finished and the files it listed are still on the disk: ' + JSON.stringify(said).slice(0, 200) });
+      say('SWEEP-GATE ' + JSON.stringify({ gated, gone }));
+      await shot('31-sweep-removes', 'a sweep run on a machine with no restore point: it stops, says why, and deletes nothing');
+      await page.evaluate(() => window.__rigClose && window.__rigClose());
+      try { fs.rmSync(tree, { recursive: true, force: true }); } catch (_) {}
+    } catch (e) { report.failures.push({ step: '31-sweep-removes', error: String((e && e.message) || e) }); }
+
+    // The test he will judge it by: a real program, installed and then removed by its own
+    // uninstaller, with POOF never seeing the install or the uninstall. Then a cold sweep.
+    try {
+      const ps = (cmd) => require('child_process').execFileSync('powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd],
+        { encoding: 'utf8', timeout: 300000, windowsHide: true });
+      const sevenZipUrl = 'https://www.7-zip.org/a/7z2408-x64.exe';
+      const setup = path.join(require('os').tmpdir(), '7z-setup.exe');
+      say('REAL-INSTALL: downloading 7-Zip');
+      // curl.exe ships with Windows and does not go through PowerShell's request stack, which is
+      // what failed here the first time.
+      require('child_process').execFileSync('curl.exe', ['-sSL', '-o', setup, sevenZipUrl], { timeout: 180000, windowsHide: true });
+      if (!fs.existsSync(setup)) throw new Error('the installer did not download');
+      // Read the installer's signature before running it. The security module does not always load
+      // on a runner, and when it does not, Get-AuthenticodeSignature is simply not there: that is
+      // "could not check", not "unsigned", and the log has to say which, or a later run reads a
+      // module failure as a bad installer.
+      let sig = 'unknown';
+      try {
+        const out = String(ps(`Import-Module Microsoft.PowerShell.Security -ErrorAction SilentlyContinue; try { (Get-AuthenticodeSignature '${setup}').Status } catch { 'unavailable: ' + $_.Exception.Message }`)).trim();
+        sig = out || 'unknown';
+      } catch (e) { sig = 'could not check: ' + String((e && e.message) || e).slice(0, 120); }
+      say('REAL-INSTALL: signature ' + sig);
+      ps(`Start-Process -FilePath '${setup}' -ArgumentList '/S' -Wait`);
+      const installed = fs.existsSync('C:\\Program Files\\7-Zip\\7zFM.exe');
+      say('REAL-INSTALL: installed=' + installed);
+      // Run it once so it writes what a first run writes, then close it.
+      try { ps(`Start-Process -FilePath 'C:\\Program Files\\7-Zip\\7zFM.exe'; Start-Sleep -Seconds 3; Stop-Process -Name 7zFM -Force -ErrorAction SilentlyContinue`) } catch (_) {}
+      const before = fs.existsSync('C:\\Program Files\\7-Zip');
+      // Its own uninstaller, so POOF never sees the removal.
+      ps(`if (Test-Path 'C:\\Program Files\\7-Zip\\Uninstall.exe') { Start-Process -FilePath 'C:\\Program Files\\7-Zip\\Uninstall.exe' -ArgumentList '/S' -Wait }; Start-Sleep -Seconds 3`);
+      const after = fs.existsSync('C:\\Program Files\\7-Zip');
+      say('REAL-INSTALL: folder before=' + before + ' after=' + after);
+      const leftoverKeys = String(ps(`$k=@(); foreach ($h in @('HKLM:\\SOFTWARE','HKLM:\\SOFTWARE\\WOW6432Node','HKCU:\\SOFTWARE')) { $k += Get-ChildItem $h -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like '*7-Zip*' -or $_.PSChildName -like '*Igor Pavlov*' } | ForEach-Object { $_.Name } }; $k -join ';'`)).trim();
+      say('REAL-INSTALL: surviving keys ' + (leftoverKeys || 'none'));
+      // What those keys actually contain. Whether a surviving vendor key can be judged depends on
+      // its shape, and guessing at the shape from a skip reason cost two runs already.
+      const keyShape = String(ps("$out=@(); foreach ($k in @('HKLM:\\SOFTWARE\\7-Zip','HKCU:\\SOFTWARE\\7-Zip')) { if (Test-Path $k) { $out += ($k + ' values=' + ((Get-Item $k).GetValueNames() -join ',') + ' subkeys=' + ((Get-ChildItem $k -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName }) -join ',')) } }; $out -join ' | '")).trim();
+      say('REAL-INSTALL: key shape ' + (keyShape || 'none'));
+      // A cold sweep, then what it says about 7-Zip. The sweep state is cleared first: an
+      // earlier frame's fabricated list must not be mistaken for this run's result.
+      await page.evaluate(() => {
+        S.sweep.items = [];
+        S.sweep.sel = new Set();
+        S.sweep.result = null;
+        S.sweep.state = 'idle';
+        S.sweep.progress = { pct: 0, phase: '', items: 0, bytes: 0, files: 0, current: '', elapsed: 0 };
+      });
+      await view('sweep');
+      await page.evaluate(() => window.__rigSweepAuto && window.__rigSweepAuto(false));
+      // Pressed by structure, not by English text: the window is in Arabic by this point in the run.
+      await page.evaluate(() => { const b = document.querySelector('.hero .btn.primary'); if (b) b.click(); });
+      let found = null;
+      for (let i = 0; i < 90; i++) {
+        await page.waitForTimeout(1000);
+        found = await page.evaluate(() => {
+          const rows = Array.from(document.querySelectorAll('.sweep-list .sw-row')).map((r) => (r.textContent || '').replace(/\s+/g, ' ').trim());
+          const done = /Sweep finished|انتهى البحث/.test(document.body.textContent || '');
+          return { done, rows };
+        });
+        if (found && found.done) break;
+      }
+      const hits = (found && found.rows || []).filter((t) => /7-?zip|igor pavlov/i.test(t));
+      say('REAL-INSTALL: sweep hits ' + JSON.stringify(hits.slice(0, 8)));
+      const diag = await page.evaluate(() => ({
+        state: S.sweep.state,
+        elapsed: S.sweep.progress && S.sweep.progress.elapsed,
+        stage: S.sweep.progress && S.sweep.progress.stage,
+        totalsKeys: (S.sweep.result && S.sweep.result.totals) ? Object.keys(S.sweep.result.totals) : null,
+        vendorKeys: (S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorKeys) || null,
+        errors: (S.sweep.result && S.sweep.result.errors) || [],
+        skippedVendor: ((S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorSkipped) || []),
+        vendorRows: ((S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorRows) || [])
+          .filter((x) => /7-?zip|igor/i.test(x.key + ' ' + x.recorded)),
+        stages: (() => {
+          const t0 = (S.sweep.result && S.sweep.result.totals) || {};
+          return {
+            deadServices: t0.deadServices, deadTasks: t0.deadTasks,
+            deadDrivers: t0.deadDrivers, driverStoreScanned: t0.driverStoreScanned,
+            deadProviders: t0.deadProviders, providersScanned: t0.providersScanned,
+            deadPackages: t0.deadPackages, packagesScanned: t0.packagesScanned
+          };
+        })(),
+        offeredVendor: (S.sweep.items || []).filter((i) => i.vendorKey).map((i) => ({ key: i.key, name: i.name, why: i.reason })),
+        items: S.sweep.items.length
+      }));
+      say('REAL-INSTALL: sweep diagnostics ' + JSON.stringify(diag).slice(0, 600));
+      await shot('33-real-uninstall-sweep', 'a real program uninstalled by its own uninstaller, and what a cold sweep says it left behind');
+      report.shots.push({ name: '33-real-facts', file: '', note: JSON.stringify({ sig, installed, before, after, leftoverKeys, hits: hits.slice(0, 8) }) });
+    } catch (e) { report.failures.push({ step: '33-real-uninstall-sweep', error: String((e && e.message) || e).slice(0, 400) }); }
+
+    // What Windows itself remembers about programs that are gone. Read-only probe on a real
+    // machine: the numbers decide whether any of it can be used as evidence, and they are
+    // printed in the run log so the answer is a measurement, not a belief.
+    try {
+      const probeScript = path.join(ROOT, 'ps', 'artifacts-probe.ps1');
+      const raw = require('child_process').execFileSync('powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', probeScript],
+        { encoding: 'utf8', timeout: 120000, windowsHide: true });
+      const probe = JSON.parse(String(raw).trim());
+      const lines = (probe.artefacts || []).map((a) => a.name + ': exists=' + a.exists + ' readable=' + a.readable + ' count=' + a.count + ' size=' + a.size + (a.newest ? ' newest=' + a.newest : '') + (a.error ? ' error=' + a.error : ''));
+      say('ARTEFACTS ' + JSON.stringify(lines));
+      report.shots.push({ name: '32-artifacts-probe', file: '', note: 'what Windows remembers: ' + lines.join(' | ') });
+      if (!(probe.artefacts || []).length) report.failures.push({ step: '32-artifacts-probe', error: 'the probe returned nothing' });
+    } catch (e) { report.failures.push({ step: '32-artifacts-probe', error: String((e && e.message) || e).slice(0, 300) }); }
 
     // A drop, end to end: the dialog a dropped file opens, and the real delete behind it.
     const dropFile = path.join(require('os').tmpdir(), 'poof-rig-drop-' + Date.now() + '.tmp');
@@ -994,6 +1398,7 @@ async function main() {
     if (!dialog || !dialog.on || !dialog.rows.length) {
       report.failures.push({ step: '23-delete-dialog', error: 'no dialog listed the file that was handed to it: ' + JSON.stringify(dialog) });
     } else {
+
       await shot('23-delete-dialog', 'the dialog a dropped or chosen file opens: the file, its size, and Delete forever / Cancel',
         () => !!document.querySelector('#scrim.on') && !!document.querySelector('#mBody .del-row'));
       const pressed = await page.evaluate(() => {
@@ -1014,6 +1419,96 @@ async function main() {
         () => !!document.querySelector('#scrim.on') && !!document.querySelector('.del-result'));
       await modalGone();
     }
+
+    // The anti-cheat state, said in the window before anything is pressed. Both states: the game
+    // open (standing down) and merely installed (not standing down).
+    try {
+      // The window re-reads the guard on its own timer, and on this machine that read answers
+      // "no Vanguard", which would wipe the state before the photograph. Set it and read it in
+      // one pass, and put it back if the timer got in between.
+      const setGuard = async (state) => page.evaluate((st) => {
+        if (window.__rigGuard) window.__rigGuard(st);
+        const b = document.getElementById('banner');
+        return { hidden: !b || b.hidden, text: b ? (b.textContent || '').trim() : '' };
+      }, state);
+      let active = await setGuard('active');
+      for (let i = 0; i < 6 && (active.hidden || !active.text); i++) {
+        await page.waitForTimeout(120);
+        active = await setGuard('active');
+      }
+      if (active.hidden || !active.text) report.failures.push({ step: '27-guard-active', error: 'the banner did not show the anti-cheat state' });
+      await shot('27-guard-active', 'the anti-cheat state up front, before anything is pressed: the game is open, so POOF stands down for process stops and Riot files only');
+      let loaded = await setGuard('loaded');
+      for (let i = 0; i < 6 && (loaded.hidden || !loaded.text); i++) {
+        await page.waitForTimeout(120);
+        loaded = await setGuard('loaded');
+      }
+      await shot('27b-guard-loaded', 'the same machine with the game closed: Vanguard is installed and loaded, and POOF is not standing down');
+      await page.evaluate(() => window.__rigGuard && window.__rigGuard(''));
+      await page.waitForTimeout(300);
+    } catch (e) { report.failures.push({ step: '27-guard-active', error: String((e && e.message) || e) }); }
+
+    // A sweep result that kept its app rows and offers the way to the removal that can do it.
+    try {
+      await page.evaluate(() => window.__rigSweepApps && window.__rigSweepApps(['184968SteamPipe_Screenbox.exe']));
+      await page.waitForTimeout(500);
+      // Judged on the marker the app puts on the row, not on a sentence in one language: the rig
+      // is in whichever language the run left it in.
+      const said = await page.evaluate(() => {
+        const line = document.querySelector('#mBody [data-apps]');
+        const b = document.getElementById('mBody');
+        return { apps: line ? line.dataset.apps : '', text: b ? (b.textContent || '').trim() : '' };
+      });
+      if (said.apps !== '1') report.failures.push({ step: '28-sweep-app-rows', error: 'the sweep result did not mark its app row: ' + JSON.stringify(said).slice(0, 200) });
+      await shot('28-sweep-app-rows', 'a sweep result that kept its app rows: it says they are programs, and offers the removal that can actually remove them');
+      const closed28 = await page.evaluate(() => (window.__rigClose ? window.__rigClose() : false));
+      await page.waitForTimeout(500);
+      if (!closed28) report.failures.push({ step: '28-sweep-app-rows', error: 'the dialog could not be closed, so every later frame would have been the dialog' });
+    } catch (e) { report.failures.push({ step: '28-sweep-app-rows', error: String((e && e.message) || e) }); }
+
+    // The screen for an entry the list shows but that has no folder and no uninstaller: it must
+    // say what the entry is and what he can do, never "Nothing was removed" with no reason.
+    try {
+      await page.evaluate(() => window.__rigNoTarget && window.__rigNoTarget('184968SteamPipe_Screenbox.exe'));
+      await page.waitForTimeout(600);
+      const said = await page.evaluate(() => {
+        const t2 = (sel) => { const e = document.querySelector(sel); return e ? (e.textContent || '').trim() : ''; };
+        const sub = document.querySelector('#mSub');
+        return {
+          title: t2('#mTitle'),
+          sub: t2('#mSub'),
+          why: sub ? (sub.dataset.why || '') : '',
+          body: t2('#mBody'),
+          foot: t2('#mFoot')
+        };
+      });
+      // Judged on the element's own reason code and on the entry being named, not on English:
+      // the rig is in whichever language the run left it in.
+      if (!said.title || said.title.toLowerCase().indexOf('steampipe') === -1) {
+        report.failures.push({ step: '26-no-target', error: 'the screen did not name the entry: ' + JSON.stringify(said.title) });
+      }
+      if (!said.why) {
+        report.failures.push({ step: '26-no-target', error: 'the screen gave no reason code: ' + JSON.stringify(said.sub) });
+      }
+      if (!said.sub) {
+        report.failures.push({ step: '26-no-target', error: 'the screen said nothing about the entry' });
+      }
+      if (said.foot.toLowerCase().indexOf('nothing was removed') !== -1) {
+        report.failures.push({ step: '26-no-target', error: 'the screen still offers "Nothing was removed" as its answer' });
+      }
+      // Rendered again right before the photograph: the view refreshes on its own and takes the
+      // dialog with it, and a frame of an empty window proves nothing.
+      await page.evaluate(() => window.__rigNoTarget && window.__rigNoTarget('184968SteamPipe_Screenbox.exe'));
+      await page.waitForTimeout(250);
+      const stillThere = await page.evaluate(() => !!document.querySelector('#scrim.on') && !!document.querySelector('#mSub'));
+      if (!stillThere) report.failures.push({ step: '26-no-target', error: 'the screen was gone again before it could be photographed' });
+      await shot('26-no-target', 'an entry with no folder and no uninstaller: what it is, and what he can do instead');
+      // Closed through the app's own function: a dialog left open blocks every later frame, and
+      // this is the one that blocked the two delete frames in the run before last.
+      const closed = await page.evaluate(() => (window.__rigClose ? window.__rigClose() : !document.querySelector('#scrim.on')));
+      await page.waitForTimeout(500);
+      if (!closed) report.failures.push({ step: '26-no-target', error: 'the dialog could not be closed, so every later frame would have been the dialog' });
+    } catch (e) { report.failures.push({ step: '26-no-target', error: String((e && e.message) || e) }); }
 
     // The small window Explorer opens. A second instance with the same flag the menu entry runs.
     const quickFile = path.join(require('os').tmpdir(), 'poof-rig-quick-' + Date.now() + '.tmp');
@@ -1078,6 +1573,11 @@ async function main() {
             env: Object.assign({}, process.env, { POOF_RIG: '1', POOF_RIG_USERDATA: userData })
           });
           const p2 = await demoApp.firstWindow();
+          // A demo page is still a picture of this build: it carries the build's own version.
+          try {
+            const pkgVersion = require(path.join(ROOT, 'package.json')).version;
+            await p2.evaluateOnNewDocument((v) => { window.__POOF_VERSION__ = v; }, pkgVersion);
+          } catch (_) {}
           await p2.goto(require('url').pathToFileURL(path.join(ROOT, 'ui', 'index.html')).href + '?demo=' + demo);
           await p2.waitForTimeout(2200);
           const file = path.join(OUT, slug(name) + '.png');

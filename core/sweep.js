@@ -13,6 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const safety = require('./safety');
+const confidence = require('./confidence');
 const { cleanId } = require('./cleanid');
 const { runJson } = require('./ps');
 const cloud = require('./cloud');
@@ -230,6 +231,31 @@ async function fixedDrives() {
 const CACHE_DIRS = () => {
   const list = [];
   const add = (p, label, why) => { if (p) list.push({ path: p, label, why }); };
+  // Every user on the machine, not only the one running POOF. A profile used once and left
+  // behind keeps its own caches, and they are the same leftovers under a different name.
+  const otherProfiles = () => {
+    if (!PROFILE) return [];
+    const usersRoot = path.dirname(PROFILE);
+    const me = path.basename(PROFILE).toLowerCase();
+    const skip = new Set([me, 'public', 'default', 'default user', 'all users', 'defaultapppool']);
+    let names = [];
+    try { names = fs.readdirSync(usersRoot); } catch (_) { return []; }
+    return names
+      .filter((n) => !skip.has(n.toLowerCase()))
+      .map((n) => ({ name: n, dir: path.join(usersRoot, n) }))
+      .filter((u) => exists(u.dir) && exists(path.join(u.dir, 'AppData')));
+  };
+  for (const u of otherProfiles()) {
+    const local = path.join(u.dir, 'AppData', 'Local');
+    const roaming = path.join(u.dir, 'AppData', 'Roaming');
+    const who = u.name;
+    add(path.join(local, 'Temp'), 'Temporary files (' + who + ')', 'scratch files a previous user of this machine left in Temp');
+    add(path.join(local, 'Microsoft', 'Windows', 'INetCache'), 'Internet cache (' + who + ')', 'pages and images Windows kept for that user');
+    add(path.join(local, 'D3DSCache'), 'Direct3D shader cache (' + who + ')', 'compiled shaders; rebuilt on demand');
+    add(path.join(local, 'npm-cache'), 'npm cache (' + who + ')', 'downloaded packages npm keeps to install faster');
+    add(path.join(local, 'pip', 'Cache'), 'pip cache (' + who + ')', 'downloaded Python packages kept for reinstalls');
+    add(path.join(roaming, 'npm-cache'), 'npm cache (' + who + ')', 'downloaded packages npm keeps to install faster');
+  }
   add(TEMP, 'Temporary files', 'the folder Windows and every installer writes scratch files into');
   if (LOCAL) add(path.join(LOCAL, 'Microsoft', 'Windows', 'INetCache'), 'Internet cache', 'pages and images kept by Windows for old browsing');
   if (LOCAL) add(path.join(LOCAL, 'NVIDIA', 'DXCache'), 'NVIDIA shader cache', 'compiled shaders; rebuilt on demand');
@@ -286,6 +312,29 @@ const CACHE_DIRS = () => {
 const INSTALLER_EXT = /\.(exe|msi|msix|appx|appxbundle|msixbundle)$/i;
 
 /** An installer, not merely a program: a bare ShareX.exe is a portable app, not junk. */
+/* Which program a leftover belongs to. The sweep found items with a kind and a path but no
+ * owner, which is why the list could never say whose leftovers they are. The owner is read off
+ * the path under the folders programs actually live in; a path outside those belongs to no
+ * single program and says so. */
+const APP_ROOTS = [
+  /^[A-Za-z]:\\Program Files \(x86\)\\/i,
+  /^[A-Za-z]:\\Program Files\\/i,
+  /^[A-Za-z]:\\ProgramData\\/i,
+  /^[A-Za-z]:\\Users\\[^\\]+\\AppData\\Local\\/i,
+  /^[A-Za-z]:\\Users\\[^\\]+\\AppData\\Roaming\\/i,
+  /^[A-Za-z]:\\Users\\[^\\]+\\AppData\\LocalLow\\/i
+];
+function ownerOfPath(p) {
+  const s = String(p || '');
+  for (const re of APP_ROOTS) {
+    if (!re.test(s)) continue;
+    const rest = s.replace(re, '');
+    const seg = rest.split('\\')[0];
+    if (seg) return seg;
+  }
+  return '';
+}
+
 function looksLikeInstaller(name) {
   if (!INSTALLER_EXT.test(name)) return false;
   const base = String(name).replace(INSTALLER_EXT, '');
@@ -337,6 +386,24 @@ function looksLikeAppDir(dir) {
   }
   return false;
 }
+
+/* The stages a sweep walks, in order. Each one is named on the screen while it runs, so a pass
+ * that takes hours shows where it is instead of one long silence. */
+const STAGES = [
+  { id: 'caches', label: 'Caches' },
+  { id: 'installers', label: 'Old installers' },
+  { id: 'empty', label: 'Empty folders' },
+  { id: 'orphans', label: 'Orphaned files' },
+  { id: 'vendor-keys', label: 'Vendor keys' },
+  { id: 'services', label: 'Services' },
+  { id: 'tasks', label: 'Scheduled tasks' },
+  { id: 'drivers', label: 'Driver store' },
+  { id: 'providers', label: 'Event log' },
+  { id: 'packages', label: 'Store packages' },
+  { id: 'registry', label: 'Registry' },
+  { id: 'drive', label: 'Whole drives' },
+  { id: 'unused', label: 'Unused programs' }
+];
 
 async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false) {
   const started = Date.now();
@@ -412,9 +479,13 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     const t = Date.now();
     if (t - lastEmit < 120 && current) return;
     lastEmit = t;
+    // Which stage of how many: a long sweep has to say where it is, or two silent hours look
+    // like a hang and get killed.
+    const at = STAGES.findIndex((x) => x.id === phase);
     onProgress({
       phase, items: totals.items, bytes: totals.bytes, files: totals.files,
-      current: current || '', elapsed: t - started, drive: currentDrive
+      current: current || '', elapsed: t - started, drive: currentDrive,
+      stage: at === -1 ? null : { index: at + 1, count: STAGES.length, id: STAGES[at].id, label: STAGES[at].label }
     });
   };
 
@@ -444,6 +515,44 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     }, item, { risk });
     // Nothing above 'ok' is ever ticked for the user. They can tick it themselves.
     entry.selected = entry.risk === 'ok' && item.selected !== false;
+    // Whose leftover this is: the program itself for an unused app, the folder under Program
+    // Files or AppData for everything else, and nothing when the path belongs to no program.
+    entry.owner = item.owner || (entry.kind === 'unused-app' ? (entry.name || '') : '') || ownerOfPath(entry.path || '');
+    // How sure the sweep is that this belongs to that program, with the reasons as codes. The
+    // model is BCU's (see core/confidence.js). It is recorded for every path item and shown on
+    // the row; it does not decide the tick yet - that comes after it is checked against a real
+    // machine, because a wrong subtraction would hide a real leftover instead of protecting one.
+    // A service and a task have no path of their own: their evidence is the name of the thing
+    // and the binary it points at, so they are scored like everything else.
+    // Every row that carries evidence of its own gets a score: the owner names a program, and an
+    // item from one of the deeper stages names the file or key it was found by even when no
+    // program owns it.
+    // A program row has no path and no key of its own: it is the program, and it is scored on its
+    // own record like every other row.
+    // Every row gets a score for the screen. A row nobody owns is scored too, and the score is
+    // marked display-only: it is there to be read, and it never decides what is ticked by itself.
+    // That keeps a folder with no owner out of the automatic removal exactly as before.
+    const ownsEvidence = !!(entry.owner || entry.evidence || (entry.kind === 'cache' && entry.labelKey));
+    if (entry.path || entry.key || entry.serviceName || entry.taskName || entry.kind === 'unused-app' || entry.evidence || entry.store) {
+      // Only a program the stage itself named counts as "the program this row is about". An owner
+      // inferred from the folder a row sits in is not one: judging an empty folder named .temp
+      // against the app that happens to own its parent drops the row's score for a mismatch that
+      // was never a mismatch.
+      const namedByStage = item.owner || (entry.kind === 'unused-app' ? (entry.name || '') : '') || entry.labelKey || '';
+      const ctx = {
+        productName: namedByStage,
+        publisher: '',
+        apps: apps || [],
+        otherInstallLocations: (apps || []).map((a) => a && a.installLocation).filter(Boolean)
+      };
+      // An orphan is not "explicitly named by the program's record": that record is gone. It
+      // earns its score from what is left on the disk, which is what partsFor reads.
+      const parts = confidence.partsFor(entry, ctx);
+      if (parts) {
+        entry.confidence = confidence.score(parts);
+        if (!ownsEvidence) entry.confidence.displayOnly = true;
+      }
+    }
     if (entry.selected === false && !entry.riskReason) entry.riskReason = 'nothing matched this program';
     items.push(entry);
     totals.items++;
@@ -644,6 +753,411 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       });
       emit('orphans', full);
     }
+  }
+
+  /* ---- 4b. vendor keys whose program is gone ----
+   * The case Revo cannot do and the one that matters here: a program removed behind our back
+   * leaves no uninstall entry, but its vendor key often survives with an InstallPath value that
+   * still names the folder. HKLM\SOFTWARE\<vendor> is a first-class place to look, next to the
+   * same key under HKCU - Revo walks only HKCU, so the machine-wide half is invisible to it. */
+  emit('vendor-keys', '');
+  try {
+    const vendorStats = { keys: 0, withPath: 0, folderGone: 0, skippedInstalled: 0, offered: 0 };
+    // A vendor key is excused only by a program that is really on the disk. A leftover uninstall
+    // entry whose folder and uninstaller are both gone is a ghost, and a ghost must not hide a
+    // key: that is exactly how an orphan hides in the real world, and the case this stage exists
+    // for. So the excuse is checked against files, not against a name in the app list.
+    const liveNames = (apps || []).filter((a) => {
+      const loc = String(a && a.installLocation || '').replace(/["']/g, '').trim();
+      const un = String(a && a.uninstallString || '').replace(/^"|"$/g, '').trim();
+      const exe = (un.match(/^"?([^"]+?\.exe)"?/i) || [])[1] || '';
+      return (loc.length > 2 && exists(loc)) || (exe.length > 2 && exists(exe));
+    }).map((a) => String(a.name || '').toLowerCase()).filter(Boolean);
+    // One PowerShell pass for all three hives. A call per key took minutes on a real machine and
+    // made the stage look like a hang.
+    let rows = [];
+    try {
+      const res = await runJson('vendor-keys.ps1', [], { timeout: 120000 });
+      // The script reports how many keys it walked as well as what it found, so a short list can
+      // be told apart from a broken enumeration.
+      rows = Array.isArray(res) ? res : (res && Array.isArray(res.rows) ? res.rows : []);
+      if (res && !Array.isArray(res) && typeof res.scanned === 'number') vendorStats.scanned = res.scanned;
+    } catch (e) {
+      errors.push('vendor keys: ' + String((e && e.message) || e));
+      rows = [];
+    }
+    vendorStats.keys = rows.length;
+    // What Windows itself remembers about programs that are no longer installed. A vendor key
+    // that records no folder is only offered when this names a program of that name: otherwise
+    // every HKLM\SOFTWARE key with no Path (ODBC, Policies, Classes and the rest) would be a
+    // leftover, and the sweep would be guessing.
+    let evidence = [];
+    try {
+      const ev = await runJson('amcache-names.ps1', [], { timeout: 90000 });
+      evidence = (ev && Array.isArray(ev.entries)) ? ev.entries : [];
+      vendorStats.evidenceEntries = evidence.length;
+      vendorStats.evidenceScanned = (ev && typeof ev.scanned === 'number') ? ev.scanned : 0;
+      vendorStats.evidenceBranches = (ev && Array.isArray(ev.branches)) ? ev.branches : [];
+      if (ev && ev.error) vendorStats.evidenceError = String(ev.error);
+    } catch (e) {
+      vendorStats.evidenceError = String((e && e.message) || e);
+    }
+    const squash = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    // The second witness, read only if it is needed: the Windows Installer package cache keeps
+    // the product name of every program installed from an MSI, and that file outlives the
+    // uninstaller. A machine with thousands of packages is time-boxed by the script itself.
+    let msiNames = null;
+    const msiEvidenceFor = async (vendor) => {
+      const want = squash(vendor);
+      if (!want || want.length < 3) return null;
+      if (msiNames === null) {
+        msiNames = [];
+        try {
+          const ms = await runJson('msi-names.ps1', ['-Seconds', '8'], { timeout: 30000 });
+          msiNames = (ms && Array.isArray(ms.names)) ? ms.names : [];
+          vendorStats.msiNames = msiNames.length;
+          if (ms && typeof ms.scanned === 'number') vendorStats.msiScanned = ms.scanned;
+          if (ms && ms.error) vendorStats.msiError = String(ms.error);
+        } catch (e) {
+          vendorStats.msiError = String((e && e.message) || e);
+        }
+      }
+      for (const n of msiNames) {
+        if (squash(n).indexOf(want) !== -1) return String(n);
+      }
+      return null;
+    };
+    const evidenceFor = (vendor) => {
+      const want = squash(vendor);
+      if (!want || want.length < 3) return null;
+      for (const e of evidence) {
+        const hay = squash(e.path) + ' ' + squash(e.name);
+        if (hay.indexOf(want) !== -1) return String(e.path || e.name || '');
+      }
+      return null;
+    };
+    // Why a key was left alone, recorded rather than dropped: a sweep that silently ignores a
+    // surviving key is indistinguishable from one that never saw it.
+    const vendorSkipped = [];
+    for (const row of rows) {
+      if (shouldAbort() || overBudget()) return finish('stopped');
+      const vendor = String(row.vendor || '');
+      const lower = vendor.toLowerCase();
+      if (!vendor) continue;
+      if (liveNames.some((n) => n === lower || (n.length > 3 && (n.includes(lower) || lower.includes(n))))) {
+        vendorStats.skippedInstalled += 1;
+        if (vendorSkipped.length < 100) vendorSkipped.push({ key: row.key, why: 'a program with this name is on the disk', recorded: String(row.value || '') });
+        continue;
+      }
+      vendorStats.withPath += 1;
+      const recorded = String(row.value || '').replace(/^"|"$/g, '').replace(/\\+$/, '').trim();
+      if (!recorded || recorded.length < 4) {
+        // No folder recorded, and nothing installed under that name. The machine's own record
+        // decides: a program of that name ran here, so the key is a leftover of a program that
+        // is gone; no record, and the key is simply a key this stage cannot judge.
+        // The key's own shape is the last witness, and the cheapest. Two shapes count: a key
+        // that carries an install-path value with nothing in it, and a key that is an empty husk
+        // with no values and no subkeys at all. Both are what an uninstaller leaves behind (the
+        // 7-Zip key on a real machine is the husk). Nothing installed answers to the name, so
+        // the row is a caution: it is offered, never taken without a tick.
+        if (row.emptyKey || row.pathValue) {
+          if (row.emptyKey) vendorStats.emptyKeys = (vendorStats.emptyKeys || 0) + 1;
+          else vendorStats.pathValueEmpty = (vendorStats.pathValueEmpty || 0) + 1;
+          emit('vendor-keys', row.key);
+          push({
+            kind: 'registry',
+            action: 'delete-key',
+            key: row.key,
+            name: vendor,
+            owner: vendor,
+            detail: row.emptyKey
+              ? 'the vendor key is an empty husk - no values and no subkeys - and no program of that name is installed'
+              : 'the vendor key records an install path and the path is empty, so the program that wrote it is gone',
+            bytes: 0,
+            files: 0,
+            risk: 'caution',
+            selected: false,
+            reason: row.emptyKey
+              ? 'no uninstall entry, no folder, and this key holds nothing at all'
+              : 'no uninstall entry, no folder, and the install path this key records is empty',
+            i18n: { k: row.emptyKey ? 'vendor-husk' : 'vendor-orphan' },
+            vendorKey: true,
+            recordedPath: false,
+            evidence: row.emptyKey
+              ? { emptyKey: true, hive: row.hive }
+              : { emptyPathValue: true, hive: row.hive, valueName: row.valueName }
+          });
+          vendorStats.offered += 1;
+          continue;
+        }
+        let seen = evidenceFor(vendor);
+        let witness = 'its app-compatibility record';
+        if (!seen) {
+          const msi = await msiEvidenceFor(vendor);
+          if (msi) { seen = 'the Windows Installer package for ' + msi; witness = 'its cached installer package'; }
+        }
+        if (!seen) {
+          vendorStats.noEvidence = (vendorStats.noEvidence || 0) + 1;
+          if (vendorSkipped.length < 100) vendorSkipped.push({ key: row.key, why: 'no folder recorded, and nothing on the machine says the program was ever here', recorded });
+          continue;
+        }
+        vendorStats.evidenceOnly = (vendorStats.evidenceOnly || 0) + 1;
+        emit('vendor-keys', row.key);
+        push({
+          kind: 'registry',
+          action: 'delete-key',
+          key: row.key,
+          name: vendor,
+          owner: vendor,
+          detail: 'the vendor key survives, the program is gone, and Windows still keeps ' + witness + ' (' + seen + ')',
+          bytes: 0,
+          files: 0,
+          risk: 'caution',
+          selected: false,
+          reason: 'no uninstall entry and no folder, and the machine records the program at ' + seen,
+          i18n: { k: 'vendor-orphan' },
+          vendorKey: true,
+          recordedPath: false,
+          evidence: { evidencePath: seen, hive: row.hive, amcache: true }
+        });
+        vendorStats.offered += 1;
+        continue;
+      }
+      if (exists(recorded)) {
+        if (vendorSkipped.length < 100) vendorSkipped.push({ key: row.key, why: 'the folder this key records is still on the disk', recorded });
+        continue;
+      }
+      vendorStats.folderGone += 1;
+      emit('vendor-keys', row.key);
+      push({
+        kind: 'registry',
+        action: 'delete-key',
+        key: row.key,
+        name: vendor,
+        owner: vendor,
+        detail: 'the vendor key survives, and the folder it names is not on the disk',
+        bytes: 0,
+        files: 0,
+        risk: 'caution',
+        selected: false,
+        reason: 'no uninstall entry, and the folder this key records (' + recorded + ') is gone',
+        i18n: { k: 'vendor-orphan' },
+        vendorKey: true,
+        recordedPath: true,
+        evidence: { recordedPath: recorded, hive: row.hive, valueName: row.valueName }
+      });
+      vendorStats.offered += 1;
+    }
+    totals.vendorKeys = vendorStats;
+    totals.vendorSkipped = vendorSkipped;
+    // What the walk actually returned, verbatim. A count with no rows beside it cannot be told
+    // apart from a stage that read nothing, and that ambiguity is what kept this in the dark.
+    totals.vendorRows = rows.slice(0, 20);
+  } catch (e) {
+    // A stage that cannot read a hive is a stage that found nothing - but it must say so, or a
+    // silent failure looks exactly like a clean machine.
+    errors.push('vendor keys: ' + String((e && e.message) || e));
+  }
+
+  /* ---- 4c. services whose program is gone ----
+   * A service is a registration that outlives its binary: the program is uninstalled, the
+   * service entry stays, and Windows keeps trying to start something that is not there. Only a
+   * service whose executable is a real path outside the Windows folder counts - a Windows
+   * component is never ours to judge. */
+  emit('services', '');
+  try {
+    const list = await runJson('services.ps1', [], { timeout: 90000 });
+    const arr = Array.isArray(list) ? list : [];
+    const WIN = String(process.env.SystemRoot || 'C:\\Windows').toLowerCase();
+    let dead = 0;
+    for (const s of arr) {
+      if (shouldAbort() || overBudget()) return finish('stopped');
+      const raw = String(s.path || '').trim();
+      if (!raw) continue;
+      const m = raw.match(/^"?([^"]+?\.exe)"?/i);
+      if (!m) continue;
+      const exe = m[1];
+      if (!exe || exe.toLowerCase().startsWith(WIN)) continue;
+      if (exists(exe)) continue;
+      dead++;
+      emit('services', s.name);
+      push({
+        kind: 'service',
+        action: 'delete-service',
+        serviceName: s.name,
+        name: s.display || s.name,
+        detail: 'the service is registered and the program it runs is not on the disk',
+        bytes: 0,
+        files: 0,
+        risk: 'caution',
+        selected: false,
+        reason: 'the service ' + s.name + ' runs ' + exe + ', which is not on the disk',
+        i18n: { k: 'service-orphan', exe, service: s.name },
+        evidence: { exe, state: s.state, startMode: s.startMode }
+      });
+    }
+    totals.deadServices = dead;
+  } catch (e) {
+    errors.push('services: ' + String((e && e.message) || e));
+  }
+
+  /* ---- 4d. scheduled tasks whose program is gone ----
+   * Same shape as the services: the task stays and its action points at nothing. A task under
+   * \Microsoft\ is Windows' own and is never reported. */
+  emit('tasks', '');
+  try {
+    const list = await runJson('tasks.ps1', [], { timeout: 90000 });
+    const arr = Array.isArray(list) ? list : [];
+    const WIN = String(process.env.SystemRoot || 'C:\\Windows').toLowerCase();
+    let dead = 0;
+    for (const t of arr) {
+      if (shouldAbort() || overBudget()) return finish('stopped');
+      const actions = String(t.actions || '');
+      const m = actions.match(/([A-Za-z]:\\[^"']*?\.exe)/i);
+      if (!m) continue;
+      const exe = m[1];
+      if (exe.toLowerCase().startsWith(WIN)) continue;
+      if (exists(exe)) continue;
+      dead++;
+      emit('tasks', t.name);
+      push({
+        kind: 'task',
+        action: 'delete-task',
+        taskName: t.name,
+        taskPath: t.path || '\\',
+        name: t.name,
+        detail: 'the task is registered and the program it runs is not on the disk',
+        bytes: 0,
+        files: 0,
+        risk: 'caution',
+        selected: false,
+        reason: 'the task ' + (t.path || '') + t.name + ' runs ' + exe + ', which is not on the disk',
+        i18n: { k: 'task-orphan', exe, task: (t.path || '') + t.name },
+        evidence: { exe, state: t.state, author: t.author || '' }
+      });
+    }
+    totals.deadTasks = dead;
+  } catch (e) {
+    errors.push('tasks: ' + String((e && e.message) || e));
+  }
+
+  /* ---- 4e. driver packages nothing points at ----
+   * The driver store keeps every package it was ever handed. One whose INF pnputil does not
+   * publish is not in use by anything Windows knows about, and it is a folder on the disk like
+   * any other leftover. */
+  emit('drivers', '');
+  try {
+    const res = await runJson('driver-store.ps1', [], { timeout: 120000 });
+    const arr = (res && Array.isArray(res.entries)) ? res.entries : [];
+    if (res && res.error) errors.push('driver store: ' + String(res.error));
+    let dead = 0;
+    for (const d of arr) {
+      if (shouldAbort() || overBudget()) return finish('stopped');
+      const p = String(d.path || '');
+      if (!p || !exists(p)) continue;
+      dead++;
+      emit('drivers', p);
+      push({
+        kind: 'orphan',
+        action: 'delete-path',
+        path: p,
+        name: d.name || path.basename(p),
+        detail: 'a driver package in the driver store that no installed driver points at',
+        bytes: Number(d.bytes) || 0,
+        files: 0,
+        risk: 'caution',
+        selected: false,
+        reason: 'the driver package ' + (d.name || p) + ' is in the store and pnputil publishes no driver from it',
+        i18n: { k: 'driver-orphan', pkg: d.name || path.basename(p) },
+        evidence: { inf: d.inf || '', published: (res && res.published) || 0 }
+      });
+    }
+    totals.deadDrivers = dead;
+    totals.driverStoreScanned = (res && res.scanned) || 0;
+  } catch (e) {
+    errors.push('driver store: ' + String((e && e.message) || e));
+  }
+
+  /* ---- 4f. event-log providers whose binary is gone ----
+   * The registration outlives the DLL that formatted its messages. Only a provider whose file is
+   * a real path outside the Windows folder and is missing counts; a Windows component is never
+   * ours to judge. */
+  emit('providers', '');
+  try {
+    const res = await runJson('event-providers.ps1', [], { timeout: 90000 });
+    const arr = (res && Array.isArray(res.entries)) ? res.entries : [];
+    if (res && res.error) errors.push('event log: ' + String(res.error));
+    const WIN = String(process.env.SystemRoot || 'C:\\Windows').toLowerCase();
+    let dead = 0;
+    for (const e of arr) {
+      if (shouldAbort() || overBudget()) return finish('stopped');
+      const file = String(e.file || '');
+      if (!file || !file.toLowerCase().endsWith('.dll')) continue;
+      if (file.toLowerCase().startsWith(WIN)) continue;
+      if (e.exists) continue;
+      dead++;
+      const key = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WINEVT\\Publishers\\' + e.guid;
+      emit('providers', e.name || e.guid);
+      push({
+        kind: 'registry',
+        action: 'delete-key',
+        key,
+        name: e.name || e.guid,
+        owner: e.name || e.guid,
+        detail: 'the event-log provider is registered and the file it formats its messages from is not on the disk',
+        bytes: 0,
+        files: 0,
+        risk: 'caution',
+        selected: false,
+        reason: 'the event-log provider ' + (e.name || e.guid) + ' names ' + file + ', which is not on the disk',
+        i18n: { k: 'provider-orphan', file, provider: e.name || e.guid },
+        evidence: { file, guid: e.guid }
+      });
+    }
+    totals.deadProviders = dead;
+    totals.providersScanned = (res && res.scanned) || 0;
+  } catch (e) {
+    errors.push('event log: ' + String((e && e.message) || e));
+  }
+
+  /* ---- 4g. store packages whose folder is gone ----
+   * A packaged app registers itself in the AppModel repository, and that registration outlives
+   * the package folder when the app is removed badly or its files go under it. Windows then
+   * lists a package that cannot start. POOF reports these and does not delete the key: a
+   * repository key is not a leftover to remove on a guess. */
+  emit('packages', '');
+  try {
+    const res = await runJson('store-packages.ps1', [], { timeout: 90000 });
+    const arr = (res && Array.isArray(res.entries)) ? res.entries : [];
+    if (res && res.error) errors.push('store packages: ' + String(res.error));
+    let dead = 0;
+    for (const p of arr) {
+      if (shouldAbort() || overBudget()) return finish('stopped');
+      if (p.exists) continue;
+      const folder = String(p.folder || '');
+      if (!folder) continue;
+      dead++;
+      emit('packages', p.name);
+      push({
+        kind: 'registry',
+        action: 'report-only',
+        key: p.key,
+        name: p.name,
+        owner: p.name,
+        detail: 'the package is registered and the folder it lives in is not on the disk',
+        bytes: 0,
+        files: 0,
+        risk: 'caution',
+        selected: false,
+        reason: 'the store package ' + p.name + ' is registered and ' + folder + ' is not on the disk',
+        i18n: { k: 'package-orphan', pkg: p.name, folder },
+        evidence: { folder, guid: p.name }
+      });
+    }
+    totals.deadPackages = dead;
+    totals.packagesScanned = (res && res.scanned) || 0;
+  } catch (e) {
+    errors.push('store packages: ' + String((e && e.message) || e));
   }
 
   /* ---- 5. dead registry entries ---- */
@@ -897,4 +1411,4 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
   }
 }
 
-module.exports = { sweep, looksLikeInstaller, withinAllowedRoot, fixedDrives, readDrives, sizeOf, newestInside, humanDays, neverOffer, looksLikeAppDir, CACHE_DIRS, SYSTEM_DRIVE };
+module.exports = { sweep, STAGES, ownerOfPath, looksLikeInstaller, withinAllowedRoot, fixedDrives, readDrives, sizeOf, newestInside, humanDays, neverOffer, looksLikeAppDir, CACHE_DIRS, SYSTEM_DRIVE };

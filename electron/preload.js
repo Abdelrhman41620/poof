@@ -38,6 +38,9 @@ contextBridge.exposeInMainWorld('poof', {
   plan: {
     build: (app, opts, apps) => ipcRenderer.invoke('plan:build', { app, opts, apps }),
     execute: (plan, options, apps) => ipcRenderer.invoke('plan:execute', { plan, options, apps }),
+    // The one thing left for a record whose program is gone: remove the entry Windows still
+    // lists. Built and checked in the main process, where the executor lives.
+    removeEntry: (entry) => ipcRenderer.invoke('plan:remove-entry', entry),
     abort: () => ipcRenderer.invoke('plan:abort'),
     cancelJobs: () => ipcRenderer.invoke('jobs:cancel')
   },
@@ -53,6 +56,9 @@ contextBridge.exposeInMainWorld('poof', {
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),
     set: (patch) => ipcRenderer.invoke('settings:set', patch)
+  },
+  power: {
+    restart: () => ipcRenderer.invoke('power:restart')
   },
   firmware: {
     info: () => ipcRenderer.invoke('firmware:info'),

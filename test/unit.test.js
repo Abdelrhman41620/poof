@@ -387,21 +387,33 @@ test('msi: a {GUID} key with a different uninstaller keeps a fallback to that un
   assert.ok(msi2.fallback && /uninst\.exe$/.test(msi2.fallback.exe), 'the program\'s own uninstaller is kept as the fallback');
 });
 
-test('pending: the own-entry matcher only accepts what POOF queued', () => {
+test('pending: what POOF queued is found from its own operation manifest, not by path guessing', () => {
   const pending = require('../core/pending');
-  const own = ['C:\\Program Files\\App\\a.exe', 'C:\\ProgramData\\App\\b.db'];
-  const isOwn = (p) => {
-    const k = String(p || '').toLowerCase();
-    return own.some((o) => {
-      const ok = o.toLowerCase();
-      return ok === k || k.endsWith('\\' + ok) || ok.endsWith('\\' + k);
-    });
-  };
-  assert.equal(isOwn('C:\\Program Files\\App\\a.exe'), true);
-  assert.equal(isOwn('c:\\programdata\\app\\b.db'), true);
-  assert.equal(isOwn('\\??\\C:\\Program Files\\App\\a.exe'), true, 'the raw registry form still matches');
-  assert.equal(isOwn('C:\\Program Files\\Other\\c.dll'), false);
-  assert.equal(typeof pending.readOwn, 'function');
+  const fs = require('fs');
+  const paths = require('../core/paths');
+  // Nothing left over from another test.
+  try { fs.rmSync(require('path').join(paths.base, 'pending'), { recursive: true, force: true }); } catch (_) {}
+
+  const files = ['C:\\Program Files\\App\\a.exe', 'C:\\ProgramData\\App\\b.db'];
+  const m = pending.remember(files);
+  assert.ok(m && m.id, 'queueing writes one manifest with an id');
+  assert.deepEqual(pending.ownPaths().sort(), files.slice().sort());
+  assert.equal(pending.ownerOf('C:\\Program Files\\App\\a.exe'), m.id);
+  assert.equal(pending.ownerOf('c:\\programdata\\app\\b.db'), m.id, 'case does not matter');
+  assert.equal(pending.ownerOf('C:\\Program Files\\Other\\c.dll'), '', 'a path POOF never queued has no owner');
+
+  // Forget one of the two: the manifest stays for the other one and only that one.
+  pending.forget([files[0]]);
+  assert.deepEqual(pending.ownPaths(), [files[1]]);
+  assert.equal(pending.ownerOf(files[0]), '');
+
+  // Forgetting the last one drops the manifest entirely.
+  pending.forget([files[1]]);
+  assert.deepEqual(pending.ownPaths(), []);
+
+  // There is no machine-wide clear: the module does not offer one.
+  assert.equal(typeof pending.clearAll, 'undefined');
+  assert.equal(typeof pending.readOwn, 'undefined', 'ownership is not a list of path strings any more');
 });
 
 test('cli: a name matches exactly first, then by prefix, then by substring', () => {
@@ -723,4 +735,286 @@ test('the request the helper works from keeps a path with a space whole', () => 
   assert.equal(back.pid, 4321);
   update.clearRequest();
   assert.deepEqual(update.readRequest(), {});
+});
+
+
+/* ---------------- 4.7.0: protected system paths, and a row that can always answer ---------------- */
+
+test('a path inside Windows or Defender is refused, not merely warned about', () => {
+  const safety = require('../core/safety');
+  const sys = (process.env.SystemRoot || 'C:\\Windows');
+  const pf = (process.env.ProgramFiles || 'C:\\Program Files');
+
+  // The two shapes he saw in the queue: a driver under System32, and Defender's own files.
+  for (const p of [
+    sys + '\\System32\\drivers\\WdFilter.sys',
+    sys + '\\System32\\Taskmgr.exe',
+    pf + '\\Windows Defender\\MsMpEng.exe',
+    pf + '\\Windows Defender Advanced Threat Protection\\MsSense.exe'
+  ]) {
+    const g = safety.assessPath(p);
+    assert.equal(g.refuse, true, 'not refused: ' + p);
+    assert.equal(g.code, 'protected', 'wrong code for ' + p + ': ' + g.code);
+    assert.ok(g.reason && g.reason.length > 20, 'a refusal has to say why');
+  }
+
+  // A normal program folder is still a normal program folder.
+  const ok = safety.assessPath(pf + '\\Some App\\app.exe');
+  assert.notEqual(ok.refuse, true, 'an ordinary program must not be refused');
+  assert.equal(safety.refuseForQueue(pf + '\\Some App\\app.exe'), null);
+
+  // And the queue's own question answers the same way.
+  assert.ok(safety.refuseForQueue(sys + '\\System32\\drivers\\WdFilter.sys'));
+  assert.ok(safety.refuseForQueue(pf + '\\Windows Defender\\MsMpEng.exe'));
+});
+
+test('a plan never carries a system path, even when a leftover scan offers one', () => {
+  const { buildPlan } = require('../core/plan');
+  const safety = require('../core/safety');
+  const sys = (process.env.SystemRoot || 'C:\\Windows');
+  const pf = (process.env.ProgramFiles || 'C:\\Program Files');
+  const app = { id: 'a1', name: 'Screenbox', keyPath: 'HKLM\\Software\\Screenbox', installLocation: sys + '\\System32' };
+  const scan = {
+    paths: [{ path: pf + '\\Windows Defender', reason: 'matched the name' }, { path: sys + '\\System32\\drivers\\WdFilter.sys', reason: 'matched the name' }],
+    keys: [], services: [], tasks: [], startup: [], shortcuts: []
+  };
+  const plan = buildPlan(app, scan, {});
+  const paths = [];
+  for (const step of plan.steps) for (const it of (step.items || [])) if (it.path) paths.push(it.path);
+  for (const p of paths) {
+    const g = safety.assessPath(p);
+    assert.notEqual(g.refuse, true, 'a protected path reached the plan: ' + p);
+  }
+  // Each refused path is still reported, so the person is told why it stayed.
+  assert.ok(plan.warnings.some((w) => /Windows|Defender/.test(w.reason || '')), 'the refusal must be explained');
+});
+
+test('a record with nothing to act on says so instead of planning an empty removal', () => {
+  const { buildPlan } = require('../core/plan');
+  const bare = { id: 'a2', name: '184968SteamPipe_Screenbox.exe' };
+  const plan = buildPlan(bare, { paths: [], keys: [], services: [], tasks: [], startup: [], shortcuts: [] }, {});
+  assert.equal(plan.nothingToDo, true, 'an entry with no folder, no uninstaller and no key cannot be a plan');
+  assert.equal(plan.target, null);
+  // The registry entry it came from is still removable, and that is a plan.
+  const withKey = buildPlan({ id: 'a3', name: 'X', keyPath: 'HKLM\\Software\\X' }, { paths: [], keys: [], services: [], tasks: [], startup: [], shortcuts: [] }, {});
+  assert.equal(withKey.nothingToDo, false);
+});
+
+test('a record that carries its own exe resolves to a real target', { skip: process.platform !== 'win32' }, () => {
+  const fs = require('fs');
+  const { buildPlan } = require('../core/plan');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-target-'));
+  const exe = path.join(dir, 'Screenbox.exe');
+  fs.writeFileSync(exe, 'not really a program');
+  // No InstallLocation at all: the icon is the only path the record carries.
+  const app = { id: 'a4', name: 'Screenbox', icon: exe + ',0' };
+  const plan = buildPlan(app, { paths: [], keys: [], services: [], tasks: [], startup: [], shortcuts: [] }, {});
+  assert.equal(plan.nothingToDo, false, 'the record carries an exe, so there is something to act on');
+  assert.ok(plan.target && plan.target.path, 'a target must be resolved');
+  assert.equal(plan.target.path.toLowerCase(), dir.toLowerCase(), 'the folder the exe sits in is the target');
+  const paths = [];
+  for (const step of plan.steps) for (const it of (step.items || [])) if (it.path) paths.push(it.path.toLowerCase());
+  assert.ok(paths.includes(dir.toLowerCase()), 'the resolved folder is in the plan: ' + paths.join(', '));
+});
+
+
+/* ---------------- 4.7.0: the guard answers about the game, not about an installed service ------- */
+
+test('the anti-cheat guard only protects Riot, and only while the game is open', () => {
+  const guard = require('../core/guard');
+  const pf = (process.env.ProgramFiles || 'C:\\Program Files');
+  const pd = (process.env.ProgramData || 'C:\\ProgramData');
+
+  // Riot's own trees are the ones it protects.
+  assert.equal(guard.isRiotPath(pf + '\\Riot Games\\VALORANT\\live\\ShooterGame.exe'), true);
+  assert.equal(guard.isRiotPath(pf + '\\Riot Vanguard\\vgk.sys'), true);
+  assert.equal(guard.isRiotPath(pd + '\\Riot Games\\RiotClientInstalls.json'), true);
+
+  // Everything else is not its business, however installed the machine is.
+  assert.equal(guard.isRiotPath(pf + '\\Some App\\app.exe'), false);
+  assert.equal(guard.isRiotPath('C:\\Users\\someone\\Downloads\\Screenbox'), false);
+  assert.equal(guard.conflicts([pf + '\\Some App', 'C:\\Users\\someone\\Downloads\\x']), false);
+  assert.equal(guard.conflicts([pf + '\\Some App', pf + '\\Riot Games\\VALORANT']), true);
+});
+
+test('a boot-start anti-cheat service is not "the game is open"', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'ps', 'vanguard.ps1'), 'utf8');
+  // The service state answers whether Vanguard is installed, and vgc/vgk are boot-start, so it
+  // is Running on any machine with Valorant on it. Activity is the game and its client only.
+  assert.ok(src.includes('active'), 'the script must report activity separately from being loaded');
+  assert.ok(src.includes('loaded'), 'being loaded is its own fact');
+  const processLine = src.split('\n').find((l) => l.includes('Get-Process')) || '';
+  assert.ok(/VALORANT-Win64-Shipping/.test(src), 'the game process is the signal');
+  assert.ok(!/foreach \(\$p in @\([^)]*'vgc'/.test(src), 'the vgc service process is not a game');
+  assert.ok(!/foreach \(\$p in @\([^)]*'vgk'/.test(src), 'the vgk driver process is not a game');
+  assert.ok(!/if \(\$svc\.Status -eq 'Running'\) \{ \$out\.running/.test(src), 'a running boot-start service must not set running');
+});
+
+test('a driver is never handed to the reboot queue', () => {
+  const safety = require('../core/safety');
+  const pf = (process.env.ProgramFiles || 'C:\\Program Files');
+  const g = safety.refuseForQueue(pf + '\\Some App\\driver.sys');
+  assert.ok(g, 'a .sys must not reach the boot queue');
+  assert.equal(g.code, 'driver');
+  assert.equal(safety.refuseForQueue(pf + '\\Some App\\app.exe'), null);
+});
+
+test('the screen is told which reason a record cannot be acted on', () => {
+  const { buildPlan } = require('../core/plan');
+  const empty = { paths: [], keys: [], services: [], tasks: [], startup: [], shortcuts: [] };
+  const none = buildPlan({ id: 'x', name: 'Ghost' }, empty, {});
+  assert.equal(none.nothingToDo, true);
+  assert.equal(none.noTargetReason, 'no-uninstaller');
+  // A record that has an uninstaller can be acted on: running it is the removal, folder or no
+  // folder, so it is a plan and the screen opens normally.
+  const withUninstaller = buildPlan({ id: 'y', name: 'Gone', uninstallString: '"C:\\Nope\\uninstall.exe"' }, empty, {});
+  assert.equal(withUninstaller.nothingToDo, false);
+  assert.ok(withUninstaller.steps.some((st) => st.kind === 'run-uninstaller'));
+});
+
+test('the zero-byte entry he pressed answers instead of sitting on "Preparing removal"', () => {
+  const { buildPlan } = require('../core/plan');
+  const empty = { paths: [], keys: [], services: [], tasks: [], startup: [], shortcuts: [] };
+  // Exactly the record from his video: a Windows entry, 0 B, no uninstaller, no folder on disk.
+  const rec = { id: 'z', name: '184968SteamPipe_Screenbox.exe', sizeKB: 0, installLocation: '', uninstallString: '' };
+  const plan = buildPlan(rec, empty, {});
+  assert.equal(plan.nothingToDo, true, 'a record with nothing to act on must say so, not look busy');
+  assert.equal(plan.noTargetReason, 'no-uninstaller');
+  // And the same record with a folder it claims but that is not on the disk is its own reason.
+  const ghost = buildPlan({ id: 'g', name: 'Gone', sizeKB: 0, installLocation: 'C:\\Nope\\Gone', uninstallString: 'C:\\Nope\\Gone\\uninstall.exe' }, empty, {});
+  assert.equal(ghost.nothingToDo, false, 'an uninstaller is something to act on even with no folder');
+});
+
+test('a leftover is grouped under the program it belongs to', () => {
+  const { ownerOfPath } = require('../core/sweep');
+  assert.equal(ownerOfPath('C:\\Program Files\\Google\\Chrome\\User Data\\Cache'), 'Google');
+  assert.equal(ownerOfPath('C:\\Program Files (x86)\\Inno Setup 6\\tmp\\x.tmp'), 'Inno Setup 6');
+  assert.equal(ownerOfPath('C:\\Users\\A\\AppData\\Local\\npm-cache\\_cacache'), 'npm-cache');
+  assert.equal(ownerOfPath('D:\\Games\\Battlefield 1\\x.bin'), '');
+  assert.equal(ownerOfPath(''), '');
+});
+
+test('confidence: a leftover is scored, not guessed, and the subtraction protects a shared folder', () => {
+  const c = require('../core/confidence');
+  // Names: a perfect match, a loose one, and two that must never match.
+  assert.equal(c.matchName('Google Chrome', 'Google Chrome'), 0);
+  assert.equal(c.matchName('Google Chrome', 'Google'), 2);
+  assert.equal(c.matchName('VLC', 'VLC'), -1, 'a four-letter name is never distinctive enough');
+  assert.equal(c.matchName('Inno Setup 6', 'NVIDIA Corporation'), -1);
+  // Levels, with BCU's boundaries.
+  assert.equal(c.score([c.RECORDS.uninstallKey]).level, 'veryGood');
+  assert.equal(c.score([c.RECORDS.explicit]).level, 'questionable');
+  assert.equal(c.score([c.RECORDS.namePerfect, c.RECORDS.explicit, c.RECORDS.publisherMatch]).level, 'good');
+  assert.equal(c.score([c.RECORDS.dirStillUsed]).level, 'bad');
+  // Only a Good candidate is ticked by itself; nothing below zero is offered.
+  assert.equal(c.preTicked(c.score([c.RECORDS.explicit, c.RECORDS.namePerfect])), true);
+  assert.equal(c.preTicked(c.score([c.RECORDS.explicit])), false);
+  assert.equal(c.offered(c.score([c.RECORDS.dirStillUsed])), false);
+  // A folder another installed program lives inside loses more than the match gained.
+  const shared = c.score([c.RECORDS.explicit, c.RECORDS.namePerfect, c.RECORDS.dirStillUsed]);
+  assert.ok(shared.raw < 0, 'a shared folder must not be pre-ticked');
+  // A name that does not match is not a candidate at all, whatever else is true of it.
+  assert.equal(c.partsFor({ name: 'NVIDIA Corporation', path: 'C:\\Program Files\\NVIDIA' },
+    { productName: 'Inno Setup 6', apps: [] }), null);
+});
+
+test('a row that says what it is keeps its score when its name matches no program', () => {
+  const c = require('../core/confidence');
+  // The screen showed empty folders with no level at all: the row had an owner inferred from the
+  // folder it sat in, the name did not resemble that program, and the name gate dropped the whole
+  // score. An empty folder is on the list because it is empty, so it must still be scored.
+  const folder = c.partsFor(
+    { kind: 'empty-folder', name: '.temp', path: 'C:\\Users\\u\\AppData\\Local\\.temp', evidence: { mtime: '2026-12-01T00:00:00.000Z' } },
+    { productName: 'Some Other Program', apps: [], otherInstallLocations: [] }
+  );
+  assert.ok(folder, 'an empty folder is scored even when the program named for it does not match');
+  const score = c.score(folder);
+  assert.ok(score.codes.indexOf('empty-folder') !== -1);
+  assert.equal(score.level, 'questionable', 'an empty folder reads as a maybe, not as a certainty');
+  // With the folder also measured as having nothing inside, the score climbs by that much.
+  const measured = c.score(folder.concat([c.RECORDS.noSubfolders]));
+  assert.equal(measured.level, 'good');
+  // The same empty folder with nothing named for it is scored the same way.
+  const alone = c.partsFor(
+    { kind: 'empty-folder', name: '.temp', path: 'C:\\Users\\u\\AppData\\Local\\.temp', evidence: { mtime: 'x' } },
+    { productName: '', apps: [], otherInstallLocations: [] }
+  );
+  assert.equal(c.score(alone).level, score.level);
+  // A registration that names a binary which is gone is the same case: the name is not the tie.
+  const reg = c.partsFor(
+    { kind: 'registry', key: 'HKLM\\SOFTWARE\\Don Ho', name: 'Don Ho', evidence: { exe: 'C:\\Program Files\\Don Ho\\don.exe' } },
+    { productName: 'Inno Setup 6', apps: [], otherInstallLocations: [] }
+  );
+  assert.ok(reg && c.score(reg).codes.indexOf('binary-missing') !== -1);
+});
+
+test('an orphan with no uninstall record can still earn its place, and a shared folder cannot', () => {
+  const c = require('../core/confidence');
+  const R = c.RECORDS;
+  // The uninstall key is gone, which is where BCU gets most of its weight. What is left: the
+  // folder name, a signature from the publisher, a service pointing into the folder, and the
+  // publisher still installed here.
+  const strong = c.score([R.namePerfect, R.signedByPublisher, R.serviceInside, R.publisherStillInstalled, R.insideKnownFolder]);
+  assert.equal(strong.raw, 12);
+  assert.equal(c.preTicked(strong), true, 'strong surviving evidence must reach the pre-ticked band');
+  // A folder whose name matches and nothing else: offered, never ticked by itself.
+  const weak = c.score([R.namePerfect, R.insideKnownFolder]);
+  assert.equal(weak.raw, 1);
+  assert.equal(c.preTicked(weak), false);
+  assert.equal(c.offered(weak), true);
+  // The veto: another installed program lives inside this folder. No score outvotes it.
+  const shared = c.score([R.namePerfect, R.signedByPublisher, R.serviceInside, R.publisherStillInstalled, R.insideKnownFolder, R.dirStillUsed]);
+  assert.equal(c.offered(shared), false, 'a folder another program lives inside is never offered');
+  assert.equal(c.preTicked(shared), false, 'and never ticked, whatever its score');
+  // Executables still inside: offered, but never ticked by itself.
+  const used = c.score([R.namePerfect, R.explicit, R.publisherMatch, R.executablesPresent]);
+  assert.equal(c.offered(used), true);
+  assert.equal(c.preTicked(used), false);
+});
+
+test('a vendor key whose program is gone is an orphan candidate, on surviving evidence only', () => {
+  const c = require('../core/confidence');
+  const parts = c.partsFor(
+    { kind: 'registry', key: 'HKLM\\SOFTWARE\\Don Ho', name: 'Don Ho', owner: 'Don Ho', vendorKey: true, recordedPath: true },
+    { productName: 'Don Ho', apps: [], otherInstallLocations: [] }
+  );
+  assert.ok(parts, 'a vendor key with a recorded path is a candidate');
+  const score = c.score(parts);
+  assert.ok(score.codes.indexOf('vendor-key') !== -1, 'the vendor key itself is evidence');
+  assert.ok(score.codes.indexOf('recorded-path') !== -1, 'the path it records is evidence');
+  // No uninstall key and no signature: offered, never ticked by itself.
+  assert.equal(c.offered(score), true);
+  assert.equal(c.preTicked(score), false);
+  // The same key, once the name matches a publisher that is still installed, can be pre-ticked.
+  const strong = c.score(parts.concat([c.RECORDS.signedByPublisher, c.RECORDS.publisherStillInstalled]));
+  assert.equal(c.preTicked(strong), true);
+});
+
+/* ---------------- 4.7.0: a program is its identity, not its name ---------------- */
+
+test('identity: the same record always resolves the same way, and two programs never collide', () => {
+  const id = require('../core/identity');
+  const a = { name: 'Screenbox', keyPath: 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Screenbox' };
+  const b = { name: 'Screenbox', keyPath: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\UNINSTALL\\SCREENBOX' };
+  assert.equal(id.forApp(a), id.forApp(b), 'hive alias and case do not change the identity');
+  assert.ok(id.forApp(a).startsWith('win32:hklm:64:'));
+  assert.equal(id.same(a, b), true);
+
+  // A different key is a different program, whatever it is called.
+  const c = { name: 'Screenbox', keyPath: 'HKLM\\SOFTWARE\\WOW6432Node\\Screenbox' };
+  assert.notEqual(id.forApp(a), id.forApp(c));
+  assert.equal(id.same(a, c), false);
+
+  // A Store package is its family name.
+  assert.equal(id.forApp({ isStore: true, packageFamilyName: 'Vendor.App_abc' }), 'appx:Vendor.App_abc');
+
+  // No key, no identity: the app says so instead of inventing one from the name.
+  assert.equal(id.forApp({ name: 'Screenbox' }), '');
+  assert.equal(id.same({ name: 'X' }, { name: 'X' }), false, 'two nameless records are not the same program');
+
+  // The snapshot the plan carries is the record, plus its identity.
+  const snap = id.snapshot(a);
+  assert.equal(snap.identity, id.forApp(a));
+  assert.equal(snap.name, 'Screenbox');
+  assert.equal(snap.keyPath, a.keyPath);
 });

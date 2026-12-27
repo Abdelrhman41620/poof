@@ -56,6 +56,20 @@ const SHARED_FOLDERS = [
   { p: path.join(PD, 'Microsoft'), label: 'the Microsoft folder in ProgramData' }
 ].map((x) => ({ p: norm(x.p), label: x.label }));
 
+/* Trees that belong to Windows itself or to the security product Windows installs for itself.
+ * A plan never names one, and the reboot queue never takes one, however it got there. A file
+ * under System32, or in Defender's own folder, that Windows deletes at the next boot is a
+ * machine that may not start or may not be protected, and that is not a decision to hand to
+ * anyone: it is the one place POOF refuses outright instead of warning and asking. */
+const PROTECTED_TREES = [
+  { p: SYS, label: 'the Windows folder' },
+  { p: path.join(PF, 'Windows Defender'), label: "Windows Defender's folder" },
+  { p: path.join(PF, 'Windows Defender Advanced Threat Protection'), label: "Windows Defender's folder" },
+  { p: path.join(PF86, 'Windows Defender'), label: "Windows Defender's folder" },
+  { p: path.join(PD, 'Microsoft', 'Windows Defender'), label: "Windows Defender's data folder" },
+  { p: path.join(PD, 'Microsoft', 'Windows Defender Advanced Threat Protection'), label: "Windows Defender's data folder" }
+].map((x) => ({ p: norm(x.p), label: x.label }));
+
 const BOOT_FILES = new Set([
   'pagefile.sys', 'hiberfil.sys', 'swapfile.sys', 'bootmgr', 'bootnxt',
   'ntldr', 'ntdetect.com', 'boot.ini'
@@ -90,16 +104,24 @@ function assessPath(target, opts = {}) {
     return { ...out, level: 'danger', reason: 'Windows needs this file to start.', code: 'bootfile' };
   }
   for (const root of CRITICAL_ROOTS) {
-    if (n === root.p) return { ...out, level: 'danger', reason: 'This is ' + root.label + '. Windows lives there.', code: 'rootlabel', args: { label: root.label } };
-    if (isInside(root.p, n)) return { ...out, level: 'danger', reason: 'Removing this would remove ' + root.label + ' as well.', code: 'insideroot', args: { label: root.label } };
+    if (n === root.p) return { ...out, level: 'danger', refuse: true, reason: 'This is ' + root.label + '. Windows lives there.', code: 'rootlabel', args: { label: root.label } };
+    if (isInside(root.p, n)) return { ...out, level: 'danger', refuse: true, reason: 'Removing this would remove ' + root.label + ' as well.', code: 'insideroot', args: { label: root.label } };
   }
-  if (isInside(n, norm(SYS))) {
-    return { ...out, level: 'danger', reason: 'This is inside the Windows folder. Windows may stop starting.', code: 'windows' };
+  // Refused, not warned about: nothing under these trees is ever removed or queued, so the
+  // person never sees a tick box for something POOF is not going to do.
+  for (const tree of PROTECTED_TREES) {
+    if (n === tree.p || isInside(n, tree.p)) {
+      return {
+        ...out, level: 'danger', refuse: true, system: true,
+        reason: 'This is inside ' + tree.label + '. Windows and its own protection live there, so POOF leaves it alone and never queues it for a restart.',
+        code: 'protected', args: { label: tree.label }
+      };
+    }
   }
   for (const f of SHARED_FOLDERS) {
     if (n === f.p || isInside(n, f.p)) {
       return {
-        ...out, level: 'danger', system: true,
+        ...out, level: 'danger', system: true, refuse: true,
         reason: 'This is inside ' + f.label + '. It is shared with Windows and other programs, so POOF leaves it alone.',
         code: 'systemfolder', args: { label: f.label }
       };
@@ -160,4 +182,24 @@ function assessRegKey(key) {
   return out;
 }
 
-module.exports = { assessPath, assessRegKey, norm, isInside, CRITICAL_ROOTS };
+/**
+ * The one question the reboot queue asks about every path it is handed: may Windows delete this
+ * at the next boot? A protected path is answered with the guard, so the caller can say why in the
+ * person's own language instead of dropping it silently.
+ */
+function refuseForQueue(p) {
+  const raw = String(p || '').trim();
+  if (!raw) return { level: 'invalid', refuse: true, reason: 'nothing to remove', code: 'nothing' };
+  const g = assessPath(raw);
+  if (g.refuse) return g;
+  // A driver is never deleted at the next boot. A .sys that is loaded is exactly the file whose
+  // removal at boot leaves a machine without a device, and a .sys that is not loaded has no
+  // reason to be handled by Windows rather than now. POOF deletes a program's driver with the
+  // program, in place, where it can put it back - not through the boot queue.
+  if (/\.(sys|drv)$/i.test(raw)) {
+    return { ...g, refuse: true, code: 'driver', reason: 'This is a driver. POOF does not hand a driver to Windows to delete at the next start.' };
+  }
+  return null;
+}
+
+module.exports = { assessPath, assessRegKey, refuseForQueue, norm, isInside, CRITICAL_ROOTS, PROTECTED_TREES };

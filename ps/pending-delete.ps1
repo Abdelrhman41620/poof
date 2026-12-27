@@ -30,7 +30,9 @@ if ($out.registered -gt 0) {
         $out.registered = $queued.Count
     }
 }
-if ($m.runOnce) {
+# Only arm the run-once cleanup when the queue really kept an entry of ours. A run-once entry for
+# an empty manifest would start a program at sign-in to do nothing.
+if ($m.runOnce -and $out.registered -gt 0) {
     $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce'
     try {
         Set-ItemProperty -Path $key -Name 'POOF-PendingCleanup' -Value ([string]$m.runOnce) -ErrorAction Stop

@@ -211,12 +211,14 @@ body { display: flex; flex-direction: column; overflow: hidden; }
   color: var(--dim); font-weight: 700;
 }
 .rows { flex: 1; overflow: auto; padding: 0 10px 12px; }
-.rows::-webkit-scrollbar { width: 10px; }
+.rows { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.28) rgba(255, 255, 255, 0.07); }
+.rows::-webkit-scrollbar { width: 12px; }
 /* A thumb alone at the edge of a list reads as a stray mark, not as a scrollbar - which is
  * exactly how it was read in a right-to-left frame, where the bar sits on the left. The track
  * makes it a rail, so it can only be read as a scrollbar. */
 .rows::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.05); border-radius: 99px; margin: 4px 0; }
-.rows::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 99px; border: 3px solid transparent; background-clip: content-box; }
+.rows::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.3); border-radius: 99px; border: 3px solid transparent; background-clip: content-box; }
+.rows::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.45); }
 
 .row {
   display: grid; grid-template-columns: 1fr 118px 84px; gap: 12px;
@@ -269,10 +271,9 @@ body { display: flex; flex-direction: column; overflow: hidden; }
   animation: rise 0.3s var(--ease) both;
 }
 .detail .big {
-  width: 66px; height: 66px; border-radius: 18px; overflow: hidden;
+  width: 66px; height: 66px; overflow: visible;
   display: flex; align-items: center; justify-content: center;
-  font-size: 19px; font-weight: 800; color: #12101f;
-  margin-bottom: 16px; box-shadow: 0 14px 30px rgba(0, 0, 0, 0.34);
+  margin-bottom: 16px;
 }
 .detail .big img { width: 100%; height: 100%; object-fit: contain; }
 .detail h2 { font-size: 17.5px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.3; }
@@ -477,6 +478,8 @@ body.scrolling .plog .l { animation: none !important; }
 .tile .bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, rgba(255,196,173,0.9), rgba(240,150,127,0.9)); transition: width 0.4s var(--ease); }
 
 .sweep-list { flex: 1; min-height: 0; overflow: auto; padding-right: 4px; position: relative; }
+.sw-path { font-size: 10px; color: #8d87a8; direction: ltr; text-align: left; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 8px; }
+.sw-owner { font-size: 9.5px; font-weight: 800; letter-spacing: 0.04em; color: #cfc9ea; background: rgba(140, 120, 255, 0.16); border: 1px solid rgba(140, 120, 255, 0.24); border-radius: 7px; padding: 2px 7px; margin-right: 7px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
 .sweep-list::-webkit-scrollbar { width: 10px; }
 .sweep-list::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.05); border-radius: 99px; margin: 4px 0; }
 .sweep-list::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 99px; border: 3px solid transparent; background-clip: content-box; }

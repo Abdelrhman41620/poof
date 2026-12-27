@@ -59,6 +59,9 @@ function getWorker() {
       if (win) win.webContents.send('plan:event', msg.event);
       return;
     }
+    // A cancel acknowledgement is not the job's answer: the job still ends on its own, with
+    // whatever it had done when the stop landed.
+    if (msg.cancelAck) return;
     const job = jobs.get(msg.id);
     if (!job) return;
     if (msg.sweepProgress) {
@@ -82,9 +85,11 @@ function getWorker() {
   return worker;
 }
 
+let activeJobId = null;
 function runJob(type, payload, timeoutMs = 300000) {
   return new Promise((resolve, reject) => {
     const id = ++workerSeq;
+    activeJobId = id;
     jobs.set(id, { resolve, reject });
     const timer = setTimeout(() => {
       if (jobs.has(id)) { jobs.delete(id); reject(new Error('job timed out')); cancelWorker(); }
@@ -101,7 +106,9 @@ function runJob(type, payload, timeoutMs = 300000) {
  */
 function sendCancel() {
   if (!worker) return;
-  try { worker.postMessage({ type: 'cancel' }); } catch (_) {}
+  // The id travels with the cancel. A stop pressed for one run used to land on the next one,
+  // because the message arrived after a new job had already registered itself as cancellable.
+  try { worker.postMessage({ type: 'cancel', id: activeJobId }); } catch (_) {}
 }
 
 function requestCancel(graceMs = 20000) {
@@ -252,14 +259,25 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
   if (!isWin) throw new Error('not windows');
   const items = Array.isArray(payload.items) ? payload.items : [];
   const g = await guard.check(true);
-  if (g.running) return { blocked: true, reason: guard.blockedMessage(g), guard: g };
+  // A sweep of caches and leftovers has nothing to do with the game. Only a ticked item that is
+  // Riot's own is held back, and it is named.
+  const riotItems = g.active ? items.filter((i) => i.path && guard.isRiotPath(i.path)) : [];
+  if (g.active && riotItems.length && riotItems.length === items.length) {
+    return { blocked: true, reason: guard.blockedMessage(g), guard: g };
+  }
   const confirmedDanger = !!(payload.options && payload.options.confirmedDanger === true);
-  const usable = items.filter((i) => !(i.risk === 'danger' && !confirmedDanger));
-  const refusedDanger = items.length - usable.length;
+  // Held back for the guard: named in the result, never dropped in silence.
+  const riotHeld = riotItems.map((i) => ({ id: i.id, name: i.name, path: i.path, reason: guard.blockedMessage(g) }));
+  const usable = items
+    .filter((i) => !riotItems.includes(i))
+    .filter((i) => !(i.risk === 'danger' && !confirmedDanger));
+  const refusedDanger = items.length - usable.length - riotHeld.length;
   const uninstallItems = usable.filter((i) => i.action === 'uninstall');
   const pathItems = usable.filter((i) => i.action === 'delete-path' && i.path);
   const keyItems = usable.filter((i) => i.action === 'delete-key' && i.key);
   const startItems = usable.filter((i) => i.action === 'delete-startup-value');
+  const svcItems = usable.filter((i) => i.action === 'delete-service' && i.serviceName);
+  const taskItems = usable.filter((i) => i.action === 'delete-task' && i.taskName);
   const plan = {
     app: { id: 'sweep', name: 'Sweep', version: '', installLocation: '', keyPath: '' },
     createdAt: new Date().toISOString(),
@@ -302,6 +320,24 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
       }))
     });
   }
+  if (svcItems.length) {
+    plan.steps.push({
+      id: 'services',
+      kind: 'delete-service',
+      label: 'Sweep',
+      selected: true,
+      items: svcItems.map((i) => ({ cleanId: i.cleanId || ('s:' + i.serviceName), name: i.serviceName, selected: true }))
+    });
+  }
+  if (taskItems.length) {
+    plan.steps.push({
+      id: 'tasks',
+      kind: 'delete-task',
+      label: 'Sweep',
+      selected: true,
+      items: taskItems.map((i) => ({ cleanId: i.cleanId || ('t:' + (i.taskPath || '') + i.taskName), name: i.taskName, path: i.taskPath || '\\', selected: true }))
+    });
+  }
   if (startItems.length) {
     plan.steps.push({
       id: 'startup',
@@ -314,21 +350,50 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
       }))
     });
   }
+  // An app row in the Sweep is not cleanable here, and it is not silently dropped either: the
+  // rows come back by id so the screen can take him to the removal that can actually do it.
+  const appsToRemove = uninstallItems.map((i) => ({ id: i.appId || i.id, name: i.name }));
   if (!plan.steps.length) {
-    return { blocked: false, counts: { deleted: 0, quarantined: 0, failed: 0 }, bytesFreed: 0, skippedUninstall: uninstallItems.length, refusedDanger };
+    return {
+      blocked: false, counts: { deleted: 0, quarantined: 0, failed: 0 }, bytesFreed: 0,
+      appsToRemove, skippedUninstall: appsToRemove.length, refusedDanger, guardHeld: riotHeld
+    };
   }
   const elev = await elevate.detect();
-  const result = await runJob('execute-plan', {
+  let result = await runJob('execute-plan', {
     plan,
     selfDir: app.getAppPath(),
     isAdmin: !!(elev && elev.isAdmin),
     apps: appListForGuard(payload.apps)
   }, 3600000);
-  const rep = writeReport(result, plan);
-  result.report = rep;
-  result.log = runlog.writeRun('sweep-clean', plan, result);
-  result.skippedUninstall = uninstallItems.length;
+  // Whatever came back, it is an object by the time anything is written on it. A run that
+  // answered with nothing is reported as a run that returned no detail, not as a TypeError the
+  // person sees instead of a report.
+  if (!result || typeof result !== 'object') {
+    result = {
+      app: plan.app,
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      steps: [],
+      counts: { deleted: 0, quarantined: 0, pending: 0, refused: 0, failed: 0, keys: 0, processes: 0, services: 0, tasks: 0, startup: 0, shortcuts: 0 },
+      bytesFreed: 0,
+      aborted: true,
+      executorReturnedNothing: true
+    };
+  }
+  // The report is evidence, not a step in the run: if writing it fails, the run still has an
+  // answer, and the failure is named on the result instead of thrown away as a crash.
+  try {
+    result.report = writeReport(result, plan);
+  } catch (e) {
+    result.report = null;
+    result.reportError = String((e && e.message) || e);
+  }
+  try { result.log = runlog.writeRun('sweep-clean', plan, result); } catch (_) { result.log = null; }
+  result.skippedUninstall = appsToRemove.length;
+  result.appsToRemove = appsToRemove;
   result.refusedDanger = refusedDanger;
+  if (riotHeld.length) result.guardHeld = riotHeld;
   return result;
 });
 
@@ -417,8 +482,19 @@ ipcMain.handle('files:delete', async (_e, payload = {}) => {
   const list = Array.isArray(payload.paths) ? payload.paths : [];
   if (!list.length) return { ok: false, items: [], error: 'nothing was chosen' };
   const g = await guard.check(true);
-  if (g.running) return { blocked: true, reason: guard.blockedMessage(g), guard: g, items: [] };
-  return deleteTargets(list);
+  // One folder he chose is not the game. Only Riot's own paths are held back, and each one that
+  // is says why; the rest of the list is deleted as asked.
+  const held = g.active ? list.filter((p) => guard.isRiotPath(p)) : [];
+  const allowed = held.length ? list.filter((p) => !guard.isRiotPath(p)) : list;
+  if (!allowed.length) {
+    return { ok: false, blocked: true, reason: guard.blockedMessage(g), guard: g, items: held.map((p) => ({ path: p, status: 'refused', reason: guard.blockedMessage(g) })) };
+  }
+  const out = await deleteTargets(allowed);
+  if (held.length) {
+    out.items = (out.items || []).concat(held.map((p) => ({ path: p, status: 'refused', reason: guard.blockedMessage(g) })));
+    out.guardHeld = held;
+  }
+  return out;
 });
 
 /* ---------------- the small window Explorer opens ----------------
@@ -491,8 +567,9 @@ async function quickPayload() {
 ipcMain.handle('quick:targets', async () => quickPayload());
 ipcMain.handle('quick:delete', async () => {
   const g = await guard.check(true);
-  if (g.running) return { blocked: true, reason: guard.blockedMessage(g) };
-  const r = await deleteTargets(quickList);
+  const list = quickList.filter((p) => !(g.active && guard.isRiotPath(p)));
+  if (!list.length && quickList.length) return { blocked: true, reason: guard.blockedMessage(g) };
+  const r = await deleteTargets(list);
   quickList = [];
   return r;
 });
@@ -691,16 +768,63 @@ ipcMain.handle('plan:build', async (_e, payload = {}) => {
   });
 });
 
+/* A record whose program is gone still has its uninstall entry. Removing that entry is the only
+ * honest action left, and it is built here rather than in the page so it goes through the same
+ * executor, the same registry backup and the same verification as everything else. No restore
+ * point: it changes one key and nothing on disk. */
+ipcMain.handle('plan:remove-entry', async (_e, entry = {}) => {
+  if (!isWin) throw new Error('not windows');
+  const key = String((entry && entry.keyPath) || '').trim();
+  if (!key) return { ok: false, empty: true, reason: 'this entry has no registry key to remove' };
+  const plan = {
+    app: { id: (entry && entry.id) || 'entry', name: (entry && entry.name) || '', installLocation: '', keyPath: key },
+    createdAt: new Date().toISOString(),
+    steps: [{
+      id: 'registry', kind: 'delete-registry', label: 'Remove the entry', selected: true,
+      items: [{ cleanId: 'k:' + key, key, view: 'auto', risk: 'ok', selected: true }]
+    }],
+    totals: {},
+    warnings: [],
+    options: { restorePoint: false, registryBackup: true, quarantine: false, stopProcesses: false, deferToReboot: false, runUninstaller: false }
+  };
+  const elev = await elevate.detect();
+  const result = await runJob('execute-plan', {
+    plan,
+    selfDir: app.getAppPath(),
+    isAdmin: !!(elev && elev.isAdmin),
+    apps: appListForGuard([])
+  }, 120000);
+  try { result.report = writeReport(result, plan); } catch (_) {}
+  return result;
+});
+
 ipcMain.handle('plan:execute', async (_e, payload = {}) => {
   if (!isWin) throw new Error('not windows');
+  const plan = payload.plan;
+  // The guard only stands down for work that collides with the game: stopping processes, or
+  // touching Riot's own files. Removing something unrelated while Valorant is open is allowed,
+  // and the answer to an app removal is never a modal about a game he is not playing.
   const g = await guard.check(true);
-  if (g.running) {
+  const targets = [];
+  for (const step of ((plan && plan.steps) || [])) {
+    for (const it of (step.items || [])) if (it.path) targets.push(it.path);
+  }
+  if (g.active && guard.conflicts(targets)) {
     return { blocked: true, reason: guard.blockedMessage(g), guard: g };
   }
-  const plan = payload.plan;
   const options = payload.options || {};
   for (const step of plan.steps) {
     if (options[step.id] === false) step.selected = false;
+  }
+  // Nothing ticked means nothing to do: no restore point, no run, and a reason the screen can
+  // say. A restore point for a run that removes nothing costs him a checkpoint for nothing.
+  const live = (plan.steps || []).filter((s) => s.selected !== false && (!s.items || s.items.some((i) => i.selected !== false)));
+  if (!live.length) {
+    return {
+      ok: false, empty: true,
+      reason: 'there is nothing ticked in this plan, so nothing was started and no restore point was made',
+      counts: { deleted: 0, quarantined: 0, failed: 0, pending: 0, refused: 0 }, bytesFreed: 0
+    };
   }
   if (options.restorePoint === false) plan.options.restorePoint = false;
   if (options.quarantine === false) plan.options.quarantine = false;
@@ -765,6 +889,20 @@ function applyShellSettings(s0) {
 ipcMain.handle('firmware:info', async () => (isWin ? firmware.info() : { error: 'not windows' }));
 ipcMain.handle('firmware:reboot', async () => (isWin ? firmware.rebootToFirmware() : { rebooted: false, message: 'not windows' }));
 
+/* A plain Windows restart, for the one case where POOF is the reason to restart: files it had to
+ * leave for Windows to delete. It is only reachable from the banner that appears when such a
+ * queue exists, and the person presses it. */
+ipcMain.handle('power:restart', async () => {
+  if (!isWin) return { started: false, message: 'not windows' };
+  try {
+    const r = await runExe('shutdown.exe', ['/r', '/t', '0'], { timeout: 20000 });
+    const ok = r && (r.code === 0 || r.code === 1116 || r.code === 1190);
+    return { started: !!ok, code: r && r.code, output: String((r && r.out) || '').slice(-300) };
+  } catch (e) {
+    return { started: false, message: String((e && e.message) || e) };
+  }
+});
+
 ipcMain.handle('quarantine:list', async () => (isWin ? quarantine.listBatches() : []));
 ipcMain.handle('quarantine:restore', async (_e, id) => quarantine.restoreBatch(id));
 ipcMain.handle('quarantine:purge', async (_e, id) => quarantine.purgeBatch(id));
@@ -801,7 +939,9 @@ ipcMain.handle('tools:pending', async () => (isWin ? pending.list() : { count: 0
 ipcMain.handle('tools:pending-clear', async (_e, opts = {}) => {
   if (!isWin) return { ok: false, error: 'not windows' };
   const scope = (opts && opts.scope) || 'own';
-  if (scope === 'all') return pending.clearAll();
+  // There is no machine-wide clear: emptying PendingFileRenameOperations also throws away
+  // servicing work Windows and drivers queued, and that is not POOF's to discard.
+  if (scope === 'all') return { ok: false, removed: 0, scope: 'all', error: 'POOF only clears the entries it queued itself' };
   if (Array.isArray(opts && opts.paths) && opts.paths.length) return pending.clear(opts.paths);
   return pending.clearOwn();
 });
@@ -1051,7 +1191,10 @@ async function selftestChecks(out, push) {
       const r10 = await Promise.race([pending, timeout]);
       const took = Date.now() - started;
       if (r10 && r10.timedOut) push('worker-cancel', false, 'the executor did not answer within 20s of the cancel');
-      else push('worker-cancel', !!r10 && r10.blocked === 'uninstaller' && took < 6000, 'blocked=' + (r10 && r10.blocked) + ' took=' + took + 'ms');
+      else push('worker-cancel', !!r10 && r10.blocked === 'uninstaller' && took < 6000,
+        'blocked=' + (r10 && r10.blocked) + ' took=' + took + 'ms'
+        + ' keys=' + JSON.stringify(r10 && typeof r10 === 'object' ? Object.keys(r10) : typeof r10)
+        + ' aborted=' + (r10 && r10.aborted) + ' error=' + String((r10 && r10.error) || '').slice(0, 120));
     } catch (e) {
       // A rejected job still says what happened; a missing check says nothing at all.
       push('worker-cancel', false, 'the job was rejected: ' + ((e && e.message) || e));

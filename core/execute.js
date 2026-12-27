@@ -89,9 +89,8 @@ function sharedOwner(target0, plan, apps) {
   return null;
 }
 
-async function executeInner(plan, ctx = {}, onEvent = () => {}) {
-  const started = Date.now();
-  const result = {
+function newResult(plan) {
+  return {
     app: plan.app,
     startedAt: new Date().toISOString(),
     finishedAt: '',
@@ -105,6 +104,10 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
     bytesFreed: 0,
     aborted: false
   };
+}
+
+async function executeInner(plan, ctx = {}, onEvent = () => {}, result = newResult(plan)) {
+  const started = Date.now();
   const stepOf = (id, kind) => plan.steps.find((s) => s.kind === kind && (id === undefined || s.id === id));
   const selected = (step) => step && step.selected !== false;
   const push = (entry) => { result.steps.push(entry); onEvent({ kind: 'step', entry }); };
@@ -134,7 +137,18 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
     const st = await restore.status();
     let protection = st;
     if (!st.protectionEnabled) {
-      result.restorePoint = { created: false, verified: false, protectionEnabled: false, error: st.error || 'System Protection is off for the system drive.', needsEnable: true };
+      // Say which of the real reasons it is, because each one has a different answer: off for the
+      // drive, the service stopped, or switched off by group policy where nothing POOF does can
+      // turn it back on. The person gets both real choices either way.
+      const why = st.disabledByPolicy ? 'policy'
+        : (st.serviceState && /stop|disabled/i.test(st.serviceState)) ? 'service'
+          : 'off';
+      result.restorePoint = {
+        created: false, verified: false, protectionEnabled: false,
+        why, serviceState: st.serviceState || '', disabledByPolicy: !!st.disabledByPolicy,
+        error: st.error || 'System Protection is off for the system drive.',
+        needsEnable: why !== 'policy'
+      };
       push({ kind: 'restore-point', ok: false, message: result.restorePoint.error });
       result.blocked = 'restore-point';
       result.finishedAt = new Date().toISOString();
@@ -427,12 +441,34 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
     }
   }
 
+  // The queue is a delete at the next boot. A protected path never reaches it, whatever asked:
+  // this is the second refusal, and the one that decides what Windows does to the machine.
+  if (result.pendingReboot.length) {
+    const kept = [];
+    const blocked = [];
+    for (const f of result.pendingReboot) {
+      const g = safety.refuseForQueue(f);
+      if (g) blocked.push({ path: f, reason: g.reason }); else kept.push(f);
+    }
+    if (blocked.length) {
+      for (const b of blocked) push({ kind: 'path', path: b.path, status: 'refused', reason: b.reason });
+      result.counts.pending -= blocked.length;
+      result.counts.refused += blocked.length;
+      result.pendingRefused = (result.pendingRefused || []).concat(blocked);
+      onEvent({ kind: 'pending-refused', refused: blocked.length });
+    }
+    result.pendingReboot = kept;
+  }
+
   if (result.pendingReboot.length) {
     onEvent({ kind: 'phase', phase: 'pending' });
     paths.ensure();
-    const manifestFile = path.join(paths.base, 'pending-' + quarantine.newBatchId() + '.json');
+    // One operation, one manifest, one id: what POOF queued is found later from this record and
+    // not by comparing path strings against a machine-wide list.
+    const operation = 'op-' + quarantine.newBatchId();
+    const manifestFile = path.join(paths.base, 'pending-' + operation + '.json');
     const runOnce = `"${process.execPath}" --cleanup-pending "${manifestFile}"`;
-    require('fs').writeFileSync(manifestFile, JSON.stringify({ files: result.pendingReboot, runOnce }, null, 2), 'utf8');
+    require('fs').writeFileSync(manifestFile, JSON.stringify({ id: operation, at: new Date().toISOString(), files: result.pendingReboot, runOnce }, null, 2), 'utf8');
     const asked = result.pendingReboot.length;
     const res = await runJson('pending-delete.ps1', ['-ManifestPath', manifestFile], { timeout: 60000 });
     const registered = Math.max(0, Number((res && res.registered) || 0));
@@ -448,7 +484,10 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
     push({ kind: 'pending', asked, registered, runOnce: !!(res && res.runOnce), error: (res && res.error) || '' });
     // Remember what POOF queued, so clearing it later cannot take another program's entries.
     if (registered > 0) {
-      try { require('./pending').remember(result.pendingReboot.slice(0, registered)); } catch (_) {}
+      try {
+        const m = require('./pending').remember(result.pendingReboot.slice(0, registered));
+        result.pendingOperation = m ? m.id : '';
+      } catch (_) {}
     }
   }
 
@@ -476,9 +515,41 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
  * it ends: finished, blocked by the uninstaller, stopped by the user, or thrown. The early
  * returns used to skip this, which left the 24-hour limit at 0 after a blocked run.
  */
+/**
+ * A run the person stopped is a run that has an answer, even when stopping is what broke
+ * something on the way out: a killed child process, a file the delete could not finish. The
+ * partial result is the honest record of what had already happened, and without it the screen
+ * said "Cleaning failed" and no report was written at all - a stop he pressed looked like a
+ * crash. So an abort that throws still returns what it did, marked aborted.
+ */
+async function executeInnerSafe(plan, ctx = {}, onEvent = () => {}) {
+  const result = newResult(plan);
+  try {
+    return await executeInner(plan, ctx, onEvent, result);
+  } catch (e) {
+    if (ctx.shouldAbort && ctx.shouldAbort()) {
+      result.aborted = true;
+      result.error = String((e && e.message) || e);
+      // A stop that lands while a program's own uninstaller is in flight stops the removal at
+      // the uninstaller, and the result has to say so: the uninstaller was killed, nothing
+      // underneath it was force-deleted, and that is the blocked reason the screen reports.
+      const unStep = (plan.steps || []).find((st) => st.kind === 'run-uninstaller' || st.kind === 'run-msi');
+      if (unStep && !result.blocked) {
+        result.blocked = 'uninstaller';
+        result.blockedReason = 'The uninstaller was stopped, so nothing else was touched.';
+      }
+      result.finishedAt = new Date().toISOString();
+      result.durationMs = Date.now() - Date.parse(result.startedAt);
+      try { onEvent({ kind: 'done', result }); } catch (_) {}
+      return result;
+    }
+    throw e;
+  }
+}
+
 async function executePlan(plan, ctx = {}, onEvent = () => {}) {
   try {
-    return await executeInner(plan, ctx, onEvent);
+    return await executeInnerSafe(plan, ctx, onEvent);
   } finally {
     if (plan && plan.options && plan.options.restorePoint && !plan.options.skipRestorePoint) {
       try { await restore.restoreFrequency(); } catch (_) {}
