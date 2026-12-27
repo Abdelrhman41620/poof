@@ -714,7 +714,16 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
   emit('vendor-keys', '');
   try {
     const vendorStats = { keys: 0, withPath: 0, folderGone: 0, skippedInstalled: 0, offered: 0 };
-    const installedNames = (apps || []).map((a) => String(a && a.name || '').toLowerCase()).filter(Boolean);
+    // A vendor key is excused only by a program that is really on the disk. A leftover uninstall
+    // entry whose folder and uninstaller are both gone is a ghost, and a ghost must not hide a
+    // key: that is exactly how an orphan hides in the real world, and the case this stage exists
+    // for. So the excuse is checked against files, not against a name in the app list.
+    const liveNames = (apps || []).filter((a) => {
+      const loc = String(a && a.installLocation || '').replace(/["']/g, '').trim();
+      const un = String(a && a.uninstallString || '').replace(/^"|"$/g, '').trim();
+      const exe = (un.match(/^"?([^"]+?\.exe)"?/i) || [])[1] || '';
+      return (loc.length > 2 && exists(loc)) || (exe.length > 2 && exists(exe));
+    }).map((a) => String(a.name || '').toLowerCase()).filter(Boolean);
     // One PowerShell pass for all three hives. A call per key took minutes on a real machine and
     // made the stage look like a hang.
     let rows = [];
@@ -737,16 +746,19 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       const vendor = String(row.vendor || '');
       const lower = vendor.toLowerCase();
       if (!vendor) continue;
-      if (installedNames.some((n) => n === lower || (n.length > 3 && (n.includes(lower) || lower.includes(n))))) {
+      if (liveNames.some((n) => n === lower || (n.length > 3 && (n.includes(lower) || lower.includes(n))))) {
         vendorStats.skippedInstalled += 1;
-        if (vendorSkipped.length < 100) vendorSkipped.push({ key: row.key, why: 'installed', recorded: String(row.value || '') });
+        if (vendorSkipped.length < 100) vendorSkipped.push({ key: row.key, why: 'a program with this name is on the disk', recorded: String(row.value || '') });
         continue;
       }
       vendorStats.withPath += 1;
       const recorded = String(row.value || '').replace(/^"|"$/g, '').replace(/\\+$/, '').trim();
-      if (!recorded || recorded.length < 4) continue;
+      if (!recorded || recorded.length < 4) {
+        if (vendorSkipped.length < 100) vendorSkipped.push({ key: row.key, why: 'the recorded path is too short to be a folder', recorded });
+        continue;
+      }
       if (exists(recorded)) {
-        if (vendorSkipped.length < 100) vendorSkipped.push({ key: row.key, why: 'folder-exists', recorded });
+        if (vendorSkipped.length < 100) vendorSkipped.push({ key: row.key, why: 'the folder this key records is still on the disk', recorded });
         continue;
       }
       vendorStats.folderGone += 1;
