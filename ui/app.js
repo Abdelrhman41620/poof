@@ -1498,8 +1498,10 @@ function sweepRow(it) {
   // the review dialog either way.
   requestAnimationFrame(() => {
     if (!small.isConnected) return;
-    if (small.dataset.marker && small.scrollWidth > small.clientWidth + 1) small.textContent = sweepReason(it);
-    if (small.scrollWidth > small.clientWidth + 1) small.textContent = sweepReason(it, true);
+    // The confidence level stays in front however tight the row gets: it is the shortest part
+    // of the sentence and the part that says how much weight the rest deserves.
+    if (small.dataset.marker && small.scrollWidth > small.clientWidth + 1) small.textContent = confText + sweepReason(it);
+    if (small.scrollWidth > small.clientWidth + 1) small.textContent = confText + sweepReason(it, true);
   });
   row.appendChild(title);
   if (it.path) {
