@@ -126,6 +126,49 @@ jobs:
           Write-Host ("selftest checks: " + $json.checks.Count + ", failed: " + $failed.Count)
           if ($failed.Count) { throw "the upgraded app failed its selftest: $($failed | ConvertTo-Json -Compress)" }
 
+      - name: 'Case 1b - a machine with no POOF at all: he is deleting his install and starting clean'
+        shell: pwsh
+        run: |
+          # His next step is to remove what he has and install this build onto nothing. That path
+          # has to end with a working app too, and with a layout the updater can use.
+          $un = Get-ChildItem "C:\Program Files\POOF" -Filter "Uninstall*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($un) {
+            Write-Host ("uninstalling with " + $un.Name)
+            Start-Process -FilePath $un.FullName -ArgumentList "/S" -Wait
+            Start-Sleep -Seconds 8
+          } else { Write-Host "no uninstaller found, removing the folder" }
+          Get-Process POOF -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (Test-Path "C:\Program Files\POOF") { Remove-Item -Recurse -Force "C:\Program Files\POOF" -ErrorAction SilentlyContinue }
+          Write-Host ("POOF folder after removal: " + (Test-Path "C:\Program Files\POOF"))
+
+          $setup = Get-ChildItem build\POOF-Setup-*.exe | Select-Object -First 1
+          Write-Host ("installing clean: " + $setup.Name)
+          Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait
+          Start-Sleep -Seconds 6
+          $app = "C:\Program Files\POOF\resources\app"
+          foreach ($f in @("launcher.js", "current.json")) {
+            if (-not (Test-Path (Join-Path $app $f))) { throw "a clean install has no $f in resources\app" }
+          }
+          $pointer = Get-Content (Join-Path $app "current.json") -Raw | ConvertFrom-Json
+          $new = "${{ steps.ver.outputs.version }}"
+          Write-Host ("pointer: version " + $pointer.version + " previous '" + $pointer.previous + "'")
+          if ($pointer.version -ne $new) { throw "a clean install points at $($pointer.version), not $new" }
+          if ($pointer.previous) { throw "a clean install should have nothing to fall back to, got '$($pointer.previous)'" }
+          $versions = @(Get-ChildItem (Join-Path $app "versions") -Directory)
+          Write-Host ("versions on a clean install: " + (($versions | ForEach-Object { $_.Name }) -join ', '))
+          if ($versions.Count -ne 1) { throw "a clean install should have exactly one version folder, it has $($versions.Count)" }
+
+          $result = "$env:LOCALAPPDATA\POOF\selftest.json"
+          Remove-Item $result -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath "C:\Program Files\POOF\POOF.exe" -ArgumentList "--selftest" -PassThru
+          $deadline = (Get-Date).AddSeconds(150)
+          while (-not (Test-Path $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          if (-not (Test-Path $result)) { throw "the freshly installed app wrote no selftest result" }
+          $json = Get-Content $result -Raw | ConvertFrom-Json
+          $failed = @($json.checks | Where-Object { -not $_.ok })
+          Write-Host ("clean install selftest checks: " + $json.checks.Count + ", failed: " + $failed.Count)
+          if ($failed.Count) { throw "the freshly installed app failed its selftest: $($failed | ConvertTo-Json -Compress)" }
+
       - name: 'Case 2 - the update matrix: every way an update can end, on a real install'
         shell: pwsh
         run: |
