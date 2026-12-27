@@ -527,7 +527,10 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     // Every row that carries evidence of its own gets a score: the owner names a program, and an
     // item from one of the deeper stages names the file or key it was found by even when no
     // program owns it.
-    if ((entry.owner || entry.evidence || (entry.kind === 'cache' && entry.labelKey)) && (entry.path || entry.key || entry.serviceName || entry.taskName)) {
+    // A program row has no path and no key of its own: it is the program, and it is scored on its
+    // own record like every other row.
+    if ((entry.owner || entry.evidence || (entry.kind === 'cache' && entry.labelKey))
+      && (entry.path || entry.key || entry.serviceName || entry.taskName || entry.kind === 'unused-app')) {
       const ctx = {
         productName: entry.owner || entry.labelKey || '',
         publisher: '',
