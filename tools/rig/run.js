@@ -81,6 +81,21 @@ async function main() {
   // ever proven against `electron .`; the packaged build is a different process with different
   // paths, and a bug that only exists there would never have shown up.
   const installed = process.env.POOF_RIG_EXE || '';
+  // An upgrade, not a fresh install: his machine already ran 4.8.1, and the one-time notice only
+  // appears when the stored version differs from the build's. Writing 4.8.1 into the settings file
+  // is what makes this run start where his machine starts.
+  if (installed) {
+    try {
+      const dir = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'POOF') : path.join(require('os').tmpdir(), 'POOF');
+      fs.mkdirSync(dir, { recursive: true });
+      const f = path.join(dir, 'settings.json');
+      let cur = {};
+      try { cur = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (_) {}
+      cur.lastVersion = '4.8.1';
+      fs.writeFileSync(f, JSON.stringify(cur, null, 2));
+      say('upgrade simulation: settings.json lastVersion=4.8.1');
+    } catch (e) { say('upgrade simulation failed: ' + String((e && e.message) || e)); }
+  }
   const attempts = installed ? [
     { name: 'installed app', opts: { executablePath: installed, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'], env } }
   ] : [
