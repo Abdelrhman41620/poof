@@ -764,7 +764,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       if (msiNames === null) {
         msiNames = [];
         try {
-          const ms = await runJson('msi-names.ps1', [], { timeout: 60000 });
+          const ms = await runJson('msi-names.ps1', ['-Seconds', '8'], { timeout: 30000 });
           msiNames = (ms && Array.isArray(ms.names)) ? ms.names : [];
           vendorStats.msiNames = msiNames.length;
           if (ms && typeof ms.scanned === 'number') vendorStats.msiScanned = ms.scanned;
