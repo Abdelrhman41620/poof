@@ -1268,8 +1268,15 @@ async function main() {
       // what failed here the first time.
       require('child_process').execFileSync('curl.exe', ['-sSL', '-o', setup, sevenZipUrl], { timeout: 180000, windowsHide: true });
       if (!fs.existsSync(setup)) throw new Error('the installer did not download');
+      // Read the installer's signature before running it. The security module does not always load
+      // on a runner, and when it does not, Get-AuthenticodeSignature is simply not there: that is
+      // "could not check", not "unsigned", and the log has to say which, or a later run reads a
+      // module failure as a bad installer.
       let sig = 'unknown';
-      try { sig = String(ps(`(Get-AuthenticodeSignature '${setup}').Status`)).trim(); } catch (e) { sig = 'check failed: ' + String((e && e.message) || e).slice(0, 120); }
+      try {
+        const out = String(ps(`Import-Module Microsoft.PowerShell.Security -ErrorAction SilentlyContinue; try { (Get-AuthenticodeSignature '${setup}').Status } catch { 'unavailable: ' + $_.Exception.Message }`)).trim();
+        sig = out || 'unknown';
+      } catch (e) { sig = 'could not check: ' + String((e && e.message) || e).slice(0, 120); }
       say('REAL-INSTALL: signature ' + sig);
       ps(`Start-Process -FilePath '${setup}' -ArgumentList '/S' -Wait`);
       const installed = fs.existsSync('C:\\Program Files\\7-Zip\\7zFM.exe');

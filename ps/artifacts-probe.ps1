@@ -77,10 +77,18 @@ Add-Artefact 'msi-cache' "$env:WINDIR\Installer" 'installed package cache' {
 # 4. UserAssist: per-user record of what was launched, ROT13-encoded.
 Add-Artefact 'userassist' 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist' 'per-user launches' {
   param($p)
+  # Every launch record is a value under a Count key, and the count is the number of values
+  # there. Summed one property at a time: the earlier version added a whole property collection
+  # to a number, which throws on PowerShell and reported zero records on a machine that has them.
   $n = 0
   foreach ($k in @(Get-ChildItem -LiteralPath $p -ErrorAction SilentlyContinue)) {
     $count = Join-Path $k.PSPath 'Count'
-    $n += @(Get-ItemProperty -LiteralPath $count -ErrorAction SilentlyContinue).PSObject.Properties.Count
+    foreach ($o in @(Get-ItemProperty -LiteralPath $count -ErrorAction SilentlyContinue)) {
+      if (-not $o) { continue }
+      foreach ($prop in @($o.PSObject.Properties)) {
+        if ($prop.Name -notlike 'PS*') { $n++ }
+      }
+    }
   }
   @{ count = $n; newest = $null }
 }
