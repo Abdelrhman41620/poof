@@ -372,6 +372,8 @@ const STAGES = [
   { id: 'vendor-keys', label: 'Vendor keys' },
   { id: 'services', label: 'Services' },
   { id: 'tasks', label: 'Scheduled tasks' },
+  { id: 'drivers', label: 'Driver store' },
+  { id: 'providers', label: 'Event log' },
   { id: 'registry', label: 'Registry' },
   { id: 'drive', label: 'Whole drives' },
   { id: 'unused', label: 'Unused programs' }
@@ -992,6 +994,85 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     totals.deadTasks = dead;
   } catch (e) {
     errors.push('tasks: ' + String((e && e.message) || e));
+  }
+
+  /* ---- 4e. driver packages nothing points at ----
+   * The driver store keeps every package it was ever handed. One whose INF pnputil does not
+   * publish is not in use by anything Windows knows about, and it is a folder on the disk like
+   * any other leftover. */
+  emit('drivers', '');
+  try {
+    const res = await runJson('driver-store.ps1', [], { timeout: 120000 });
+    const arr = (res && Array.isArray(res.entries)) ? res.entries : [];
+    if (res && res.error) errors.push('driver store: ' + String(res.error));
+    let dead = 0;
+    for (const d of arr) {
+      if (shouldAbort() || overBudget()) return finish('stopped');
+      const p = String(d.path || '');
+      if (!p || !exists(p)) continue;
+      dead++;
+      emit('drivers', p);
+      push({
+        kind: 'orphan',
+        action: 'delete-path',
+        path: p,
+        name: d.name || path.basename(p),
+        detail: 'a driver package in the driver store that no installed driver points at',
+        bytes: Number(d.bytes) || 0,
+        files: 0,
+        risk: 'caution',
+        selected: false,
+        reason: 'the driver package ' + (d.name || p) + ' is in the store and pnputil publishes no driver from it',
+        i18n: { k: 'driver-orphan', pkg: d.name || path.basename(p) },
+        evidence: { inf: d.inf || '', published: (res && res.published) || 0 }
+      });
+    }
+    totals.deadDrivers = dead;
+    totals.driverStoreScanned = (res && res.scanned) || 0;
+  } catch (e) {
+    errors.push('driver store: ' + String((e && e.message) || e));
+  }
+
+  /* ---- 4f. event-log providers whose binary is gone ----
+   * The registration outlives the DLL that formatted its messages. Only a provider whose file is
+   * a real path outside the Windows folder and is missing counts; a Windows component is never
+   * ours to judge. */
+  emit('providers', '');
+  try {
+    const res = await runJson('event-providers.ps1', [], { timeout: 90000 });
+    const arr = (res && Array.isArray(res.entries)) ? res.entries : [];
+    if (res && res.error) errors.push('event log: ' + String(res.error));
+    const WIN = String(process.env.SystemRoot || 'C:\\Windows').toLowerCase();
+    let dead = 0;
+    for (const e of arr) {
+      if (shouldAbort() || overBudget()) return finish('stopped');
+      const file = String(e.file || '');
+      if (!file || !file.toLowerCase().endsWith('.dll')) continue;
+      if (file.toLowerCase().startsWith(WIN)) continue;
+      if (e.exists) continue;
+      dead++;
+      const key = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WINEVT\\Publishers\\' + e.guid;
+      emit('providers', e.name || e.guid);
+      push({
+        kind: 'registry',
+        action: 'delete-key',
+        key,
+        name: e.name || e.guid,
+        owner: e.name || e.guid,
+        detail: 'the event-log provider is registered and the file it formats its messages from is not on the disk',
+        bytes: 0,
+        files: 0,
+        risk: 'caution',
+        selected: false,
+        reason: 'the event-log provider ' + (e.name || e.guid) + ' names ' + file + ', which is not on the disk',
+        i18n: { k: 'provider-orphan', file, provider: e.name || e.guid },
+        evidence: { file, guid: e.guid }
+      });
+    }
+    totals.deadProviders = dead;
+    totals.providersScanned = (res && res.scanned) || 0;
+  } catch (e) {
+    errors.push('event log: ' + String((e && e.message) || e));
   }
 
   /* ---- 5. dead registry entries ---- */
