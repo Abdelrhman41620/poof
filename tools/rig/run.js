@@ -104,6 +104,25 @@ async function main() {
         });
         page.on('pageerror', (e) => { try { say('window error: ' + String((e && e.message) || e).slice(0, 400)); } catch (_) {} });
         say('launch ok: ' + a.name);
+        // A new build says once what changed. Frame it, then close it: the rest of the run has to
+        // be the app, not a notice sitting over every screen.
+        try {
+          await page.waitForTimeout(1200);
+          const notice = await page.evaluate(() => {
+            const b = document.getElementById('whatsnew');
+            if (!b || b.hidden) return null;
+            return { version: b.dataset.version || '', text: (b.textContent || '').trim().slice(0, 300), button: !!document.getElementById('whatsnewOk') };
+          }).catch(() => null);
+          if (notice) {
+            say('whatsnew: ' + JSON.stringify(notice));
+            if (!/\u0635\u0644\u0627\u062d\u064a\u0627\u062a|administrator rights/i.test(notice.text)) {
+              report.failures.push({ step: '00-whatsnew', error: 'the first-start notice does not say the build now runs with the rights it needs: ' + JSON.stringify(notice) });
+            }
+            await shot('00-whatsnew', 'the first start of a new build: one sentence about the rights it now has');
+            await page.evaluate(() => { const b = document.getElementById('whatsnewOk'); if (b) b.click(); });
+            await page.waitForTimeout(500);
+          }
+        } catch (_) {}
         break;
       }
       launchErrors.push({ attempt: a.name, error: 'no window' });
@@ -777,6 +796,19 @@ async function main() {
     try {
       await view('sweep');
       await page.waitForTimeout(1200);
+      // He must not learn that protection is off by being refused: the sweep page says it first,
+      // with the two choices, and this frame is that page.
+      try {
+        const strip = await page.evaluate(() => {
+          const s0 = document.querySelector('.protect-strip');
+          if (!s0) return null;
+          return { text: (s0.textContent || '').trim().slice(0, 300), buttons: Array.from(s0.querySelectorAll('.btn')).map((b) => (b.textContent || '').trim()), off: s0.dataset.protection || '' };
+        }).catch(() => null);
+        say('protect strip: ' + JSON.stringify(strip));
+        if (!strip) report.failures.push({ step: '19b-protect-strip', error: 'the sweep page does not say, before he presses, that System Protection is off and what that costs' });
+        else if (strip.buttons.length < 2) report.failures.push({ step: '19b-protect-strip', error: 'the sweep page says protection is off but offers no choice: ' + JSON.stringify(strip.buttons) });
+        await shot('19c-protect-strip', 'the sweep page before he presses: protection is off, what that means, and the two choices');
+      } catch (e) { report.failures.push({ step: '19b-protect-strip', error: String((e && e.message) || e) }); }
       const tiles = await page.evaluate(async () => {
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         const tilesNow = () => Array.from(document.querySelectorAll('.tile'));

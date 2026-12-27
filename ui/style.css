@@ -655,6 +655,28 @@ img, svg { -webkit-user-drag: none; }
 .banner .txt span { display: block; color: #e6cfa8; margin-top: 2px; }
 .banner .btn { flex: 0 0 auto; }
 
+/* The first start of a new build: one sentence about what changed, dismissible, above everything. */
+.banner.whatsnew {
+  border-color: rgba(140, 200, 255, 0.28);
+  background: rgba(140, 200, 255, 0.09);
+  color: #bcd9f7;
+}
+.banner.whatsnew .txt span { color: #a9c6e2; }
+
+/* The second net, said on the sweep page before he presses: what is off, what that costs,
+   and the two choices, side by side. */
+.protect-strip {
+  display: flex; align-items: center; gap: 14px;
+  margin: 0 0 12px; padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(242, 194, 123, 0.3);
+  background: rgba(242, 194, 123, 0.09);
+  color: var(--warn);
+}
+.protect-strip .txt { flex: 1 1 auto; min-width: 0; font-size: 12px; line-height: 1.55; }
+.protect-strip .txt b { display: block; font-size: 12.6px; }
+.protect-strip .txt span { display: block; color: #e6cfa8; margin-top: 3px; }
+
 /* Narrow windows: the three columns stop fighting for room. The detail panel goes first,
    then the rail collapses to icons, so the page he is reading keeps its width. */
 @media (max-width: 1180px) {

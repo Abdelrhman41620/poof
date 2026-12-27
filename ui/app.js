@@ -33,6 +33,7 @@ const S = {
   plan: null,
   running: false,
   admin: false,
+  skipRestorePoint: false,
   settings: { language: 'en', animations: true, deleteMode: 'quarantine7', restorePoint: true, registryBackup: true, confirmRisky: true, startWithWindows: false, tray: true, quarantineDir: '' },
   tools: { startup: null, services: null, tasks: null, quarantine: null },
   sweep: {
@@ -1230,6 +1231,41 @@ function renderSweep(main) {
     act.appendChild(go);
   }
   hero.appendChild(act);
+
+  // Before he presses, not after: what the second net is, and the two choices, on the page.
+  if (S.restoreStatus && S.restoreStatus.protectionEnabled === false) {
+    const strip = el('div', 'protect-strip');
+    strip.dataset.protection = 'off';
+    const why = el('div', 'txt');
+    why.appendChild(el('b', '', t('System Protection is off on this PC, so no restore point can be made before a sweep.')));
+    why.appendChild(el('span', '', S.skipRestorePoint
+      ? t('This sweep will run with Quarantine only: what it takes sits in Quarantine for 7 days and can be put back.')
+      : t('POOF will not delete anything until you choose: turn protection on, or run with Quarantine only.')));
+    strip.appendChild(why);
+    const choices = el('div');
+    choices.style.cssText = 'display:flex;gap:8px';
+    const on = el('button', 'btn primary');
+    on.appendChild(el('span', '', t('Turn it on and sweep')));
+    on.onclick = async () => {
+      on.disabled = true;
+      const r = await api.restore.enable();
+      if (r && r.ok) {
+        S.skipRestorePoint = false;
+        api.restore.status().then((x) => { S.restoreStatus = x || S.restoreStatus; renderMain(); renderDetail(); }).catch(() => {});
+        await startSweep();
+      } else {
+        on.disabled = false;
+        toast((r && r.error) || t('Windows refused to turn it on'));
+      }
+    };
+    choices.appendChild(on);
+    const only = el('button', 'btn');
+    only.appendChild(el('span', '', t('Quarantine only')));
+    only.onclick = () => { S.skipRestorePoint = true; renderMain(); renderDetail(); };
+    choices.appendChild(only);
+    strip.appendChild(choices);
+    wrap.appendChild(strip);
+  }
   wrap.appendChild(hero);
 
   const tiles = el('div', 'tiles');
@@ -1926,7 +1962,7 @@ async function cleanSweep(opts = {}) {
     const r = await api.sweep.clean(items, {
       // A sweep run always takes a restore point and always quarantines, whatever his settings
       // say: it deletes on one press, so the net is not optional.
-      restorePoint: opts.skipRestorePoint ? false : (auto ? true : S.settings.restorePoint),
+      restorePoint: (opts.skipRestorePoint || S.skipRestorePoint) ? false : (auto ? true : S.settings.restorePoint),
       quarantine: auto ? true : S.settings.deleteMode !== 'delete',
       confirmedDanger
     }, S.apps);
@@ -2512,6 +2548,15 @@ async function openRestorePoints() {
 }
 
 async function saveSettings() {
+  // The first start of a new build says once, in his words, what changed for him. He judged the
+  // last one in the first minute; the sentence he is looking for should be there in that minute.
+  const seenVersion = String(S.settings.lastVersion || '');
+  const nowVersion = String((api.info && (await api.info()).version) || '');
+  if (nowVersion && seenVersion !== nowVersion) {
+    S.settings.lastVersion = nowVersion;
+    if (api.settings) api.settings.set(S.settings).catch(() => {});
+    showWhatsNew(nowVersion);
+  }
   document.body.classList.toggle('no-anim', !S.settings.animations);
   applyDirection();
   if (api.settings) await api.settings.set(S.settings);
@@ -3391,6 +3436,23 @@ function setAdmin(ok) {
     const r = await api.admin.relaunch();
     if (r && r.declined) toast('Windows did not grant administrator rights');
   };
+}
+
+function showWhatsNew(version) {
+  const box = document.getElementById('whatsnew');
+  if (!box) return;
+  box.innerHTML = '';
+  box.dataset.version = version;
+  box.hidden = false;
+  const txt = el('div', 'txt');
+  txt.appendChild(el('b', '', t('POOF {v}', { v: version })));
+  txt.appendChild(el('span', '', t('This build runs with the administrator rights it needs. That is what was missing: removing a program, deleting a file and the restart all need them.')));
+  box.appendChild(txt);
+  const ok = el('button', 'btn primary');
+  ok.id = 'whatsnewOk';
+  ok.appendChild(el('span', '', t('Got it')));
+  ok.onclick = () => { box.hidden = true; box.innerHTML = ''; };
+  box.appendChild(ok);
 }
 
 async function boot() {
