@@ -720,7 +720,10 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     let rows = [];
     try {
       const res = await runJson('vendor-keys.ps1', [], { timeout: 120000 });
-      rows = Array.isArray(res) ? res : [];
+      // The script reports how many keys it walked as well as what it found, so a short list can
+      // be told apart from a broken enumeration.
+      rows = Array.isArray(res) ? res : (res && Array.isArray(res.rows) ? res.rows : []);
+      if (res && !Array.isArray(res) && typeof res.scanned === 'number') vendorStats.scanned = res.scanned;
     } catch (e) {
       errors.push('vendor keys: ' + String((e && e.message) || e));
       rows = [];

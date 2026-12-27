@@ -1,15 +1,17 @@
 # Every vendor key that records where its program lived, in one fast pass.
-# The cmdlet version of this (Get-ChildItem + Get-ItemProperty per key) took tens of seconds on a
-# machine with a few hundred vendor keys, which is why the sweep never reached the end of this
-# stage. This walks the same keys through the .NET registry API: same data, milliseconds.
+# Walks the three hives through the .NET registry API (the cmdlet version took tens of seconds),
+# expands environment variables in the value, and refuses values that are lists rather than a
+# single folder - a PATH-style string with semicolons is not an install location.
 $ErrorActionPreference = 'SilentlyContinue'
 $names = @('installpath', 'install dir', 'installdir', 'installdirectory', 'path', 'apppath', 'exepath', 'location')
+$skipKeys = @('defaultuserenvironment', 'sessions', 'environment', 'terminal server', 'windows nt')
 $hives = @(
     @{ reg = 'HKLM\SOFTWARE'; root = 'LocalMachine'; sub = 'SOFTWARE' },
     @{ reg = 'HKLM\SOFTWARE\WOW6432Node'; root = 'LocalMachine'; sub = 'SOFTWARE\WOW6432Node' },
     @{ reg = 'HKCU\SOFTWARE'; root = 'CurrentUser'; sub = 'SOFTWARE' }
 )
-$out = @()
+$rows = @()
+$scanned = 0
 foreach ($h in $hives) {
     $base = $null
     try { $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($h.root, 'Default') } catch { continue }
@@ -18,19 +20,27 @@ foreach ($h in $hives) {
     try { $root = $base.OpenSubKey($h.sub) } catch { $root = $null }
     if (-not $root) { continue }
     foreach ($name in $root.GetSubKeyNames()) {
+        $scanned++
+        if ($skipKeys -contains $name.ToLowerInvariant()) { continue }
         $k = $null
         try { $k = $root.OpenSubKey($name) } catch { $k = $null }
         if (-not $k) { continue }
         $hitName = $null; $hitValue = $null
         foreach ($vn in $k.GetValueNames()) {
             if ($names -notcontains $vn.ToLowerInvariant()) { continue }
-            $v = [string]$k.GetValue($vn, $null, 'DoNotExpandEnvironmentNames')
-            if ($v -and $v.Length -gt 3) { $hitName = $vn; $hitValue = $v; break }
+            $raw = [string]$k.GetValue($vn, $null, 'DoNotExpandEnvironmentNames')
+            if (-not $raw -or $raw.Length -lt 4) { continue }
+            if ($raw.Contains(';')) { continue }
+            $expanded = $raw
+            try { $expanded = [Environment]::ExpandEnvironmentVariables($raw) } catch { }
+            if ($expanded.Contains('%')) { continue }
+            if ($expanded.Contains(';')) { continue }
+            $hitName = $vn; $hitValue = $expanded; break
         }
         $k.Close()
         if (-not $hitValue) { continue }
-        $out += [ordered]@{ hive = $h.reg; key = $h.reg + '\' + $name; vendor = $name; valueName = $hitName; value = $hitValue }
+        $rows += [ordered]@{ hive = $h.reg; key = $h.reg + '\' + $name; vendor = $name; valueName = $hitName; value = $hitValue }
     }
     $root.Close(); $base.Close()
 }
-ConvertTo-Json -InputObject @($out) -Compress -Depth 3
+ConvertTo-Json -InputObject ([ordered]@{ scanned = $scanned; rows = @($rows) }) -Compress -Depth 4
