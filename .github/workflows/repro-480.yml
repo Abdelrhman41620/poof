@@ -98,16 +98,32 @@ jobs:
           } else { Write-Host "version on disk: NO package.json - the app folder is not an app" }
           Write-Host ("POOF.exe: " + (Test-Path 'C:\Program Files\POOF\POOF.exe'))
           Write-Host ("uninstall entry: " + (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'))
+          # What the swap threw away: the installer's app folder had 644 files, the update zip
+          # carries 87. This says which files, by folder, so the difference is a fact.
+          $old = "C:\Program Files\POOF\resources\app.old"
+          if (Test-Path $old) {
+            $oldTop = Get-ChildItem $old -Directory | ForEach-Object { "{0}={1}" -f $_.Name, @(Get-ChildItem $_.FullName -Recurse -File).Count }
+            Write-Host ("app.old by folder: " + ($oldTop -join ' '))
+            $newTop = Get-ChildItem $app -Directory | ForEach-Object { "{0}={1}" -f $_.Name, @(Get-ChildItem $_.FullName -Recurse -File).Count }
+            Write-Host ("app by folder: " + ($newTop -join ' '))
+            $missing = @(Get-ChildItem $old -Recurse -File | ForEach-Object { $_.FullName.Substring($old.Length + 1) } | Where-Object { -not (Test-Path (Join-Path $app $_)) })
+            Write-Host ("files the update removed: " + $missing.Count + " - first: " + (($missing | Select-Object -First 8) -join ', '))
+          }
           Get-Process POOF -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep -Seconds 2
           $result = Join-Path $env:LOCALAPPDATA 'POOF\selftest.json'
           Remove-Item $result -ErrorAction SilentlyContinue
-          $p = Start-Process -FilePath "C:\Program Files\POOF\POOF.exe" -ArgumentList "--selftest" -PassThru -ErrorAction SilentlyContinue
+          $log = Join-Path $env:RUNNER_TEMP 'poof-electron.log'
+          $env:ELECTRON_ENABLE_LOGGING = '1'
+          $p = Start-Process -FilePath "C:\Program Files\POOF\POOF.exe" -ArgumentList @('--selftest', '--enable-logging', "--log-file=$log") -PassThru -ErrorAction SilentlyContinue
           if ($p) {
-            $deadline = (Get-Date).AddSeconds(60)
+            $deadline = (Get-Date).AddSeconds(90)
             while (-not (Test-Path $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
             $alive = @(Get-Process POOF -ErrorAction SilentlyContinue).Count
             Write-Host ("after the update, POOF selftest result: " + (Test-Path $result) + ", processes: " + $alive + ", exited: " + $p.HasExited)
+            if (Test-Path $log) { Write-Host "---- electron log ----"; Get-Content $log -Tail 40; Write-Host "---- end log ----" }
+            else { Write-Host "no electron log was written" }
+            if (Test-Path $result) { Get-Content $result -Raw }
           } else { Write-Host "after the update, POOF.exe could not even be started" }
 
       - name: Keep the readings
