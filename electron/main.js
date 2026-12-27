@@ -911,7 +911,11 @@ ipcMain.handle('firmware:reboot', async () => (isWin ? firmware.rebootToFirmware
 ipcMain.handle('power:restart', async () => {
   if (!isWin) return { started: false, message: 'not windows' };
   try {
-    const r = await runExe('shutdown.exe', ['/r', '/t', '0'], { timeout: 20000 });
+    // The rig cannot reboot the machine it is running on, so under the rig the same press
+    // schedules the restart far enough out that the rig can ask Windows to cancel it. Nothing
+    // outside the rig ever sets this: on a real machine the restart is immediate.
+    const rigDelay = process.env.POOF_RIG === '1' ? Math.max(0, Math.min(600, Number(process.env.POOF_RIG_RESTART_DELAY || 0) || 0)) : 0;
+    const r = await runExe('shutdown.exe', ['/r', '/t', String(rigDelay)], { timeout: 20000 });
     const ok = r && (r.code === 0 || r.code === 1116 || r.code === 1190);
     return { started: !!ok, code: r && r.code, output: String((r && r.out) || '').slice(-300) };
   } catch (e) {

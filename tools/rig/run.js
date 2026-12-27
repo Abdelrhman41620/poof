@@ -72,7 +72,11 @@ async function main() {
   // wins; every failure is kept, because a rig that cannot start has to say why.
   // The pause is what makes a real removal photographable: without it a temp tree is gone in
   // milliseconds and the frame would be the finished dialog again.
-  const env = Object.assign({}, process.env, { POOF_RIG: '1', POOF_RIG_PAUSE_MS: '600', ELECTRON_ENABLE_LOGGING: '1' });
+  const env = Object.assign({}, process.env, { POOF_RIG: '1', POOF_RIG_PAUSE_MS: '600', ELECTRON_ENABLE_LOGGING: '1',
+  // The rig cannot reboot the machine it is running on, so the press it makes schedules the
+  // restart a minute and a half out and the rig then asks Windows to cancel it. Windows either
+  // had a restart to cancel or it did not, and that answer is the proof the press landed.
+  POOF_RIG_RESTART_DELAY: '90' });
   // POOF_RIG_EXE drives the INSTALLED app instead of the repo. Everything destructive was only
   // ever proven against `electron .`; the packaged build is a different process with different
   // paths, and a bug that only exists there would never have shown up.
@@ -1092,6 +1096,25 @@ async function main() {
     }
     await shot('34-restart-banner', 'a removal that left files for Windows: the banner says so and offers the restart',
       () => !!document.getElementById('restartNow'));
+
+    // The button, not only the banner. Pressing it has to reach Windows: the proof is Windows
+    // cancelling the restart the press scheduled, not a label that changed on screen.
+    try {
+      const pressed = await page.evaluate(async () => {
+        const b = document.getElementById('restartNow');
+        if (!b) return { pressed: false };
+        b.click();
+        await new Promise((r) => setTimeout(r, 2500));
+        return { pressed: true, label: (b.textContent || '').trim(), disabled: !!b.disabled };
+      });
+      const cp = require('child_process');
+      const abort = cp.spawnSync('shutdown.exe', ['/a'], { encoding: 'utf8', timeout: 20000 });
+      const out = String((abort && abort.stdout) || '').trim() + ' ' + String((abort && abort.stderr) || '').trim();
+      say('restart press: ' + JSON.stringify({ pressed, abortCode: abort && abort.status, abortOut: out.slice(0, 200) }));
+      if (!pressed.pressed) report.failures.push({ step: '35-restart-press', error: 'the banner had no restart button to press' });
+      else if (abort.status !== 0) report.failures.push({ step: '35-restart-press', error: 'pressing Restart now did not schedule a restart: Windows had nothing to cancel (' + (abort.status) + ') ' + out.slice(0, 200) });
+      await page.evaluate(() => { S.restartCount = 0; renderBanner(); }).catch(() => {});
+    } catch (e) { report.failures.push({ step: '35-restart-press', error: String((e && e.message) || e).slice(0, 300) }); }
 
     // A real drop: a real file on the disk, dragged over the window and dropped, then deleted
     // through the dialog the drop opens. The proof is the disk, not the dialog.
