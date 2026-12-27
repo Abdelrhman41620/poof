@@ -4,16 +4,17 @@ copyright: VYRON
 directories:
   output: build
   buildResources: assets
+  # resources\app is the launcher: launcher.js, current.json and one folder per version, all
+  # assembled by tools/stage-app.js. The app itself lives under versions\<version> so an update
+  # writes a new folder and flips the pointer instead of replacing the files that are running.
+  app: stage/approot
 # Real files on disk: the executor and the scanner run in a worker thread, and
 # worker_threads cannot load a file from inside an asar archive.
 asar: false
+# Everything the staging step produced: the launcher, the pointer, and the version tree. Every
+# core module shells out to one of the PowerShell scripts in there, so nothing is filtered out.
 files:
-  - electron/**/*
-  - core/**/*
-  - ui/**/*
-  # Every core module shells out to one of these. Without them a fresh install has no engine.
-  - ps/**/*
-  - package.json
+  - '**/*'
 win:
   target:
     - target: nsis

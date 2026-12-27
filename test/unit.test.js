@@ -550,24 +550,107 @@ test('ps scripts are loaded from the copy an app update replaces', () => {
   }
 });
 
-test('an app update that cannot be unpacked leaves the old tree alone', async () => {
+test('an app update that cannot be unpacked leaves the version that is running alone', async () => {
   const update = require('../core/update');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-upd-'));
-  const appDir = path.join(dir, 'app');
-  fs.mkdirSync(appDir);
-  fs.writeFileSync(path.join(appDir, 'package.json'), '{"version":"4.3.0"}');
-  // A real app folder carries its own updater; the guard refuses anything that is not POOF.
-  fs.mkdirSync(path.join(appDir, 'core'));
-  fs.writeFileSync(path.join(appDir, 'core', 'update.js'), '// poof');
+  // The launcher layout: resources\app holds the launcher, the pointer and one folder per version.
+  const base = path.join(dir, 'app');
+  const versionDir = path.join(base, 'versions', '4.8.0');
+  fs.mkdirSync(versionDir, { recursive: true });
+  fs.writeFileSync(path.join(base, 'launcher.js'), '// launcher');
+  fs.writeFileSync(path.join(base, 'current.json'), JSON.stringify({ version: '4.8.0', previous: '' }));
+  fs.writeFileSync(path.join(versionDir, 'package.json'), '{"version":"4.8.0"}');
   const zipFile = path.join(dir, 'broken.zip');
   fs.writeFileSync(zipFile, 'this is not a zip at all');
   // Pretend it was verified, so the failure has to come from the unpack step.
-  update.writeState({ downloadedSha256: require('crypto').createHash('sha256').update(fs.readFileSync(zipFile)).digest('hex') });
-  const r = await update.installApp(zipFile, appDir);
+  update.writeState({ downloadedSha256: require('crypto').createHash('sha256').update(fs.readFileSync(zipFile)).digest('hex'), latestVersion: '4.9.0' });
+  const r = await update.installVersion(zipFile, base, { prove: async () => ({ ok: true }) });
   assert.equal(r.ok, false);
   assert.equal(r.stage, 'extract');
-  assert.ok(fs.existsSync(path.join(appDir, 'package.json')), 'the old app is still there');
-  assert.equal(fs.existsSync(appDir + '.new'), false, 'no half-written tree is left behind');
+  assert.ok(fs.existsSync(path.join(versionDir, 'package.json')), 'the running version is still there');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(base, 'current.json'), 'utf8')).version, '4.8.0', 'the pointer never moved');
+  assert.deepEqual(fs.readdirSync(path.join(base, 'versions')).filter((n) => n.indexOf('.staging-') === 0), [], 'no half-written version is left behind');
+});
+
+test('an install from before the launcher layout is refused instead of moved', async () => {
+  const update = require('../core/update');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-old-'));
+  // The old layout: the app itself is resources\app, which is what an app zip cannot safely replace.
+  const appDir = path.join(dir, 'app');
+  fs.mkdirSync(path.join(appDir, 'core'), { recursive: true });
+  fs.writeFileSync(path.join(appDir, 'package.json'), '{"version":"4.8.0"}');
+  fs.writeFileSync(path.join(appDir, 'core', 'update.js'), '// poof');
+  const zipFile = path.join(dir, 'update.zip');
+  fs.writeFileSync(zipFile, 'nothing');
+  update.writeState({ downloadedSha256: require('crypto').createHash('sha256').update(fs.readFileSync(zipFile)).digest('hex') });
+  const r = await update.installVersion(zipFile, appDir);
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'needs-installer');
+  assert.ok(fs.existsSync(path.join(appDir, 'core', 'update.js')), 'the install is untouched');
+});
+
+test('a version that will not start is dropped and the pointer stays where it was', async () => {
+  const update = require('../core/update');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-bad-'));
+  const base = path.join(dir, 'app');
+  const running = path.join(base, 'versions', '4.8.0');
+  fs.mkdirSync(running, { recursive: true });
+  fs.writeFileSync(path.join(base, 'launcher.js'), '// launcher');
+  fs.writeFileSync(path.join(base, 'current.json'), JSON.stringify({ version: '4.8.0', previous: '' }));
+  fs.writeFileSync(path.join(running, 'package.json'), '{"version":"4.8.0"}');
+  // A real zip whose tree is a POOF, built by the reader's own writer so the test needs no tools.
+  const zip = require('../core/zip');
+  const src = path.join(dir, 'src');
+  for (const d of ['electron', 'core', 'ui', 'ps']) fs.mkdirSync(path.join(src, d), { recursive: true });
+  for (const f of ['package.json', 'electron/main.js', 'core/update.js', 'core/ps.js', 'ui/index.html', 'ui/style.css', 'ps/admin.ps1', 'ps/signature.ps1']) {
+    fs.writeFileSync(path.join(src, f), f === 'package.json' ? '{"version":"4.9.0"}' : '// file');
+  }
+  const zipFile = path.join(dir, 'update.zip');
+  zip.create(src, zipFile);
+  update.writeState({ downloadedSha256: require('crypto').createHash('sha256').update(fs.readFileSync(zipFile)).digest('hex'), latestVersion: '4.9.0' });
+  const r = await update.installVersion(zipFile, base, { prove: async () => ({ ok: false, why: 'its selftest exited with 1' }) });
+  assert.equal(r.ok, false);
+  assert.equal(r.stage, 'selftest');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(base, 'current.json'), 'utf8')).version, '4.8.0', 'POOF still starts the version that worked');
+  assert.equal(fs.existsSync(path.join(base, 'versions', '4.9.0')), false, 'the version that would not start is gone');
+});
+
+test('an update that passes its proof flips the pointer and keeps the version it replaced', async () => {
+  const update = require('../core/update');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-good-'));
+  const base = path.join(dir, 'app');
+  const running = path.join(base, 'versions', '4.8.0');
+  fs.mkdirSync(running, { recursive: true });
+  fs.writeFileSync(path.join(base, 'launcher.js'), '// launcher');
+  fs.writeFileSync(path.join(base, 'current.json'), JSON.stringify({ version: '4.8.0', previous: '' }));
+  fs.writeFileSync(path.join(running, 'package.json'), '{"version":"4.8.0"}');
+  const zip = require('../core/zip');
+  const src = path.join(dir, 'src');
+  for (const d of ['electron', 'core', 'ui', 'ps']) fs.mkdirSync(path.join(src, d), { recursive: true });
+  for (const f of ['package.json', 'electron/main.js', 'core/update.js', 'core/ps.js', 'ui/index.html', 'ui/style.css', 'ps/admin.ps1', 'ps/signature.ps1']) {
+    fs.writeFileSync(path.join(src, f), f === 'package.json' ? '{"version":"4.9.0"}' : '// file');
+  }
+  const zipFile = path.join(dir, 'update.zip');
+  zip.create(src, zipFile);
+  update.writeState({ downloadedSha256: require('crypto').createHash('sha256').update(fs.readFileSync(zipFile)).digest('hex'), latestVersion: '4.9.0' });
+  let proved = '';
+  const r = await update.installVersion(zipFile, base, { prove: async (b, v) => { proved = v; return { ok: true }; } });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(proved, '4.9.0', 'the new version is the one that has to prove itself');
+  const pointer = JSON.parse(fs.readFileSync(path.join(base, 'current.json'), 'utf8'));
+  assert.equal(pointer.version, '4.9.0');
+  assert.equal(pointer.previous, '4.8.0');
+  assert.ok(fs.existsSync(path.join(base, 'versions', '4.8.0', 'package.json')), 'the version he was on is still on disk to fall back to');
+});
+
+test('pruning keeps the version that runs and the one it replaced', () => {
+  const update = require('../core/update');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-prune-'));
+  for (const v of ['4.6.0', '4.7.0', '4.8.0', '4.8.1']) fs.mkdirSync(path.join(dir, 'versions', v), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'current.json'), JSON.stringify({ version: '4.8.1', previous: '4.8.0' }));
+  const out = update.pruneVersions(dir);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'versions')).sort(), ['4.8.0', '4.8.1']);
+  assert.deepEqual(out.removed.sort(), ['4.6.0', '4.7.0']);
 });
 
 test('another drive only offers what is recognisably a leftover', () => {
@@ -692,22 +775,6 @@ test('every child_process call in the shipped code is actually imported', () => 
 });
 
 /* ---------------- 4.6.1: the helper's arguments never travel on a command line ---------------- */
-
-test('an app update refuses a folder that is not POOF', async () => {
-  const update = require('../core/update');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-guard-'));
-  // A folder with a space in its name, like the real one. The path that reached the helper cut
-  // at that space once pointed this at C:\Program, so the guard is not decoration.
-  const notApp = path.join(dir, 'Program Files');
-  fs.mkdirSync(notApp, { recursive: true });
-  const zipFile = path.join(dir, 'not-an-update.zip');
-  fs.writeFileSync(zipFile, 'nothing');
-  update.writeState({ downloadedSha256: require('crypto').createHash('sha256').update(fs.readFileSync(zipFile)).digest('hex') });
-  const r = await update.installApp(zipFile, notApp);
-  assert.equal(r.ok, false);
-  assert.equal(r.stage, 'guard');
-  assert.ok(fs.existsSync(notApp), 'the folder is untouched');
-});
 
 test('the helper is started with no path on its command line', () => {
   const update = fs.readFileSync(path.join(__dirname, '..', 'core', 'update.js'), 'utf8');

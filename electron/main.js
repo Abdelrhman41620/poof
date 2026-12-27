@@ -710,7 +710,10 @@ ipcMain.handle('update:install', async () => {
   try { hash = await update.hashFile(st.downloadedFile); } catch (e) { return { ok: false, error: 'the update could not be read' }; }
   if (!st.downloadedSha256 || hash !== st.downloadedSha256) return { ok: false, error: 'the update changed on disk after it was verified' };
 
+  // resources\app: the launcher, the pointer and the versions. An install from before this layout
+  // has the app itself there, and the updater refuses it rather than moving files that are running.
   const appDir = app.getAppPath();
+  update.writeState({ currentVersion: app.getVersion() });
   if (st.downloadedKind === 'app') {
     // The app files only: no installer, no runtime download. A per-machine install cannot
     // write into Program Files from here, so that case goes through the elevated helper.
@@ -1370,7 +1373,7 @@ if (cli.maybeRun(process.argv)) {
     // The window that asked for this quits as part of pressing Install. Wait for it, so the old
     // build is never reading the files being replaced, and never waits forever if it is stuck.
     const gone = await update.waitForExit(req.pid, 20000);
-    const r = await update.installApp(file, dir);
+    const r = await update.installVersion(file, dir);
     update.clearRequest();
     // Either way POOF comes back: on success it is the new build, on failure it is the old
     // one, with a note waiting for him that says why in its own words.
@@ -1448,7 +1451,7 @@ if (cli.maybeRun(process.argv)) {
       // The old tree is kept until the new build has actually drawn its window. A build that
       // starts and then dies still has its predecessor on disk.
       win.webContents.once('did-finish-load', () => {
-        try { update.cleanupPrevious(app.getAppPath()); } catch (_) {}
+        try { update.pruneVersions(app.getAppPath()); } catch (_) {}
       });
       applyShellSettings(settings.get());
       // The Explorer entry is written once, only when what is in the registry is not already

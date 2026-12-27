@@ -342,6 +342,7 @@ window.POOF_AR = {
   'A downloaded update is kept here, so the same version is never fetched twice.': 'يُحفظ التحديث المنزّل هنا، حتى لا يُنزَّل الإصدار نفسه مرتين.',
   'You already have this one — it is ready to install.': 'هذا الإصدار عندك بالفعل — جاهز للتثبيت.',
   'Installing. POOF closes and comes back on its own.': 'جارٍ التثبيت. سيُغلق POOF ويعود من تلقاء نفسه.',
+  'This install is older than the new updater, so the update has to come from the Setup file once. Download it from the POOF page, install it over this one, and every update after that happens inside the app.': 'النسخة المثبتة عندك أقدم من طريقة التحديث الجديدة، فالتحديث ده لازم يتم بملف التثبيت مرة واحدة. نزّله من صفحة POOF وثبّته فوق اللي عندك، وبعد كده كل التحديثات هتحصل من جوه البرنامج.',
   'The update failed: {why}': 'فشل التحديث: {why}',
   'Could not clear the downloads: {why}': 'تعذّر مسح التنزيلات: {why}',
   'is available': 'متاح',

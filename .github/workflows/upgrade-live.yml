@@ -126,64 +126,14 @@ jobs:
           Write-Host ("selftest checks: " + $json.checks.Count + ", failed: " + $failed.Count)
           if ($failed.Count) { throw "the upgraded app failed its selftest: $($failed | ConvertTo-Json -Compress)" }
 
-      - name: Case 2 - the press-Install path of the fixed build, end to end
+      - name: Case 2 - the update matrix: every way an update can end, on a real install
         shell: pwsh
         run: |
-          # A newer app update to install: this build's own files with a version no one has seen,
-          # so the result cannot be mistaken for the version that was already there.
-          $next = "9.9.9"
-          $stage = "$env:RUNNER_TEMP\next"
-          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
-          Copy-Item -Recurse -Force "build\win-unpacked\resources\app" $stage
-          $pkg = Join-Path $stage 'package.json'
-          $j = Get-Content $pkg -Raw | ConvertFrom-Json
-          $j.version = $next
-          $j | ConvertTo-Json -Depth 8 | Out-File $pkg -Encoding utf8
-          $zip = "$env:RUNNER_TEMP\POOF-App-$next.zip"
-          Remove-Item $zip -Force -ErrorAction SilentlyContinue
-          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
-
-          $base = Join-Path $env:LOCALAPPDATA 'POOF'
-          New-Item -ItemType Directory -Force -Path (Join-Path $base 'Downloads') | Out-Null
-          $file = Join-Path $base "Downloads\POOF-App-$next.zip"
-          Copy-Item $zip $file -Force
-          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
-          [ordered]@{
-            lastCheckedAt = (Get-Date).ToUniversalTime().ToString('o')
-            latestVersion = $next
-            downloadedFile = $file
-            downloadedSha256 = $hash
-            downloadedVersion = $next
-            downloadedKind = 'app'
-          } | ConvertTo-Json | Out-File -FilePath (Join-Path $base 'update-state.json') -Encoding utf8
-          foreach ($n in @('update-failed.json', 'update-failure.json', 'update-request.json')) { Remove-Item (Join-Path $base $n) -ErrorAction SilentlyContinue }
-
-          # POOF running, as he had it. The old window is the process the helper waits for.
-          Get-Process POOF -ErrorAction SilentlyContinue | Stop-Process -Force
-          Start-Sleep -Seconds 2
-          Start-Process -FilePath "C:\Program Files\POOF\POOF.exe" | Out-Null
-          Start-Sleep -Seconds 10
-          $running = @(Get-Process POOF -ErrorAction SilentlyContinue)
-          if (-not $running.Count) { throw "POOF did not start" }
-          $appPid = $running[0].Id
-          Write-Host "POOF running as pid $appPid"
-
-          # Press Install: request file, elevated helper, swap, relaunch.
-          node "$env:GITHUB_WORKSPACE\tools\upgrade\call.js" upgrade $appPid
-          Start-Sleep -Seconds 45
-
-          $pkgFile = "C:\Program Files\POOF\resources\app\package.json"
-          $after = (Get-Content $pkgFile -Raw | ConvertFrom-Json).version
-          Write-Host "version on disk after the in-app update: $after"
-          $note = Join-Path $base 'update-failed.json'
-          if (Test-Path $note) { Write-Host ("failure note: " + (Get-Content $note -Raw)) }
-          $procs = @(Get-Process POOF -ErrorAction SilentlyContinue)
-          Write-Host ("POOF running after the update: " + $procs.Count)
-          Get-ChildItem 'C:\Program Files\POOF\resources' | Select-Object Name | Format-Table
-
-          if ($after -ne $next) { throw "the in-app update left $after on disk, expected $next" }
-          if (Test-Path $note) { throw "the in-app update wrote a failure note: $(Get-Content $note -Raw)" }
-          if (-not $procs.Count) { throw "POOF did not come back after the update" }
+          # Each case ends with the same question: is there still a POOF that starts? The script
+          # asks the app that is on disk after the case to run its own selftest, so a case cannot
+          # pass on a function's return value alone.
+          node tools/upgrade/update-matrix.js
+          if ($LASTEXITCODE -ne 0) { throw "an update case left the install broken (exit $LASTEXITCODE)" }
 
       - name: Keep the readings
         if: always()

@@ -1072,7 +1072,17 @@ async function installStored() {
   if (!api || !api.update) return;
   try {
     const r = await api.update.install();
-    if (!r || !r.ok) { toast((r && r.error) || 'the installer did not start'); return; }
+    if (!r || !r.ok) {
+      // An install from before the launcher layout cannot be updated from inside: the update
+      // would have to move the files it is running from. Say what to do instead of failing
+      // silently, because the alternative is a person pressing Install and nothing happening.
+      if (r && r.code === 'needs-installer') {
+        toast('This install is older than the new updater, so the update has to come from the Setup file once. Download it from the POOF page, install it over this one, and every update after that happens inside the app.');
+        return;
+      }
+      toast((r && r.error) || 'the installer did not start');
+      return;
+    }
     toast('Installing. POOF closes and comes back on its own.');
   } catch (e) {
     toast('The update failed: {why}', { why: (e && e.message) || e });

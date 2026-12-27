@@ -4,3 +4,4 @@ dist/
 *.exe
 *.log
 .DS_Store
+stage/

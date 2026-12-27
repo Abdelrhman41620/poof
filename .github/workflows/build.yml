@@ -143,15 +143,12 @@ jobs:
       - name: Build the small app update
         shell: pwsh
         run: |
-          # The files POOF is made of, and nothing else: no Electron runtime, no node_modules,
-          # no installer. This is what the in-app updater downloads, so its size is the point.
+          # stage\appstage is the app itself, assembled by tools/stage-app.js from the same list
+          # electron-builder packaged. Zipping the staged tree rather than the checkout is what
+          # keeps the update and the installer from drifting apart.
           $v = "${{ steps.ver.outputs.version }}"
-          $stage = "build\appstage"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          foreach ($d in @("electron", "core", "ui", "ps")) {
-            if (Test-Path $d) { Copy-Item -Recurse -Force $d (Join-Path $stage $d) }
-          }
-          Copy-Item -Force package.json (Join-Path $stage "package.json")
+          $stage = "stage\appstage"
+          if (-not (Test-Path $stage)) { throw "the app was never staged: run npm run stage first" }
           $zip = "build\POOF-App-$v.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
@@ -160,14 +157,26 @@ jobs:
           if ($size -gt 25MB) { throw "the app update is $size bytes, larger than an app update should be" }
           # It must actually unpack and contain what POOF needs to start.
           $check = "build\appcheck"
+          Remove-Item -Recurse -Force $check -ErrorAction SilentlyContinue
           Expand-Archive -Path $zip -DestinationPath $check -Force
           foreach ($f in @("electron\main.js", "core\update.js", "core\ps.js", "ui\index.html", "ui\i18n.js", "ui\style.css", "ps\signature.ps1", "ps\admin.ps1", "package.json")) {
             if (-not (Test-Path (Join-Path $check $f))) { throw "the app update is missing $f" }
           }
-          # And it must match what the installer actually put on disk, not the repo it was
-          # staged from: a file that never made it into the package must fail here.
-          $packaged = "build\win-unpacked\resources\app\ps\admin.ps1"
-          if (-not (Test-Path $packaged)) { throw "the packaged app has no ps folder to update" }
+          # The installed layout: resources\app is the launcher, and the app itself lives under
+          # versions\<version>. An update writes a version folder and flips the pointer, so if this
+          # layout is wrong the in-app update has nowhere safe to write.
+          $app = "build\win-unpacked\resources\app"
+          foreach ($f in @("launcher.js", "current.json", "package.json")) {
+            if (-not (Test-Path (Join-Path $app $f))) { throw "the packaged app has no $f: resources\app is not the launcher" }
+          }
+          $ver = (Get-Content (Join-Path $app "current.json") -Raw | ConvertFrom-Json).version
+          if ($ver -ne $v) { throw "the packaged pointer says $ver, the build is $v" }
+          $inside = Join-Path $app ("versions\" + $v)
+          foreach ($f in @("electron\main.js", "core\update.js", "ps\admin.ps1", "ui\index.html")) {
+            if (-not (Test-Path (Join-Path $inside $f))) { throw "the packaged version folder is missing $f" }
+          }
+          $installed = Get-ChildItem (Join-Path $app "versions") -Directory
+          Write-Host ("packaged versions: " + (($installed | ForEach-Object { $_.Name }) -join ", "))
 
       - name: Hash the tested artifacts
         shell: pwsh

@@ -545,98 +545,149 @@ function canWrite(dir) {
 }
 
 /**
- * Replace the app files with the ones in the verified zip. Nothing outside the app folder
- * is touched, and the archive is checked against the hash recorded at download time.
+ * Put a verified app zip on disk as a new version, and point POOF at it.
+ *
+ * The version that is running is never moved and never deleted: its folder stays exactly where it
+ * is, so the process that is reading those files is not disturbed, and so a failed update has
+ * something to fall back to. The steps are:
+ *
+ *   1. unpack into versions\.staging-<time>, which nothing reads
+ *   2. check the tree is a POOF that can start
+ *   3. move it to versions\<version>
+ *   4. run that version's own selftest - the new build proves it starts before anything points at it
+ *   5. flip current.json to the new version, atomically
+ *
+ * A failure at 1-4 deletes the staged folder, leaves the pointer alone, and leaves the running
+ * version untouched. That is the whole point: the worst case is the version he already had.
  */
-async function installApp(file, appDir) {
+async function installVersion(file, base, opts = {}) {
   const st = readState();
+  const dir = base ? path.resolve(String(base)) : '';
   if (!file || !fs.existsSync(file)) return { ok: false, error: 'the update is not on disk' };
   if (!st.downloadedSha256) return { ok: false, error: 'this file was never verified' };
-  // Never move a folder that is not POOF. A cut path once pointed this at C:\Program, and the
-  // only thing that stopped it was that no such folder existed.
-  const dir = appDir ? path.resolve(String(appDir)) : '';
-  if (!dir || !fs.existsSync(path.join(dir, 'package.json')) || !fs.existsSync(path.join(dir, 'core', 'update.js'))) {
-    return { ok: false, error: 'that is not the POOF app folder: ' + (dir || '(empty)'), stage: 'guard' };
+  // resources\app holds the launcher, the pointer and the versions. An install made before this
+  // layout has the app itself in that folder, and an app zip cannot turn one into the other
+  // without moving the files that are running - which is the thing this design exists to stop.
+  const versionsDir = dir ? path.join(dir, 'versions') : '';
+  if (!dir || !fs.existsSync(path.join(dir, 'launcher.js')) || !fs.existsSync(versionsDir)) {
+    return {
+      ok: false,
+      stage: 'layout',
+      code: 'needs-installer',
+      error: 'this install predates the safe updater: install the new Setup once, and updates work from then on'
+    };
   }
   let hash;
   try { hash = await hashFile(file); } catch (e) { return { ok: false, error: 'the update could not be read: ' + ((e && e.message) || e) }; }
   if (hash !== st.downloadedSha256) return { ok: false, error: 'the update changed on disk after it was verified' };
 
-  // Never unpack over the running app. It goes into a sibling folder, is checked, and only
-  // then is the old folder moved aside. A failure at any step puts the old one back, so a
-  // half-written update can never be what starts next.
-  const next = dir + '.new';
-  const previous = dir + '.old';
-  const cleanup = (dir) => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} };
-
-  cleanup(next);
+  const staging = path.join(versionsDir, '.staging-' + Date.now());
+  const cleanup = (p) => { try { fs.rmSync(p, { recursive: true, force: true }); } catch (_) {} };
+  let version = '';
   try {
     const zip = require('./zip');
-    const out = zip.extract(file, next);
-    // The unpacked tree has to be a POOF that can actually start, which includes the
-    // PowerShell scripts every core module calls.
+    try {
+      zip.extract(file, staging);
+    } catch (e) {
+      cleanup(staging);
+      return { ok: false, stage: 'extract', error: 'the update could not be unpacked: ' + ((e && e.message) || e) };
+    }
     for (const need of ['package.json', path.join('electron', 'main.js'), path.join('core', 'update.js'),
       path.join('core', 'ps.js'), path.join('ui', 'index.html'), path.join('ui', 'style.css'),
       path.join('ps', 'admin.ps1'), path.join('ps', 'signature.ps1')]) {
-      if (!fs.existsSync(path.join(next, need))) throw new Error('the update is missing ' + need);
+      if (!fs.existsSync(path.join(staging, need))) throw new Error('the update is missing ' + need);
     }
-    cleanup(previous);
-    // The old build may still be closing. A rename that fails because a file is briefly open is
-    // retried before it is called a failure.
-    let moved = null;
-    for (let i = 0; i < 10; i++) {
-      try {
-        fs.renameSync(dir, previous);
-        moved = null;
-        break;
-      } catch (e) {
-        moved = e;
-        await new Promise((r) => setTimeout(r, 400));
-      }
+    try { version = String(JSON.parse(fs.readFileSync(path.join(staging, 'package.json'), 'utf8')).version || ''); } catch (_) { version = ''; }
+    if (!version || !/^\d+\.\d+\.\d+/.test(version)) throw new Error('the update does not say which version it is');
+    if (!isNewer(version, st.latestVersion || version) && String(version) !== String(st.latestVersion)) {
+      throw new Error('the update is ' + version + ', not the ' + st.latestVersion + ' that was checked');
     }
-    if (moved) {
-      cleanup(next);
-      return { ok: false, error: 'the app folder could not be moved aside: ' + ((moved && moved.message) || moved), stage: 'swap' };
-    }
-    try {
-      fs.renameSync(next, dir);
-    } catch (e) {
-      // Put the old build back where it was. This is the step that keeps POOF working, so it
-      // is tried three ways and its failure is reported, never swallowed.
-      const restore = restoreTree(previous, dir);
-      cleanup(next);
+    // A test can stop the helper at a chosen step. Nothing sets this in a real install; it exists
+    // so "the helper died mid-update" can be tested for real instead of imagined.
+    if (process.env.POOF_UPDATE_STOP_AT === 'after-extract') process.exit(9);
+    const target = path.join(versionsDir, version);
+    cleanup(target);
+    fs.renameSync(staging, target);
+
+    // The new build proves itself before anything points at it. This is the check the old design
+    // could not do: it had no way to run the new files without making them the live app.
+    const proof = await (typeof opts.prove === 'function' ? opts.prove(dir, version) : proveVersion(dir, version));
+    if (!proof.ok) {
+      cleanup(target);
       return {
         ok: false,
-        error: 'the update could not be put in place: ' + ((e && e.message) || e) + (restore.ok ? '' : ' and the old build could not be restored: ' + restore.error),
-        stage: 'swap',
-        restored: restore.ok
+        stage: 'selftest',
+        error: 'the new version did not start on this machine (' + proof.why + '), so POOF kept ' + (st.currentVersion || 'the version it had'),
+        version
       };
     }
-    return { ok: true, files: out.files.length, bytes: out.bytes, dir, previous };
+
+    if (process.env.POOF_UPDATE_STOP_AT === 'before-pointer') process.exit(9);
+    const pointer = readPointer(dir);
+    writePointer(dir, { version, previous: pointer.version || st.currentVersion || '' });
+    return { ok: true, version, previous: pointer.version || '', dir: target, proof };
   } catch (e) {
-    cleanup(next);
-    return { ok: false, error: 'the update could not be unpacked: ' + ((e && e.message) || e), stage: 'extract' };
+    cleanup(staging);
+    return { ok: false, error: 'the update could not be put in place: ' + ((e && e.message) || e), stage: 'swap' };
   }
 }
 
-/** Put the previous tree back, by rename, then by copy, and say whether it worked. */
-function restoreTree(previous, appDir) {
-  try { if (fs.existsSync(appDir)) fs.rmSync(appDir, { recursive: true, force: true }); } catch (_) {}
-  for (let i = 0; i < 3; i++) {
-    try { fs.renameSync(previous, appDir); return { ok: true, how: 'rename' }; } catch (_) {}
-  }
-  try {
-    fs.cpSync(previous, appDir, { recursive: true, force: true });
-    return { ok: true, how: 'copy' };
-  } catch (e) {
-    return { ok: false, error: String((e && e.message) || e) };
-  }
+/** The launcher's pointer: which version POOF starts, and which one it replaced. */
+function readPointer(base) {
+  try { return JSON.parse(fs.readFileSync(path.join(base, 'current.json'), 'utf8')) || {}; } catch (_) { return {}; }
 }
 
-/** Called at startup: the previous version's folder is only kept until the new one runs. */
-function cleanupPrevious(appDir) {
-  try { fs.rmSync(appDir + '.old', { recursive: true, force: true }); } catch (_) {}
-  try { fs.rmSync(appDir + '.new', { recursive: true, force: true }); } catch (_) {}
+function writePointer(base, data) {
+  const file = path.join(base, 'current.json');
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmp, file);
+  return data;
+}
+
+/**
+ * Run a version's own selftest without making it the live version: the launcher takes
+ * --poof-version and loads that folder instead of the pointer's.
+ */
+function proveVersion(base, version) {
+  return new Promise((resolve) => {
+    // POOF.exe, which sits two folders above resources\app. When this runs inside the app,
+    // process.execPath is already that file; when a test drives it from node, it is not.
+    const guess = path.resolve(base, '..', '..', 'POOF.exe');
+    const exe = process.env.POOF_EXE
+      || (/POOF\.exe$/i.test(process.execPath) ? process.execPath : (fs.existsSync(guess) ? guess : process.execPath));
+    const started = Date.now();
+    let child;
+    try {
+      child = spawn(exe, ['--poof-version=' + version, '--selftest'], { windowsHide: true, stdio: 'ignore' });
+    } catch (e) {
+      return resolve({ ok: false, why: String((e && e.message) || e) });
+    }
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch (_) {}
+      resolve({ ok: false, why: 'its selftest did not finish in 180s' });
+    }, 180000);
+    child.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, why: String((e && e.message) || e) }); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ ok: code === 0, why: code === 0 ? '' : 'its selftest exited with ' + code, code, ms: Date.now() - started });
+    });
+  });
+}
+
+/** Keep the version that is running and the one it replaced; a third is an old install. */
+function pruneVersions(base, keep = 2) {
+  const versionsDir = path.join(base || '', 'versions');
+  const pointer = readPointer(base || '');
+  const wanted = [pointer.version, pointer.previous].filter(Boolean).map(String);
+  let left = [];
+  try { left = fs.readdirSync(versionsDir); } catch (_) { return { removed: [] }; }
+  const removed = [];
+  for (const name of left) {
+    if (wanted.indexOf(name) !== -1) continue;
+    try { fs.rmSync(path.join(versionsDir, name), { recursive: true, force: true }); removed.push(name); } catch (_) {}
+  }
+  return { removed, kept: wanted.slice(0, keep) };
 }
 
 /** A failed update is recorded so the next launch can say so instead of staying silent. */
@@ -724,4 +775,4 @@ function cancel() {
   cancel.flag = true;
 }
 
-module.exports = { check, dot, download, install, installApp, cleanupPrevious, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS, pickAssets, head, latestTag, liveCheck, tagFromUrl, LATEST_PAGE, requestFile, writeRequest, readRequest, clearRequest, waitForExit };
+module.exports = { check, dot, download, install, installVersion, proveVersion, pruneVersions, readPointer, writePointer, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS, pickAssets, head, latestTag, liveCheck, tagFromUrl, LATEST_PAGE, requestFile, writeRequest, readRequest, clearRequest, waitForExit };
