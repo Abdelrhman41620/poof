@@ -668,7 +668,7 @@ function proveVersion(base, version) {
     const started = Date.now();
     let child;
     try {
-      child = spawn(exe, ['--poof-version=' + version, '--selftest'], { windowsHide: true, stdio: 'ignore' });
+      child = spawn(exe, ['--poof-version=' + version, '--selftest', '--disable-gpu'], { windowsHide: true, stdio: 'ignore' });
     } catch (e) {
       return resolve({ ok: false, why: String((e && e.message) || e) });
     }

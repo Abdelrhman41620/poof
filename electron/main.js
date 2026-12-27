@@ -1,5 +1,12 @@
 'use strict';
 const { app, BrowserWindow, ipcMain, shell, Tray, Menu, dialog } = require('electron');
+// The selftest is a headless run of the app's own checks. It must not depend on a GPU process: an
+// elevated run on a machine with no usable GPU died with "GPU process isn't usable. Goodbye." before
+// it could write a single result, which then read as "the new version does not start".
+if (process.argv.includes('--selftest')) {
+  try { app.disableHardwareAcceleration(); } catch (_) {}
+  try { app.commandLine.appendSwitch('disable-gpu'); } catch (_) {}
+}
 const path = require('path');
 const fs = require('fs');
 const { execFile, spawn } = require('child_process');

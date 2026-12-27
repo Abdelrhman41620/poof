@@ -149,7 +149,7 @@ jobs:
           Remove-Item $result -ErrorAction SilentlyContinue
           $out = "$env:RUNNER_TEMP\selftest.out"
           $err = "$env:RUNNER_TEMP\selftest.err"
-          $p = Start-Process -FilePath $app -ArgumentList "--selftest" -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          $p = Start-Process -FilePath $app -ArgumentList @("--selftest", "--disable-gpu") -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
           $deadline = (Get-Date).AddSeconds(120)
           while (-not (Test-Path $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
           if (-not (Test-Path $result)) {
