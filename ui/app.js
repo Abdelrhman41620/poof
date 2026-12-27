@@ -33,6 +33,9 @@ const S = {
   plan: null,
   running: false,
   admin: false,
+  // Until Windows has answered, the app does not know whether it has rights. Saying it has none
+  // while the answer is still coming is the first thing he would read, and it would be a lie.
+  adminKnown: false,
   skipRestorePoint: false,
   settings: { language: 'en', animations: true, deleteMode: 'quarantine7', restorePoint: true, registryBackup: true, confirmRisky: true, startWithWindows: false, tray: true, quarantineDir: '' },
   tools: { startup: null, services: null, tasks: null, quarantine: null },
@@ -3342,6 +3345,9 @@ function renderBanner() {
   // A restart POOF is the reason for: files it had to leave for Windows to delete. The control
   // lives where the reason is, not two screens away on a page he would have to know about.
   const restartCount = Number(S.restartCount || 0);
+  // Nothing about rights is said until Windows has answered: a warning that flickers away in the
+  // first second is worse than a moment of silence.
+  if (!S.adminKnown && !restartCount) { box.hidden = true; return; }
   if (S.admin && !guardLine && !restartCount) { box.hidden = true; return; }
   box.hidden = false;
   const icon0 = icon('i-warn');
@@ -3412,6 +3418,7 @@ async function refreshGuard() {
 
 function setAdmin(ok) {
   S.admin = ok;
+  S.adminKnown = true;
   const p = $('#adminPill');
   p.className = 'admin' + (ok ? '' : ' limited');
   // The pill is in the title bar, so it says one short thing. The sentence that explains it
