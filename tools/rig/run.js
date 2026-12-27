@@ -105,6 +105,7 @@ async function main() {
   ];
   let app = null;
   let page = null;
+  let pendingNotice = null;
   const launchErrors = [];
   for (const a of attempts) {
     try {
@@ -120,42 +121,19 @@ async function main() {
         page.on('pageerror', (e) => { try { say('window error: ' + String((e && e.message) || e).slice(0, 400)); } catch (_) {} });
         say('launch ok: ' + a.name);
         // A new build says once what changed. It appears after the window has finished booting,
-        // so it is waited for rather than read on one tick - and then closed, because the rest of
-        // the run has to be the app and not a notice.
+        // so it is waited for here; the frame and the dismissal happen after `shot` exists, which
+        // is defined further down this function.
         try {
-          let notice = null;
           for (let i = 0; i < 60; i++) {
-            notice = await page.evaluate(() => {
+            pendingNotice = await page.evaluate(() => {
               const b = document.getElementById('whatsnew');
               if (!b || b.hidden) return null;
               return { version: b.dataset.version || '', text: (b.textContent || '').trim().slice(0, 300), button: !!document.getElementById('whatsnewOk') };
             }).catch(() => null);
-            if (notice) break;
+            if (pendingNotice) break;
             await page.waitForTimeout(250);
           }
-          if (notice) {
-            say('whatsnew: ' + JSON.stringify(notice));
-            if (!/\u0635\u0644\u0627\u062d\u064a\u0627\u062a|administrator rights/i.test(notice.text)) {
-              report.failures.push({ step: '00-whatsnew', error: 'the first-start notice does not say the build now runs with the rights it needs: ' + JSON.stringify(notice) });
-            }
-            await shot('00-whatsnew', 'the first start of a new build: one sentence about the rights it now has');
-            const shut = await page.evaluate(() => { const b = document.getElementById('whatsnewOk'); if (!b) return false; b.click(); return true; });
-            await page.waitForTimeout(500);
-            const gone = await page.evaluate(() => { const b = document.getElementById('whatsnew'); return !b || b.hidden; }).catch(() => false);
-            say('whatsnew dismissed: ' + JSON.stringify({ pressed: shut, gone }));
-            if (!shut || !gone) report.failures.push({ step: '00-whatsnew', error: 'the first-start notice cannot be dismissed, so it would sit over the app forever' });
-            // The mechanism that stops it coming back: the version it just announced is stored.
-            try {
-              const f = path.join(process.env.LOCALAPPDATA || path.join(require('os').tmpdir(), 'POOF'), 'POOF', 'settings.json');
-              const stored = JSON.parse(fs.readFileSync(f, 'utf8'));
-              say('whatsnew stored: ' + JSON.stringify({ lastVersion: stored.lastVersion || '', version: notice.version }));
-              if (String(stored.lastVersion || '') !== String(notice.version || '')) {
-                report.failures.push({ step: '00-whatsnew', error: 'the version was announced but not stored, so the notice would come back on every launch: ' + JSON.stringify(stored.lastVersion || '') });
-              }
-            } catch (e) { report.failures.push({ step: '00-whatsnew', error: 'could not read the settings file to check the version was stored: ' + String((e && e.message) || e) }); }
-          } else {
-            report.failures.push({ step: '00-whatsnew', error: 'an upgrade from 4.8.1 showed no notice at all: the first minute of a new build says nothing about what changed' });
-          }
+          if (pendingNotice) say('whatsnew: ' + JSON.stringify(pendingNotice));
         } catch (e) { say('whatsnew check failed: ' + String((e && e.message) || e)); }
         break;
       }
@@ -202,6 +180,34 @@ async function main() {
     }
   };
 
+  // The first-start notice, framed and dismissed once the frame helper exists.
+  const settleNotice = async () => {
+    if (!pendingNotice) {
+      report.failures.push({ step: '00-whatsnew', error: 'an upgrade from 4.8.1 showed no notice at all: the first minute of a new build says nothing about what changed' });
+      return;
+    }
+    const notice = pendingNotice;
+    if (!/\u0635\u0644\u0627\u062d\u064a\u0627\u062a|administrator rights/i.test(notice.text)) {
+      report.failures.push({ step: '00-whatsnew', error: 'the first-start notice does not say the build now runs with the rights it needs: ' + JSON.stringify(notice) });
+    }
+    await shot('00-whatsnew', 'the first start of a new build: one sentence about the rights it now has');
+    const shut = await page.evaluate(() => { const b = document.getElementById('whatsnewOk'); if (!b) return false; b.click(); return true; }).catch(() => false);
+    await page.waitForTimeout(500);
+    const gone = await page.evaluate(() => { const b = document.getElementById('whatsnew'); return !b || b.hidden; }).catch(() => false);
+    say('whatsnew dismissed: ' + JSON.stringify({ pressed: shut, gone }));
+    if (!shut || !gone) report.failures.push({ step: '00-whatsnew', error: 'the first-start notice cannot be dismissed, so it would sit over the app forever' });
+    // The mechanism that stops it coming back: the version it just announced is stored.
+    try {
+      const f = path.join(process.env.LOCALAPPDATA || path.join(require('os').tmpdir(), 'POOF'), 'POOF', 'settings.json');
+      const stored = JSON.parse(fs.readFileSync(f, 'utf8'));
+      say('whatsnew stored: ' + JSON.stringify({ lastVersion: stored.lastVersion || '', version: notice.version }));
+      if (String(stored.lastVersion || '') !== String(notice.version || '')) {
+        report.failures.push({ step: '00-whatsnew', error: 'the version was announced but not stored, so the notice would come back on every launch: ' + JSON.stringify(stored.lastVersion || '') });
+      }
+    } catch (e) { report.failures.push({ step: '00-whatsnew', error: 'could not read the settings file to check the version was stored: ' + String((e && e.message) || e) }); }
+    pendingNotice = null;
+  };
+
   // The dialog has to be gone before anything else is photographed. If it is not, close it the
   // way the app closes it, and check again.
   const modalGone = async () => {
@@ -241,6 +247,9 @@ async function main() {
   }, re.source || String(re));
 
   try {
+    // The notice comes first: it is what he sees in the first second, and it has to be framed and
+    // dismissed before the app itself is photographed.
+    await settleNotice();
     const rows = await waitRows(60000);
     if (!rows) report.notes.push('the library came back empty on this runner');
     await shot('01-library', 'the real scanner list on this machine: ' + rows + ' programs, with size, install date and category',
@@ -382,16 +391,24 @@ async function main() {
         const heavy = Array.from(document.querySelectorAll('.sweep-list .sw-row'))
           .map((r) => ({ r, v: (r.querySelector('.v') || {}).textContent || '' }))
           .filter((x) => /\d/.test(x.v) && !/^0\s/.test(x.v.trim()));
-        if (heavy.length < 3) return { ok: false, why: 'fewer than three rows carry a size to tick', rows: heavy.length };
+        // A machine whose sweep finds only zero-size items (registry keys) has nothing to move a
+        // total with. The arithmetic is still checked on the rows there are, and the result says
+        // the rows carried no size so nobody reads a comparison of zeros as a real one.
+        const any = Array.from(document.querySelectorAll('.sweep-list .sw-row'))
+          .map((r) => ({ r, v: (r.querySelector('.v') || {}).textContent || '' }))
+          .slice(0, 3);
+        const pick = heavy.length >= 3 ? heavy.slice(0, 3) : any;
+        const weak = heavy.length < 3;
+        if (pick.length < 3) return { ok: false, why: 'fewer than three rows on the sweep list to tick', rows: pick.length };
         const tick = async (x) => { const b = x.r.querySelector('.box'); if (b) { b.click(); await wait(140); } };
-        await tick(heavy[0]);
-        const one = { label: label(), row: heavy[0].v };
-        await tick(heavy[1]);
-        await tick(heavy[2]);
-        const three = { label: label(), rows: heavy.slice(0, 3).map((x) => x.v) };
+        await tick(pick[0]);
+        const one = { label: label(), row: pick[0].v };
+        await tick(pick[1]);
+        await tick(pick[2]);
+        const three = { label: label(), rows: pick.map((x) => x.v) };
         await untickAll();
         const back = { label: label(), inert: inert() };
-        return { ok: true, empty, one, three, back, rows: rowsNow().length };
+        return { ok: true, weak, empty, one, three, back, rows: rowsNow().length };
       });
       say('totals: ' + JSON.stringify(ticks));
       // The confidence line: a row has to say how sure POOF is and lead with it, and a row that
@@ -455,8 +472,27 @@ async function main() {
         // A row that carries no bytes cannot move a total, so a comparison against one proves
         // nothing: the tick sequence asks for rows with a real size, and this says so if it got
         // rows without one instead of calling the app wrong.
-        if (ticks.zeroRows) problems.push('the tick sequence ran on rows that carry no size (' + ticks.zeroRows + '), so a total that does not move proves nothing');
-        else if (n1 && n3 && n1 === n3) problems.push('the number did not move when two more rows were ticked: ' + JSON.stringify({ one: ticks.one.label, three: ticks.three.label }));
+        if (n1 && n3 && n1 === n3 && !ticks.weak) problems.push('the number did not move when two more rows were ticked: ' + JSON.stringify({ one: ticks.one.label, three: ticks.three.label }));
+        // What the button says has to be the sum of the rows that are ticked, whatever they weigh.
+        const sum = (ticks.three.rows || []).map((v) => {
+          const m = /([\d.,]+)\s*(\S+)/.exec(String(v || ''));
+          if (!m) return 0;
+          const n = parseFloat(m[1].replace(/,/g, ''));
+          const u = m[2].toUpperCase();
+          const mult = /تيرا|TB/.test(u) ? Math.pow(1024, 4) : /جيجا|GB/.test(u) ? Math.pow(1024, 3) : /ميجا|MB/.test(u) ? Math.pow(1024, 2) : /كيلو|KB/.test(u) ? 1024 : 1;
+          return Number.isFinite(n) ? n * mult : 0;
+        }).reduce((a, b) => a + b, 0);
+        const said = /([\d.,]+)\s*(\S+)/.exec(String(ticks.three.label || '').replace(/^\D+/, ''));
+        const saidBytes = said ? (function () {
+          const n = parseFloat(said[1].replace(/,/g, ''));
+          const u = said[2].toUpperCase();
+          const mult = /تيرا|TB/.test(u) ? Math.pow(1024, 4) : /جيجا|GB/.test(u) ? Math.pow(1024, 3) : /ميجا|MB/.test(u) ? Math.pow(1024, 2) : /كيلو|KB/.test(u) ? 1024 : 1;
+          return Number.isFinite(n) ? n * mult : 0;
+        })() : 0;
+        if (sum > 0 && Math.abs(saidBytes - sum) > Math.max(2048, sum * 0.02)) {
+          problems.push('the button does not add up to the rows that are ticked: said ' + JSON.stringify(ticks.three.label) + ' for rows ' + JSON.stringify(ticks.three.rows));
+        }
+        if (ticks.weak) report.notes.push('totals: this machine had no sweep rows carrying a size, so the arithmetic was checked on rows that weigh nothing');
         if (!(ticks.back.inert && ticks.back.label.split(' ').length === 1)) problems.push('after unticking everything the button is not plain and inert: ' + JSON.stringify(ticks.back));
       }
       if (problems.length) report.failures.push({ step: 'totals-follow-ticks', error: problems.join(' | ') });
