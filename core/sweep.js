@@ -529,8 +529,11 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     // program owns it.
     // A program row has no path and no key of its own: it is the program, and it is scored on its
     // own record like every other row.
-    if ((entry.owner || entry.evidence || (entry.kind === 'cache' && entry.labelKey))
-      && (entry.path || entry.key || entry.serviceName || entry.taskName || entry.kind === 'unused-app')) {
+    // Every row gets a score for the screen. A row nobody owns is scored too, and the score is
+    // marked display-only: it is there to be read, and it never decides what is ticked by itself.
+    // That keeps a folder with no owner out of the automatic removal exactly as before.
+    const ownsEvidence = !!(entry.owner || entry.evidence || (entry.kind === 'cache' && entry.labelKey));
+    if (entry.path || entry.key || entry.serviceName || entry.taskName || entry.kind === 'unused-app') {
       const ctx = {
         productName: entry.owner || entry.labelKey || '',
         publisher: '',
@@ -540,7 +543,10 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       // An orphan is not "explicitly named by the program's record": that record is gone. It
       // earns its score from what is left on the disk, which is what partsFor reads.
       const parts = confidence.partsFor(entry, ctx);
-      if (parts) entry.confidence = confidence.score(parts);
+      if (parts) {
+        entry.confidence = confidence.score(parts);
+        if (!ownsEvidence) entry.confidence.displayOnly = true;
+      }
     }
     if (entry.selected === false && !entry.riskReason) entry.riskReason = 'nothing matched this program';
     items.push(entry);

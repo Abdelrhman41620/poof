@@ -1747,7 +1747,7 @@ async function startSweep() {
   // risk is ever ticked by itself, so what is left is only what he ticked.
   if (st.state === 'done' && S.settings.sweepClean !== false) {
     // Only what the evidence puts at Good or above, and only what the scan ticked.
-    const strong = st.items.filter((i) => i.selected && i.confidence
+    const strong = st.items.filter((i) => i.selected && i.confidence && !i.confidence.displayOnly
       && (i.confidence.level === 'good' || i.confidence.level === 'veryGood'));
     if (strong.length) await cleanSweep({ auto: true });
     else if (st.items.length) toast('{n} items found, none strong enough to remove on their own', { n: st.items.length });
