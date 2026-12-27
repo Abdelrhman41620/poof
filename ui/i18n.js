@@ -188,6 +188,8 @@ window.POOF_AR = {
   'Dead services': 'خدمات من غير برنامج',
   'Dead scheduled tasks': 'مهام من غير برنامج',
   'no uninstall entry, no folder, and this key holds nothing at all': 'مفيش مدخل إزالة، ومفيش فولدر، والمفتاح نفسه فاضي',
+  'the store package ': 'حزمة المتجر ',
+  ' is registered and its folder is not on the disk': ' مسجلة والفولدر بتاعها مش موجود على الجهاز',
   'the driver package ': 'حزمة التعريف ',
   ' is in the store and no installed driver points at it': ' موجودة في المخزن ومفيش تعريف مثبت بيستخدمها',
   'the event-log provider ': 'مزوّد سجل الأحداث ',

@@ -1112,7 +1112,7 @@ const SWEEP_KINDS = [
   { kind: 'service', icon: 'i-shield', label: t('Dead services') },
   { kind: 'task', icon: 'i-clock', label: t('Dead scheduled tasks') }
 ];
-const SWEEP_PHASE_PCT = { caches: 12, installers: 22, empty: 34, orphans: 44, 'vendor-keys': 54, services: 62, tasks: 70, drivers: 78, providers: 84, registry: 90, unused: 95, finished: 100 };
+const SWEEP_PHASE_PCT = { caches: 12, installers: 20, empty: 30, orphans: 40, 'vendor-keys': 48, services: 56, tasks: 62, drivers: 70, providers: 76, packages: 82, registry: 90, unused: 95, finished: 100 };
 const RING_C = 364.42;
 
 /* What is ticked AND visible. With a filter on, the button must not claim bytes that are
@@ -1378,6 +1378,8 @@ function sweepReason(it, short) {
       return t('the driver package ') + r.pkg + t(' is in the store and no installed driver points at it');
     case 'provider-orphan':
       return t('the event-log provider ') + r.provider + t(' names ') + r.file + t(', which does not exist');
+    case 'package-orphan':
+      return t('the store package ') + r.pkg + t(' is registered and its folder is not on the disk');
     case 'startup':
       return t('it starts ') + r.file + t(', which does not exist');
     case 'service-orphan':

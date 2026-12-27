@@ -399,6 +399,7 @@ const STAGES = [
   { id: 'tasks', label: 'Scheduled tasks' },
   { id: 'drivers', label: 'Driver store' },
   { id: 'providers', label: 'Event log' },
+  { id: 'packages', label: 'Store packages' },
   { id: 'registry', label: 'Registry' },
   { id: 'drive', label: 'Whole drives' },
   { id: 'unused', label: 'Unused programs' }
@@ -1098,6 +1099,46 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     totals.providersScanned = (res && res.scanned) || 0;
   } catch (e) {
     errors.push('event log: ' + String((e && e.message) || e));
+  }
+
+  /* ---- 4g. store packages whose folder is gone ----
+   * A packaged app registers itself in the AppModel repository, and that registration outlives
+   * the package folder when the app is removed badly or its files go under it. Windows then
+   * lists a package that cannot start. POOF reports these and does not delete the key: a
+   * repository key is not a leftover to remove on a guess. */
+  emit('packages', '');
+  try {
+    const res = await runJson('store-packages.ps1', [], { timeout: 90000 });
+    const arr = (res && Array.isArray(res.entries)) ? res.entries : [];
+    if (res && res.error) errors.push('store packages: ' + String(res.error));
+    let dead = 0;
+    for (const p of arr) {
+      if (shouldAbort() || overBudget()) return finish('stopped');
+      if (p.exists) continue;
+      const folder = String(p.folder || '');
+      if (!folder) continue;
+      dead++;
+      emit('packages', p.name);
+      push({
+        kind: 'registry',
+        action: 'report-only',
+        key: p.key,
+        name: p.name,
+        owner: p.name,
+        detail: 'the package is registered and the folder it lives in is not on the disk',
+        bytes: 0,
+        files: 0,
+        risk: 'caution',
+        selected: false,
+        reason: 'the store package ' + p.name + ' is registered and ' + folder + ' is not on the disk',
+        i18n: { k: 'package-orphan', pkg: p.name, folder },
+        evidence: { folder, guid: p.name }
+      });
+    }
+    totals.deadPackages = dead;
+    totals.packagesScanned = (res && res.scanned) || 0;
+  } catch (e) {
+    errors.push('store packages: ' + String((e && e.message) || e));
   }
 
   /* ---- 5. dead registry entries ---- */
