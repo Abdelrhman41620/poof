@@ -230,25 +230,42 @@ async function main() {
       let stageLine = '';
       let rows = 0;
       const sweepStart = Date.now();
-      for (let i = 0; i < 400; i++) {
+      // How long a sweep takes is the machine's business, not the rig's: one runner finds its first
+      // rows in six seconds and another spends a minute in the first stage before anything is worth
+      // showing. So the wait ends when there are rows to look at, when the sweep finishes by itself,
+      // or after long enough that a quiet sweep is a real finding rather than a slow disk.
+      let state = '';
+      for (let i = 0; i < 1500; i++) {
         const tick = await page.evaluate(() => {
           const p0 = document.querySelector('.hero .live .path');
           return {
             stage: p0 ? (p0.textContent || '').trim() : '',
-            rows: (typeof S !== 'undefined' && S.sweep && S.sweep.items) ? S.sweep.items.length : 0
+            rows: (typeof S !== 'undefined' && S.sweep && S.sweep.items) ? S.sweep.items.length : 0,
+            state: (typeof S !== 'undefined' && S.sweep) ? String(S.sweep.state || '') : ''
           };
         });
         if (!stageLine && tick.stage) stageLine = tick.stage;
         rows = tick.rows;
-        if (rows >= 3 && stageLine) break;
-        if (Date.now() - sweepStart > 40000) break;
+        state = tick.state;
+        if ((rows >= 3 && stageLine) || state === 'done') break;
+        if (Date.now() - sweepStart > 150000) break;
         await page.waitForTimeout(100);
       }
       if (!stageLine) report.failures.push({ step: '10-sweep-running', error: 'the running sweep names no stage' });
+      if (rows < 3) report.failures.push({ step: '10-sweep-running', error: 'the sweep showed ' + rows + ' rows after ' + Math.round((Date.now() - sweepStart) / 1000) + 's on a machine with leftovers on it: ' + JSON.stringify({ state, stageLine }) });
       await shot('10-sweep-running', 'a sweep actually running: phase, the path being read, files read so far',
         () => !!document.querySelector('.hero') && /Sweeping this PC|Sweep this PC|Sweep finished/.test(document.body.textContent || ''));
-      await clickText(/^stop$/);
-      await page.waitForTimeout(2500);
+      // Stopping a sweep that has already finished would prove nothing, so only press it while the
+      // sweep is still running, and then wait for the result screen instead of a fixed pause.
+      if (state !== 'done') {
+        await clickText(/^stop$/);
+        for (let i = 0; i < 150; i++) {
+          const done = await page.evaluate(() => (typeof S !== 'undefined' && S.sweep) ? String(S.sweep.state || '') : '');
+          if (done === 'done' || done === 'stopped') break;
+          await page.waitForTimeout(100);
+        }
+        await page.waitForTimeout(800);
+      }
       await shot('11-sweep-stopped', 'the sweep result screen after pressing Stop: what it found, and what it did not measure',
         () => !!document.querySelector('.hero') && /Sweep finished|Stopped after|Sweep this PC/.test(document.body.textContent || ''));
     } catch (e) { report.failures.push({ step: 'sweep', error: String((e && e.message) || e) }); }
