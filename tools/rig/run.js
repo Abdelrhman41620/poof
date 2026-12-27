@@ -119,23 +119,42 @@ async function main() {
         });
         page.on('pageerror', (e) => { try { say('window error: ' + String((e && e.message) || e).slice(0, 400)); } catch (_) {} });
         say('launch ok: ' + a.name);
-        // A new build says once what changed. Frame it, then close it: the rest of the run has to
-        // be the app, not a notice sitting over every screen.
+        // A new build says once what changed. It appears after the window has finished booting,
+        // so it is waited for rather than read on one tick - and then closed, because the rest of
+        // the run has to be the app and not a notice.
         try {
-          await page.waitForTimeout(1200);
-          const notice = await page.evaluate(() => {
-            const b = document.getElementById('whatsnew');
-            if (!b || b.hidden) return null;
-            return { version: b.dataset.version || '', text: (b.textContent || '').trim().slice(0, 300), button: !!document.getElementById('whatsnewOk') };
-          }).catch(() => null);
+          let notice = null;
+          for (let i = 0; i < 60; i++) {
+            notice = await page.evaluate(() => {
+              const b = document.getElementById('whatsnew');
+              if (!b || b.hidden) return null;
+              return { version: b.dataset.version || '', text: (b.textContent || '').trim().slice(0, 300), button: !!document.getElementById('whatsnewOk') };
+            }).catch(() => null);
+            if (notice) break;
+            await page.waitForTimeout(250);
+          }
           if (notice) {
             say('whatsnew: ' + JSON.stringify(notice));
             if (!/\u0635\u0644\u0627\u062d\u064a\u0627\u062a|administrator rights/i.test(notice.text)) {
               report.failures.push({ step: '00-whatsnew', error: 'the first-start notice does not say the build now runs with the rights it needs: ' + JSON.stringify(notice) });
             }
             await shot('00-whatsnew', 'the first start of a new build: one sentence about the rights it now has');
-            await page.evaluate(() => { const b = document.getElementById('whatsnewOk'); if (b) b.click(); });
+            const shut = await page.evaluate(() => { const b = document.getElementById('whatsnewOk'); if (!b) return false; b.click(); return true; });
             await page.waitForTimeout(500);
+            const gone = await page.evaluate(() => { const b = document.getElementById('whatsnew'); return !b || b.hidden; }).catch(() => false);
+            say('whatsnew dismissed: ' + JSON.stringify({ pressed: shut, gone }));
+            if (!shut || !gone) report.failures.push({ step: '00-whatsnew', error: 'the first-start notice cannot be dismissed, so it would sit over the app forever' });
+            // The mechanism that stops it coming back: the version it just announced is stored.
+            try {
+              const f = path.join(process.env.LOCALAPPDATA || path.join(require('os').tmpdir(), 'POOF'), 'POOF', 'settings.json');
+              const stored = JSON.parse(fs.readFileSync(f, 'utf8'));
+              say('whatsnew stored: ' + JSON.stringify({ lastVersion: stored.lastVersion || '', version: notice.version }));
+              if (String(stored.lastVersion || '') !== String(notice.version || '')) {
+                report.failures.push({ step: '00-whatsnew', error: 'the version was announced but not stored, so the notice would come back on every launch: ' + JSON.stringify(stored.lastVersion || '') });
+              }
+            } catch (e) { report.failures.push({ step: '00-whatsnew', error: 'could not read the settings file to check the version was stored: ' + String((e && e.message) || e) }); }
+          } else {
+            report.failures.push({ step: '00-whatsnew', error: 'an upgrade from 4.8.1 showed no notice at all: the first minute of a new build says nothing about what changed' });
           }
         } catch (_) {}
         break;
