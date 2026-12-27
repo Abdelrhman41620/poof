@@ -1062,16 +1062,26 @@ async function main() {
       }).catch(() => null);
       say('drop overlay: ' + JSON.stringify(over));
       if (!over || !over.visible) report.failures.push({ step: '36-real-drop', error: 'the window did not show its drop area while a file was over it: ' + JSON.stringify(over) });
-      const dropped = await page.evaluate((p) => {
+      // The dialog opens after the app measures the file, so it is waited for rather than read
+      // on the same tick as the drop.
+      const titleBefore = await page.evaluate(() => ((document.querySelector('#mTitle') || {}).textContent || '').trim()).catch(() => '');
+      await page.evaluate((p) => {
         const dt = new DataTransfer();
         const f = new File(['x'], 'dropped-proof.txt', { type: 'text/plain' });
         f.path = p;
         dt.items.add(f);
         window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true }));
-        const title = document.querySelector('#mTitle');
-        return { title: title ? (title.textContent || '').trim() : '', dialog: !!document.querySelector('#scrim.on') };
-      }, dropFile).catch((e) => ({ error: String(e && e.message) }));
-      say('drop dialog: ' + JSON.stringify(dropped));
+      }, dropFile).catch(() => {});
+      let dropped = { title: '', dialog: false };
+      for (let i = 0; i < 30; i++) {
+        dropped = await page.evaluate(() => {
+          const title = document.querySelector('#mTitle');
+          return { title: title ? (title.textContent || '').trim() : '', dialog: !!document.querySelector('#scrim.on') };
+        }).catch(() => ({ title: '', dialog: false }));
+        if (dropped.dialog && dropped.title && dropped.title !== titleBefore) break;
+        await page.waitForTimeout(150);
+      }
+      say('drop dialog: ' + JSON.stringify(dropped) + ' before=' + JSON.stringify(titleBefore));
       await page.waitForTimeout(300);
       const before = fs.existsSync(dropFile);
       const pressed = await page.evaluate(() => {
