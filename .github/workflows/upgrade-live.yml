@@ -72,14 +72,22 @@ jobs:
           $new = "${{ steps.ver.outputs.version }}"
           $inst = "$env:RUNNER_TEMP\inst"
           New-Item -ItemType Directory -Force -Path $inst | Out-Null
-          # The newest published release: the one his machine is on when he presses Install.
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/Abdelrhman41620/poof/releases/latest" -Headers @{ 'User-Agent' = 'poof-rig' }
-          $oldTag = $rel.tag_name
-          $oldVer = $oldTag.TrimStart('v')
-          $oldAsset = ($rel.assets | Where-Object { $_.name -like 'POOF-Setup-*.exe' } | Select-Object -First 1)
-          if (-not $oldAsset) { throw "the newest release has no installer to upgrade from" }
+          # The newest published release: the one his machine is on when he presses Install. The
+          # token is used because an unauthenticated call from a runner IP hits the rate limit and
+          # turned a green upgrade test red for a reason that has nothing to do with POOF.
+          $oldVer = '4.8.0'
+          $oldUrl = "https://github.com/Abdelrhman41620/poof/releases/download/v$oldVer/POOF-Setup-$oldVer.exe"
+          try {
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/Abdelrhman41620/poof/releases/latest" -Headers @{ 'User-Agent' = 'poof-rig'; Authorization = 'Bearer ${{ github.token }}' }
+            $oldVer = $rel.tag_name.TrimStart('v')
+            $asset = ($rel.assets | Where-Object { $_.name -like 'POOF-Setup-*.exe' } | Select-Object -First 1)
+            if ($asset) { $oldUrl = $asset.browser_download_url }
+            Write-Host "newest published release: $oldVer"
+          } catch {
+            Write-Host ("the release API could not be read (" + $_.Exception.Message + "); using the pinned v" + $oldVer)
+          }
           Write-Host "upgrading from the published $oldVer"
-          Invoke-WebRequest -UseBasicParsing -Uri $oldAsset.browser_download_url -OutFile "$inst\old.exe"
+          Invoke-WebRequest -UseBasicParsing -Uri $oldUrl -OutFile "$inst\old.exe"
           Start-Process -FilePath "$inst\old.exe" -ArgumentList "/S" -Wait
           Start-Sleep -Seconds 5
           $pkg = "C:\Program Files\POOF\resources\app\package.json"

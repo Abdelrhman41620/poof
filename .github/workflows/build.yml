@@ -172,7 +172,7 @@ jobs:
           # layout is wrong the in-app update has nowhere safe to write.
           $app = "build\win-unpacked\resources\app"
           foreach ($f in @("launcher.js", "current.json", "package.json")) {
-            if (-not (Test-Path (Join-Path $app $f))) { throw "the packaged app has no $f: resources\app is not the launcher" }
+            if (-not (Test-Path (Join-Path $app $f))) { throw "the packaged app has no ${f}: resources\app is not the launcher" }
           }
           $ver = (Get-Content (Join-Path $app "current.json") -Raw | ConvertFrom-Json).version
           if ($ver -ne $v) { throw "the packaged pointer says $ver, the build is $v" }
