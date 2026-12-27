@@ -833,7 +833,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
             reason: row.emptyKey
               ? 'no uninstall entry, no folder, and this key holds nothing at all'
               : 'no uninstall entry, no folder, and the install path this key records is empty',
-            i18n: { k: 'vendor-orphan' },
+            i18n: { k: row.emptyKey ? 'vendor-husk' : 'vendor-orphan' },
             vendorKey: true,
             recordedPath: false,
             evidence: row.emptyKey

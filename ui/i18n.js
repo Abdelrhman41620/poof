@@ -187,6 +187,7 @@ window.POOF_AR = {
   'You stopped it. This is what had already been removed.': 'أنت أوقفتها. هذا ما أُزيل بالفعل.',
   'Dead services': 'خدمات من غير برنامج',
   'Dead scheduled tasks': 'مهام من غير برنامج',
+  'no uninstall entry, no folder, and this key holds nothing at all': 'مفيش مدخل إزالة، ومفيش فولدر، والمفتاح نفسه فاضي',
   'the service ': 'الخدمة ',
   'the task ': 'المهمة ',
   ' runs ': ' بتشغّل ',

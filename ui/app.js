@@ -1372,6 +1372,8 @@ function sweepReason(it, short) {
       return t('the uninstall entry points at ') + r.target + t(', which does not exist');
     case 'vendor-orphan':
       return t('no uninstall entry, and the folder this vendor key names is gone');
+    case 'vendor-husk':
+      return t('no uninstall entry, no folder, and this key holds nothing at all');
     case 'startup':
       return t('it starts ') + r.file + t(', which does not exist');
     case 'service-orphan':
