@@ -118,10 +118,20 @@ function partsFor(item, ctx) {
   const product = String((ctx && ctx.productName) || '');
   // A vendor key matching its own name proves nothing: the key is the record being judged, not
   // evidence about it. Its weight comes from surviving values and signatures instead.
+  // The name gate compares a candidate folder against the program the row is about. It only
+  // applies when the name is all that ties the two together: a row that says what it is by
+  // itself - an empty folder, a registration naming a binary that is gone, a cache POOF knows by
+  // name - is on the list because of that record, not because its name resembles a program. Such
+  // a row is never dropped for a name that does not match, or it would reach the screen with no
+  // score at all and nothing to say for itself.
+  const ownRecord = !!(item && (item.kind === 'empty-folder'
+    || (item.evidence && Object.keys(item.evidence).length)
+    || (item.kind === 'registry' && /uninstall/i.test(String(item.key || '')))
+    || (item.kind === 'cache' && item.labelKey)));
   if (product && name && !item.vendorKey) {
     const m = matchName(product, name);
-    if (m === -1) return null;             // the name does not match: this is not a candidate
-    parts.push(m <= 1 ? RECORDS.namePerfect : RECORDS.nameDodgy);
+    if (m === -1 && !ownRecord) return null;   // the name does not match: this is not a candidate
+    if (m !== -1) parts.push(m <= 1 ? RECORDS.namePerfect : RECORDS.nameDodgy);
   }
   const publisher = String((ctx && ctx.publisher) || '').toLowerCase();
   if (publisher && name && publisher.length > 4 && publisher.includes(name.toLowerCase())) {

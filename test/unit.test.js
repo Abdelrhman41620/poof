@@ -918,6 +918,36 @@ test('confidence: a leftover is scored, not guessed, and the subtraction protect
     { productName: 'Inno Setup 6', apps: [] }), null);
 });
 
+test('a row that says what it is keeps its score when its name matches no program', () => {
+  const c = require('../core/confidence');
+  // The screen showed empty folders with no level at all: the row had an owner inferred from the
+  // folder it sat in, the name did not resemble that program, and the name gate dropped the whole
+  // score. An empty folder is on the list because it is empty, so it must still be scored.
+  const folder = c.partsFor(
+    { kind: 'empty-folder', name: '.temp', path: 'C:\\Users\\u\\AppData\\Local\\.temp', evidence: { mtime: '2026-12-01T00:00:00.000Z' } },
+    { productName: 'Some Other Program', apps: [], otherInstallLocations: [] }
+  );
+  assert.ok(folder, 'an empty folder is scored even when the program named for it does not match');
+  const score = c.score(folder);
+  assert.ok(score.codes.indexOf('empty-folder') !== -1);
+  assert.equal(score.level, 'questionable', 'an empty folder reads as a maybe, not as a certainty');
+  // With the folder also measured as having nothing inside, the score climbs by that much.
+  const measured = c.score(folder.concat([c.RECORDS.noSubfolders]));
+  assert.equal(measured.level, 'good');
+  // The same empty folder with nothing named for it is scored the same way.
+  const alone = c.partsFor(
+    { kind: 'empty-folder', name: '.temp', path: 'C:\\Users\\u\\AppData\\Local\\.temp', evidence: { mtime: 'x' } },
+    { productName: '', apps: [], otherInstallLocations: [] }
+  );
+  assert.equal(c.score(alone).level, score.level);
+  // A registration that names a binary which is gone is the same case: the name is not the tie.
+  const reg = c.partsFor(
+    { kind: 'registry', key: 'HKLM\\SOFTWARE\\Don Ho', name: 'Don Ho', evidence: { exe: 'C:\\Program Files\\Don Ho\\don.exe' } },
+    { productName: 'Inno Setup 6', apps: [], otherInstallLocations: [] }
+  );
+  assert.ok(reg && c.score(reg).codes.indexOf('binary-missing') !== -1);
+});
+
 test('an orphan with no uninstall record can still earn its place, and a shared folder cannot', () => {
   const c = require('../core/confidence');
   const R = c.RECORDS;

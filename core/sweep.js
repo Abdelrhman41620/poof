@@ -533,9 +533,14 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     // marked display-only: it is there to be read, and it never decides what is ticked by itself.
     // That keeps a folder with no owner out of the automatic removal exactly as before.
     const ownsEvidence = !!(entry.owner || entry.evidence || (entry.kind === 'cache' && entry.labelKey));
-    if (entry.path || entry.key || entry.serviceName || entry.taskName || entry.kind === 'unused-app') {
+    if (entry.path || entry.key || entry.serviceName || entry.taskName || entry.kind === 'unused-app' || entry.evidence || entry.store) {
+      // Only a program the stage itself named counts as "the program this row is about". An owner
+      // inferred from the folder a row sits in is not one: judging an empty folder named .temp
+      // against the app that happens to own its parent drops the row's score for a mismatch that
+      // was never a mismatch.
+      const namedByStage = item.owner || (entry.kind === 'unused-app' ? (entry.name || '') : '') || entry.labelKey || '';
       const ctx = {
-        productName: entry.owner || entry.labelKey || '',
+        productName: namedByStage,
         publisher: '',
         apps: apps || [],
         otherInstallLocations: (apps || []).map((a) => a && a.installLocation).filter(Boolean)

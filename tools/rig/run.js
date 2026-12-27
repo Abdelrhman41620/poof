@@ -326,22 +326,34 @@ async function main() {
           withConf: withConf.length,
           levels: Array.from(new Set(withConf.map((r) => r.dataset.confidence))),
           bad: bad.length,
-          sample: rows.slice(0, 7).map((r, i) => {
-            const it = (window.S && S.sweep && S.sweep.items) ? S.sweep.items[i] : null;
+          // The row on the screen and the item behind it are not in the same order, so the sample
+          // names the kind from the item whose name the row shows, and lists the first items
+          // separately: that is what says which kind of row reached the screen without a score.
+          sample: rows.slice(0, 7).map((r) => {
+            const shown = ((r.querySelector('.t') || {}).textContent || '').trim().slice(0, 40);
+            const items = (window.S && S.sweep && S.sweep.items) || [];
+            const it = items.find((x) => shown.indexOf(String(x.name || x.path || x.key || '').slice(0, 12)) === 0) || null;
             return {
-              name: ((r.querySelector('.t') || {}).textContent || '').trim().slice(0, 40),
+              name: shown,
               conf: r.dataset.confidence || null,
               kind: it ? it.kind : null,
               hasPath: !!(it && it.path),
               hasKey: !!(it && it.key),
-              hasConfidence: !!(it && it.confidence),
-              hasEvidence: !!(it && it.evidence)
+              itemConf: it && it.confidence ? it.confidence.level : null
             };
-          })
+          }),
+          items: ((window.S && S.sweep && S.sweep.items) || []).slice(0, 10).map((x) => ({
+            name: String(x.name || '').slice(0, 20),
+            kind: x.kind || null,
+            path: !!(x.path),
+            conf: x.confidence ? x.confidence.level : null
+          }))
         };
       });
       say('confidence rows: ' + JSON.stringify(conf));
-      if (conf.withConf < 3) report.failures.push({ step: '17-totals-follow-ticks', error: 'the sweep rows do not say how sure POOF is: ' + JSON.stringify(conf) });
+      // Every row that reaches the screen says how sure POOF is. A row with no level is a row he
+      // has to weigh with nothing to weigh it by, so the check is all of them, not a sample.
+      if (conf.withConf < conf.rows) report.failures.push({ step: '17-totals-follow-ticks', error: 'a sweep row does not say how sure POOF is: ' + JSON.stringify(conf) });
       if (conf.bad) report.failures.push({ step: '17-totals-follow-ticks', error: conf.bad + ' rows carry a confidence level but their line does not lead with it' });
       const cleanWord = await page.evaluate(() => {
         const b = Array.from(document.querySelectorAll('.detail .btn.primary')).pop();
