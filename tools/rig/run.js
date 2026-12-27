@@ -1105,7 +1105,12 @@ async function main() {
         if (!b) return { pressed: false };
         b.click();
         await new Promise((r) => setTimeout(r, 2500));
-        return { pressed: true, label: (b.textContent || '').trim(), disabled: !!b.disabled };
+        const t0 = document.querySelector('.toast, #toast');
+        // The same call the button makes, so a refusal says what Windows said instead of leaving
+        // a label and a guess.
+        let raw = null;
+        try { raw = await window.api.power.restart(); } catch (e) { raw = { threw: String((e && e.message) || e) }; }
+        return { pressed: true, label: (b.textContent || '').trim(), disabled: !!b.disabled, toast: t0 ? (t0.textContent || '').trim().slice(0, 200) : '', raw };
       });
       const cp = require('child_process');
       const abort = cp.spawnSync('shutdown.exe', ['/a'], { encoding: 'utf8', timeout: 20000 });
@@ -1170,9 +1175,16 @@ async function main() {
         () => !!document.querySelector('#scrim.on'));
       // The dialog has to be gone before the next frame: its button says "إغلاق", not "تم", and
       // the first version of this cleanup left it open over every frame after it.
-      await page.evaluate(() => { const b = Array.from(document.querySelectorAll('#mFoot .btn, #mClose')).find((x) => /done|تم|close|إغلاق|cancel|إلغاء/i.test(x.textContent || '')); if (b) b.click(); }).catch(() => {});
-      await page.waitForTimeout(600);
-      const shut = await page.evaluate(() => !document.querySelector('#scrim.on')).catch(() => false);
+      let shut = false;
+      for (let i = 0; i < 25; i++) {
+        shut = await page.evaluate(() => !document.querySelector('#scrim.on')).catch(() => false);
+        if (shut) break;
+        await page.evaluate(() => {
+          const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /done|تم|close|إغلاق|cancel|إلغاء/i.test(x.textContent || '')) || document.getElementById('mClose');
+          if (b) b.click();
+        }).catch(() => {});
+        await page.waitForTimeout(250);
+      }
       if (!shut) report.failures.push({ step: '36-real-drop', error: 'the delete dialog stayed open after the drop test, so every frame after it would show it' });
       try { fs.rmSync(dropDir, { recursive: true, force: true }); } catch (_) {}
     } catch (e) {
@@ -1349,7 +1361,15 @@ async function main() {
         if (!saysWhy) report.failures.push({ step: '32-sweep-blocked', error: 'a run that removed nothing did not say why: ' + JSON.stringify({ title: after.title, body: after.body }) });
         if (!kept) report.failures.push({ step: '32-sweep-blocked', error: 'the run removed the tree even though it said it could not' });
         await shot('32-sweep-blocked', 'a run that removes nothing: the numbers are exactly where they were, and the screen says why');
-        await page.evaluate(() => window.__rigClose && window.__rigClose());
+        // The dialog covers the tiles, so the second frame closes it: the numbers behind it are the
+        // ones the run was looking at, still there.
+        await page.evaluate(() => { const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /close|اقفل|إغلاق|done|تم/i.test(x.textContent || '')) || document.getElementById('mClose'); if (b) b.click(); }).catch(() => {});
+        await page.waitForTimeout(700);
+        const keptTiles = await page.evaluate(() => Array.from(document.querySelectorAll('.tile')).map((x) => ({ kind: x.dataset.kind, found: x.dataset.found })));
+        const stillSame = JSON.stringify(keptTiles) === JSON.stringify(tilesBefore);
+        say('BLOCKED-TILES ' + JSON.stringify({ keptTiles, stillSame }));
+        if (!stillSame) report.failures.push({ step: '32-sweep-blocked', error: 'the numbers on screen changed once the dialog was closed: ' + JSON.stringify({ before: tilesBefore, after: keptTiles }) });
+        await shot('32b-sweep-blocked-numbers', 'the same screen after the dialog is closed: every number is where it was before the refused run');
       } catch (e) { report.failures.push({ step: '32-sweep-blocked', error: String((e && e.message) || e) }); }
       await shot('31-sweep-removes', 'a sweep run on a machine with no restore point: it stops, says why, and deletes nothing');
       await page.evaluate(() => window.__rigClose && window.__rigClose());
