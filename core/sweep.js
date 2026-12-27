@@ -370,6 +370,8 @@ const STAGES = [
   { id: 'empty', label: 'Empty folders' },
   { id: 'orphans', label: 'Orphaned files' },
   { id: 'vendor-keys', label: 'Vendor keys' },
+  { id: 'services', label: 'Services' },
+  { id: 'tasks', label: 'Scheduled tasks' },
   { id: 'registry', label: 'Registry' },
   { id: 'drive', label: 'Whole drives' },
   { id: 'unused', label: 'Unused programs' }
@@ -900,6 +902,88 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     // A stage that cannot read a hive is a stage that found nothing - but it must say so, or a
     // silent failure looks exactly like a clean machine.
     errors.push('vendor keys: ' + String((e && e.message) || e));
+  }
+
+  /* ---- 4c. services whose program is gone ----
+   * A service is a registration that outlives its binary: the program is uninstalled, the
+   * service entry stays, and Windows keeps trying to start something that is not there. Only a
+   * service whose executable is a real path outside the Windows folder counts - a Windows
+   * component is never ours to judge. */
+  emit('services', '');
+  try {
+    const list = await runJson('services.ps1', [], { timeout: 90000 });
+    const arr = Array.isArray(list) ? list : [];
+    const WIN = String(process.env.SystemRoot || 'C:\\Windows').toLowerCase();
+    let dead = 0;
+    for (const s of arr) {
+      if (shouldAbort() || overBudget()) return finish('stopped');
+      const raw = String(s.path || '').trim();
+      if (!raw) continue;
+      const m = raw.match(/^"?([^"]+?\.exe)"?/i);
+      if (!m) continue;
+      const exe = m[1];
+      if (!exe || exe.toLowerCase().startsWith(WIN)) continue;
+      if (exists(exe)) continue;
+      dead++;
+      emit('services', s.name);
+      push({
+        kind: 'service',
+        action: 'delete-service',
+        serviceName: s.name,
+        name: s.display || s.name,
+        detail: 'the service is registered and the program it runs is not on the disk',
+        bytes: 0,
+        files: 0,
+        risk: 'caution',
+        selected: false,
+        reason: 'the service ' + s.name + ' runs ' + exe + ', which is not on the disk',
+        i18n: { k: 'service-orphan', exe, service: s.name },
+        evidence: { exe, state: s.state, startMode: s.startMode }
+      });
+    }
+    totals.deadServices = dead;
+  } catch (e) {
+    errors.push('services: ' + String((e && e.message) || e));
+  }
+
+  /* ---- 4d. scheduled tasks whose program is gone ----
+   * Same shape as the services: the task stays and its action points at nothing. A task under
+   * \Microsoft\ is Windows' own and is never reported. */
+  emit('tasks', '');
+  try {
+    const list = await runJson('tasks.ps1', [], { timeout: 90000 });
+    const arr = Array.isArray(list) ? list : [];
+    const WIN = String(process.env.SystemRoot || 'C:\\Windows').toLowerCase();
+    let dead = 0;
+    for (const t of arr) {
+      if (shouldAbort() || overBudget()) return finish('stopped');
+      const actions = String(t.actions || '');
+      const m = actions.match(/([A-Za-z]:\\[^"']*?\.exe)/i);
+      if (!m) continue;
+      const exe = m[1];
+      if (exe.toLowerCase().startsWith(WIN)) continue;
+      if (exists(exe)) continue;
+      dead++;
+      emit('tasks', t.name);
+      push({
+        kind: 'task',
+        action: 'delete-task',
+        taskName: t.name,
+        taskPath: t.path || '\\',
+        name: t.name,
+        detail: 'the task is registered and the program it runs is not on the disk',
+        bytes: 0,
+        files: 0,
+        risk: 'caution',
+        selected: false,
+        reason: 'the task ' + (t.path || '') + t.name + ' runs ' + exe + ', which is not on the disk',
+        i18n: { k: 'task-orphan', exe, task: (t.path || '') + t.name },
+        evidence: { exe, state: t.state, author: t.author || '' }
+      });
+    }
+    totals.deadTasks = dead;
+  } catch (e) {
+    errors.push('tasks: ' + String((e && e.message) || e));
   }
 
   /* ---- 5. dead registry entries ---- */

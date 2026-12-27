@@ -276,6 +276,8 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
   const pathItems = usable.filter((i) => i.action === 'delete-path' && i.path);
   const keyItems = usable.filter((i) => i.action === 'delete-key' && i.key);
   const startItems = usable.filter((i) => i.action === 'delete-startup-value');
+  const svcItems = usable.filter((i) => i.action === 'delete-service' && i.serviceName);
+  const taskItems = usable.filter((i) => i.action === 'delete-task' && i.taskName);
   const plan = {
     app: { id: 'sweep', name: 'Sweep', version: '', installLocation: '', keyPath: '' },
     createdAt: new Date().toISOString(),
@@ -316,6 +318,24 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
         cleanId: i.cleanId || ('k:' + i.key + '|' + (i.valueName || i.name || '')),
         key: i.key, view: 'auto', selected: true, risk: 'ok'
       }))
+    });
+  }
+  if (svcItems.length) {
+    plan.steps.push({
+      id: 'services',
+      kind: 'delete-service',
+      label: 'Sweep',
+      selected: true,
+      items: svcItems.map((i) => ({ cleanId: i.cleanId || ('s:' + i.serviceName), name: i.serviceName, selected: true }))
+    });
+  }
+  if (taskItems.length) {
+    plan.steps.push({
+      id: 'tasks',
+      kind: 'delete-task',
+      label: 'Sweep',
+      selected: true,
+      items: taskItems.map((i) => ({ cleanId: i.cleanId || ('t:' + (i.taskPath || '') + i.taskName), name: i.taskName, path: i.taskPath || '\\', selected: true }))
     });
   }
   if (startItems.length) {

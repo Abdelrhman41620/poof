@@ -1108,9 +1108,11 @@ const SWEEP_KINDS = [
   { kind: 'orphan', icon: 'i-trash', label: t('Orphaned files') },
   { kind: 'registry', icon: 'i-shield', label: t('Dead registry') },
   { kind: 'unused-app', icon: 'i-clock', label: t('Unused apps') },
-  { kind: 'startup', icon: 'i-bolt', label: t('Dead startup entries') }
+  { kind: 'startup', icon: 'i-bolt', label: t('Dead startup entries') },
+  { kind: 'service', icon: 'i-shield', label: t('Dead services') },
+  { kind: 'task', icon: 'i-clock', label: t('Dead scheduled tasks') }
 ];
-const SWEEP_PHASE_PCT = { caches: 14, installers: 28, empty: 46, orphans: 62, registry: 78, unused: 92, finished: 100 };
+const SWEEP_PHASE_PCT = { caches: 12, installers: 24, empty: 38, orphans: 50, 'vendor-keys': 60, services: 68, tasks: 76, registry: 84, unused: 92, finished: 100 };
 const RING_C = 364.42;
 
 /* What is ticked AND visible. With a filter on, the button must not claim bytes that are
@@ -1372,6 +1374,10 @@ function sweepReason(it, short) {
       return t('no uninstall entry, and the folder this vendor key names is gone');
     case 'startup':
       return t('it starts ') + r.file + t(', which does not exist');
+    case 'service-orphan':
+      return t('the service ') + r.service + t(' runs ') + r.exe + t(', which does not exist');
+    case 'task-orphan':
+      return t('the task ') + r.task + t(' runs ') + r.exe + t(', which does not exist');
     case 'unused':
       // The second clause is what makes this row long, so it is the first thing to go when the
       // row cannot hold it: a sentence that ends beats a sentence that is cut.
