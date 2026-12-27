@@ -70,6 +70,10 @@ parentPort.on('message', async (msg) => {
       const { executePlan } = require('./execute');
       const ctl = { aborted: false };
       cancellable = ctl;
+      // The removal is a cancellable like the sweep, and it has to say which job it belongs to.
+      // Without the id every stop that carries one (the window always sends the id it pressed
+      // for) failed the match and the removal ran on to the end - the stop simply did nothing.
+      cancellableId = id;
       try {
         const result = await executePlan(
           msg.plan,
@@ -78,7 +82,7 @@ parentPort.on('message', async (msg) => {
         );
         return reply({ ok: true, result });
       } finally {
-        if (cancellable === ctl) cancellable = null;
+        if (cancellable === ctl) { cancellable = null; cancellableId = null; }
       }
     }
     reply({ ok: false, error: 'unknown job ' + type });
