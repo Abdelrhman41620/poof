@@ -1315,11 +1315,13 @@ async function main() {
       if (!gated && !gone) report.failures.push({ step: '31-sweep-removes', error: 'the sweep finished and the files it listed are still on the disk: ' + JSON.stringify(said).slice(0, 200) });
       say('SWEEP-GATE ' + JSON.stringify({ gated, gone }));
 
+      await shot('31-sweep-removes', 'a sweep run on a machine with no restore point: it stops, says why, and deletes nothing');
+      await page.evaluate(() => window.__rigClose && window.__rigClose());
+      try { fs.rmSync(tree, { recursive: true, force: true }); } catch (_) {}
+    } catch (e) { report.failures.push({ step: '31-sweep-removes', error: String((e && e.message) || e) }); }
       // His fourth complaint, as a frame: a run that removes nothing must leave the numbers where
-      // they were and say why. The tiles are only worth reading when they carry numbers, so this
-      // starts by walking the machine for real, then presses the same automatic clean that the
-      // gate refuses, and reads every tile again. A zero after a refused run is the exact thing
-      // he filmed; a screen with nothing on it would prove nothing at all.
+      // they were and say why. It runs on the list the scan really produced - the first version
+      // swapped in a fixture, so the screen it photographed was the fixture, not his numbers.
       try {
         await page.evaluate(() => window.__rigSweepAuto && window.__rigSweepAuto(false));
         await view('sweep');
@@ -1327,54 +1329,56 @@ async function main() {
         let st2 = '';
         const t2 = Date.now();
         for (let i = 0; i < 1500; i++) {
-          const tick = await page.evaluate(() => (typeof S !== 'undefined' && S.sweep) ? String(S.sweep.state || '') : '');
-          st2 = tick;
+          st2 = await page.evaluate(() => (typeof S !== 'undefined' && S.sweep) ? String(S.sweep.state || '') : '');
           if (st2 === 'done') break;
           if (Date.now() - t2 > 180000) break;
           await page.waitForTimeout(200);
         }
-        const tilesBefore = await page.evaluate(() => Array.from(document.querySelectorAll('.tile')).map((x) => ({ kind: x.dataset.kind, found: x.dataset.found })));
-        const withNumbers = tilesBefore.filter((t) => Number(t.found) > 0);
-        const tree2 = path.join(require('os').tmpdir(), 'poof-rig-blocked-' + Date.now());
-        fs.mkdirSync(path.join(tree2, 'cache'), { recursive: true });
-        for (let i = 0; i < 4; i++) fs.writeFileSync(path.join(tree2, 'cache', 'b' + i + '.bin'), Buffer.alloc(2048, 9));
-        await page.evaluate((p0) => (window.__rigCleanAuto ? window.__rigCleanAuto([{ kind: 'cache', action: 'delete-path', risk: 'ok', selected: true, owner: 'Rig', name: 'rig blocked', path: p0, bytes: 8192, files: 4, confidence: { raw: 12, level: 'veryGood', codes: ['known-cache'] } }]) : 0), tree2);
-        await page.waitForTimeout(2500);
-        const after = await page.evaluate(() => {
-          const list = document.querySelector('.sweep-list');
+        const before = await page.evaluate(() => {
+          const items = (typeof S !== 'undefined' && S.sweep && S.sweep.items) ? S.sweep.items : [];
+          const withPath = items.find((i) => i && i.path && !/^[A-Za-z]:\\Windows\\/i.test(String(i.path)));
           return {
             tiles: Array.from(document.querySelectorAll('.tile')).map((x) => ({ kind: x.dataset.kind, found: x.dataset.found })),
+            count: items.length,
+            watch: withPath ? String(withPath.path) : ''
+          };
+        });
+        const withNumbers = before.tiles.filter((t) => Number(t.found) > 0);
+        const watchThere = before.watch ? fs.existsSync(before.watch) : false;
+        await page.evaluate(() => (window.__rigCleanAutoReal ? window.__rigCleanAutoReal() : 0));
+        await page.waitForTimeout(3000);
+        const after = await page.evaluate(() => {
+          const items = (typeof S !== 'undefined' && S.sweep && S.sweep.items) ? S.sweep.items : [];
+          return {
+            tiles: Array.from(document.querySelectorAll('.tile')).map((x) => ({ kind: x.dataset.kind, found: x.dataset.found })),
+            count: items.length,
             title: ((document.querySelector('#mTitle') || {}).textContent || '').trim(),
-            body: ((((document.querySelector('#mSub') || {}).textContent || '') + ' ' + ((document.querySelector('#mBody') || {}).textContent || '')).trim()).slice(0, 400),
-            rows: list ? list.querySelectorAll('.sw-row').length : 0
+            body: ((((document.querySelector('#mSub') || {}).textContent || '') + ' ' + ((document.querySelector('#mBody') || {}).textContent || '')).trim()).slice(0, 400)
           };
         });
         const zeroed = after.tiles.filter((t) => {
-          const b = tilesBefore.find((x) => x.kind === t.kind);
+          const b = before.tiles.find((x) => x.kind === t.kind);
           return b && Number(b.found) > 0 && Number(t.found) === 0;
         });
         const saysWhy = /restore point|\u0646\u0642\u0637\u0629 \u0627\u0633\u062a\u0639\u0627\u062f\u0629|protection|\u0627\u0644\u062d\u0645\u0627\u064a\u0629/i.test(after.title + ' ' + after.body);
-        const kept = fs.existsSync(path.join(tree2, 'cache'));
-        say('BLOCKED-RUN ' + JSON.stringify({ scan: st2, tilesBefore, tilesAfter: after.tiles, zeroed: zeroed.map((z) => z.kind), saysWhy, kept, title: after.title, rows: after.rows }));
-        if (!withNumbers.length) report.failures.push({ step: '32-sweep-blocked', error: 'the sweep screen carried no numbers before the run, so a frame of them being kept proves nothing: ' + JSON.stringify(tilesBefore) });
+        const watchKept = before.watch ? fs.existsSync(before.watch) : true;
+        say('BLOCKED-RUN ' + JSON.stringify({ scan: st2, tilesBefore: before.tiles, tilesAfter: after.tiles, itemsBefore: before.count, itemsAfter: after.count, watch: before.watch, watchThere, watchKept, zeroed: zeroed.map((z) => z.kind), saysWhy, title: after.title }));
+        if (!withNumbers.length) report.failures.push({ step: '32-sweep-blocked', error: 'the sweep screen carried no numbers before the run, so a frame of them being kept proves nothing: ' + JSON.stringify(before.tiles) });
         if (zeroed.length) report.failures.push({ step: '32-sweep-blocked', error: 'a run that removed nothing zeroed the numbers he was looking at: ' + JSON.stringify(zeroed) });
+        if (after.count !== before.count) report.failures.push({ step: '32-sweep-blocked', error: 'a refused run changed how many items are on the list: ' + before.count + ' -> ' + after.count });
         if (!saysWhy) report.failures.push({ step: '32-sweep-blocked', error: 'a run that removed nothing did not say why: ' + JSON.stringify({ title: after.title, body: after.body }) });
-        if (!kept) report.failures.push({ step: '32-sweep-blocked', error: 'the run removed the tree even though it said it could not' });
-        await shot('32-sweep-blocked', 'a run that removes nothing: the numbers are exactly where they were, and the screen says why');
+        if (before.watch && !watchKept) report.failures.push({ step: '32-sweep-blocked', error: 'the refused run deleted a leftover anyway: ' + before.watch });
+        await shot('32-sweep-blocked', 'a run that removes nothing: it stops, says why, and leaves every item where it was');
         // The dialog covers the tiles, so the second frame closes it: the numbers behind it are the
         // ones the run was looking at, still there.
         await page.evaluate(() => { const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /close|اقفل|إغلاق|done|تم/i.test(x.textContent || '')) || document.getElementById('mClose'); if (b) b.click(); }).catch(() => {});
-        await page.waitForTimeout(700);
+        await page.waitForTimeout(900);
         const keptTiles = await page.evaluate(() => Array.from(document.querySelectorAll('.tile')).map((x) => ({ kind: x.dataset.kind, found: x.dataset.found })));
-        const stillSame = JSON.stringify(keptTiles) === JSON.stringify(tilesBefore);
+        const stillSame = JSON.stringify(keptTiles) === JSON.stringify(before.tiles);
         say('BLOCKED-TILES ' + JSON.stringify({ keptTiles, stillSame }));
-        if (!stillSame) report.failures.push({ step: '32-sweep-blocked', error: 'the numbers on screen changed once the dialog was closed: ' + JSON.stringify({ before: tilesBefore, after: keptTiles }) });
+        if (!stillSame) report.failures.push({ step: '32-sweep-blocked', error: 'the numbers on screen changed once the dialog was closed: ' + JSON.stringify({ before: before.tiles, after: keptTiles }) });
         await shot('32b-sweep-blocked-numbers', 'the same screen after the dialog is closed: every number is where it was before the refused run');
       } catch (e) { report.failures.push({ step: '32-sweep-blocked', error: String((e && e.message) || e) }); }
-      await shot('31-sweep-removes', 'a sweep run on a machine with no restore point: it stops, says why, and deletes nothing');
-      await page.evaluate(() => window.__rigClose && window.__rigClose());
-      try { fs.rmSync(tree, { recursive: true, force: true }); } catch (_) {}
-    } catch (e) { report.failures.push({ step: '31-sweep-removes', error: String((e && e.message) || e) }); }
 
     // The test he will judge it by: a real program, installed and then removed by its own
     // uninstaller, with POOF never seeing the install or the uninstall. Then a cold sweep.
