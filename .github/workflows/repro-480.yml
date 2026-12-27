@@ -8,6 +8,8 @@ name: repro-480
 # the elevation dialog itself; everything after that click is the same code.
 on:
   workflow_dispatch:
+  push:
+    branches: [repro-480]
 
 permissions:
   contents: read
