@@ -21,6 +21,10 @@ const scanner = require('../core/scanner');
 const { sortByName } = require('../core/namesort');
 const leftovers = require('../core/leftovers');
 const { buildPlan } = require('../core/plan');
+// The restart press runs shutdown.exe through the same runner every other program goes through.
+// It was called unqualified here, so pressing the button threw "runExe is not defined" and the
+// restart never happened: the second thing he filmed.
+const { runExe } = require('../core/execute');
 const elevate = require('../core/elevate');
 const quarantine = require('../core/quarantine');
 const files = require('../core/files');
