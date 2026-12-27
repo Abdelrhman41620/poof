@@ -1479,7 +1479,18 @@ function sweepRow(it) {
   // The reason he needs to weigh is on the row itself, on the same line as the evidence,
   // so a row never grows and the list stays one height.
   const why = riskText(it);
-  const small = el('small', '', sweepReason(it) + why);
+  // The confidence line: how sure POOF is, and on what. The level leads the reason, so a row
+  // says "likely - the folder this key records is gone" rather than leaving him to guess why it
+  // is on the list. The codes behind the level are on the row's tooltip, translated.
+  const conf = it.confidence;
+  const confText = conf && conf.level ? t('confidence.' + conf.level) + ' - ' : '';
+  const small = el('small', '', confText + sweepReason(it) + why);
+  if (conf && conf.level) {
+    row.dataset.confidence = conf.level;
+    small.dataset.confidence = conf.level;
+    const codes = (conf.codes || []).map((c) => t('conf.' + c)).filter(Boolean);
+    if (codes.length) row.title = t('why this is on the list: ') + codes.join(' - ');
+  }
   if (why) small.dataset.marker = '1';
   title.appendChild(small);
   // A row has to end where its sentence ends. If the reason and the marker together do not fit,

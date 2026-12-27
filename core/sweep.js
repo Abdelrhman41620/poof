@@ -522,7 +522,9 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     // model is BCU's (see core/confidence.js). It is recorded for every path item and shown on
     // the row; it does not decide the tick yet - that comes after it is checked against a real
     // machine, because a wrong subtraction would hide a real leftover instead of protecting one.
-    if ((entry.owner || (entry.kind === 'cache' && entry.labelKey)) && (entry.path || entry.key)) {
+    // A service and a task have no path of their own: their evidence is the name of the thing
+    // and the binary it points at, so they are scored like everything else.
+    if ((entry.owner || (entry.kind === 'cache' && entry.labelKey)) && (entry.path || entry.key || entry.serviceName || entry.taskName)) {
       const ctx = {
         productName: entry.owner || entry.labelKey || '',
         publisher: '',

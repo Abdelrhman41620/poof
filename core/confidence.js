@@ -41,7 +41,14 @@ const RECORDS = {
   publisherStillInstalled: { change: 3, code: 'publisher-still-installed' },
   recordedPath: { change: 2, code: 'recorded-path' },
   // A cache directory POOF knows by name is not a guess: it is on the list because it is a cache.
-  knownCache: { change: 6, code: 'known-cache' }
+  knownCache: { change: 6, code: 'known-cache' },
+  // The evidence the deeper stages bring: a registration that names a program which is not on
+  // the disk, an empty vendor key, a driver package nothing publishes. Each is a fact read off
+  // the machine, and each earns its own weight rather than riding on the uninstall record.
+  binaryMissing: { change: 5, code: 'binary-missing' },
+  emptyVendorKey: { change: 3, code: 'empty-vendor-key' },
+  unusedDriverPackage: { change: 3, code: 'unused-driver-package' },
+  packageFolderGone: { change: 4, code: 'package-folder-gone' }
 };
 
 const LEVELS = { bad: 0, questionable: 2, good: 5, veryGood: 12 };
@@ -134,6 +141,11 @@ function partsFor(item, ctx) {
   if (publisher && apps.some((a) => a && String(a.publisher || '').toLowerCase() === publisher && a.name !== (ctx && ctx.productName))) {
     parts.push(RECORDS.publisherStillUsed);
   }
+  const ev = (item && item.evidence) || {};
+  if (ev.exe || ev.file) parts.push(RECORDS.binaryMissing);
+  if (ev.emptyKey) parts.push(RECORDS.emptyVendorKey);
+  if (ev.inf) parts.push(RECORDS.unusedDriverPackage);
+  if (ev.folder && item && item.action === 'report-only') parts.push(RECORDS.packageFolderGone);
   if (item && item.store) parts.push(RECORDS.storeApp);
   if (item && item.knownFolder) parts.push(RECORDS.insideKnownFolder);
   return parts;
