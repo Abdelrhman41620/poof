@@ -524,7 +524,10 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     // machine, because a wrong subtraction would hide a real leftover instead of protecting one.
     // A service and a task have no path of their own: their evidence is the name of the thing
     // and the binary it points at, so they are scored like everything else.
-    if ((entry.owner || (entry.kind === 'cache' && entry.labelKey)) && (entry.path || entry.key || entry.serviceName || entry.taskName)) {
+    // Every row that carries evidence of its own gets a score: the owner names a program, and an
+    // item from one of the deeper stages names the file or key it was found by even when no
+    // program owns it.
+    if ((entry.owner || entry.evidence || (entry.kind === 'cache' && entry.labelKey)) && (entry.path || entry.key || entry.serviceName || entry.taskName)) {
       const ctx = {
         productName: entry.owner || entry.labelKey || '',
         publisher: '',
