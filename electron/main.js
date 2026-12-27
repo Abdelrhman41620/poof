@@ -3,6 +3,12 @@ const { app, BrowserWindow, ipcMain, shell, Tray, Menu, dialog } = require('elec
 // The selftest is a headless run of the app's own checks. It must not depend on a GPU process: an
 // elevated run on a machine with no usable GPU died with "GPU process isn't usable. Goodbye." before
 // it could write a single result, which then read as "the new version does not start".
+// POOF runs elevated by design, and an elevated Chromium cannot start its GPU process with the
+// sandbox on: it fails with "GPU process launch failed: error_code=18" and then "GPU process isn't
+// usable. Goodbye." That killed the selftest outright, and it would kill the app on any machine
+// where the GPU process cannot come up. The GPU sandbox is the part that cannot work elevated; the
+// renderer's own sandbox stays on.
+try { app.commandLine.appendSwitch('disable-gpu-sandbox'); } catch (_) {}
 if (process.argv.includes('--selftest')) {
   try { app.disableHardwareAcceleration(); } catch (_) {}
   try { app.commandLine.appendSwitch('disable-gpu'); } catch (_) {}
