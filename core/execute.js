@@ -530,6 +530,14 @@ async function executeInnerSafe(plan, ctx = {}, onEvent = () => {}) {
     if (ctx.shouldAbort && ctx.shouldAbort()) {
       result.aborted = true;
       result.error = String((e && e.message) || e);
+      // A stop that lands while a program's own uninstaller is in flight stops the removal at
+      // the uninstaller, and the result has to say so: the uninstaller was killed, nothing
+      // underneath it was force-deleted, and that is the blocked reason the screen reports.
+      const unStep = (plan.steps || []).find((st) => st.kind === 'run-uninstaller' || st.kind === 'run-msi');
+      if (unStep && !result.blocked) {
+        result.blocked = 'uninstaller';
+        result.blockedReason = 'The uninstaller was stopped, so nothing else was touched.';
+      }
       result.finishedAt = new Date().toISOString();
       result.durationMs = Date.now() - Date.parse(result.startedAt);
       try { onEvent({ kind: 'done', result }); } catch (_) {}
