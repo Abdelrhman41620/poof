@@ -1275,17 +1275,31 @@ async function main() {
       say('SWEEP-GATE ' + JSON.stringify({ gated, gone }));
 
       // His fourth complaint, as a frame: a run that removes nothing must leave the numbers where
-      // they were and say why. Read the tiles before, press the same automatic clean that was just
-      // refused, and read them again. A zero after a failed run is the exact thing he filmed.
+      // they were and say why. The tiles are only worth reading when they carry numbers, so this
+      // starts by walking the machine for real, then presses the same automatic clean that the
+      // gate refuses, and reads every tile again. A zero after a refused run is the exact thing
+      // he filmed; a screen with nothing on it would prove nothing at all.
       try {
+        await page.evaluate(() => window.__rigSweepAuto && window.__rigSweepAuto(false));
+        await view('sweep');
+        await page.evaluate(() => { const b = document.querySelector('.hero .btn.primary'); if (b) b.click(); });
+        let st2 = '';
+        const t2 = Date.now();
+        for (let i = 0; i < 1500; i++) {
+          const tick = await page.evaluate(() => (typeof S !== 'undefined' && S.sweep) ? String(S.sweep.state || '') : '');
+          st2 = tick;
+          if (st2 === 'done') break;
+          if (Date.now() - t2 > 180000) break;
+          await page.waitForTimeout(200);
+        }
         const tilesBefore = await page.evaluate(() => Array.from(document.querySelectorAll('.tile')).map((x) => ({ kind: x.dataset.kind, found: x.dataset.found })));
+        const withNumbers = tilesBefore.filter((t) => Number(t.found) > 0);
         const tree2 = path.join(require('os').tmpdir(), 'poof-rig-blocked-' + Date.now());
         fs.mkdirSync(path.join(tree2, 'cache'), { recursive: true });
         for (let i = 0; i < 4; i++) fs.writeFileSync(path.join(tree2, 'cache', 'b' + i + '.bin'), Buffer.alloc(2048, 9));
         await page.evaluate((p0) => (window.__rigCleanAuto ? window.__rigCleanAuto([{ kind: 'cache', action: 'delete-path', risk: 'ok', selected: true, owner: 'Rig', name: 'rig blocked', path: p0, bytes: 8192, files: 4, confidence: { raw: 12, level: 'veryGood', codes: ['known-cache'] } }]) : 0), tree2);
         await page.waitForTimeout(2500);
         const after = await page.evaluate(() => {
-          const m = document.getElementById('modal');
           const list = document.querySelector('.sweep-list');
           return {
             tiles: Array.from(document.querySelectorAll('.tile')).map((x) => ({ kind: x.dataset.kind, found: x.dataset.found })),
@@ -1298,13 +1312,14 @@ async function main() {
           const b = tilesBefore.find((x) => x.kind === t.kind);
           return b && Number(b.found) > 0 && Number(t.found) === 0;
         });
-        const saysWhy = /restore point|نقطة استعادة|protection|الحماية/i.test(after.title + ' ' + after.body);
+        const saysWhy = /restore point|\u0646\u0642\u0637\u0629 \u0627\u0633\u062a\u0639\u0627\u062f\u0629|protection|\u0627\u0644\u062d\u0645\u0627\u064a\u0629/i.test(after.title + ' ' + after.body);
         const kept = fs.existsSync(path.join(tree2, 'cache'));
-        say('BLOCKED-RUN ' + JSON.stringify({ tilesBefore, tilesAfter: after.tiles, zeroed: zeroed.map((z) => z.kind), saysWhy, kept, title: after.title, rows: after.rows }));
+        say('BLOCKED-RUN ' + JSON.stringify({ scan: st2, tilesBefore, tilesAfter: after.tiles, zeroed: zeroed.map((z) => z.kind), saysWhy, kept, title: after.title, rows: after.rows }));
+        if (!withNumbers.length) report.failures.push({ step: '32-sweep-blocked', error: 'the sweep screen carried no numbers before the run, so a frame of them being kept proves nothing: ' + JSON.stringify(tilesBefore) });
         if (zeroed.length) report.failures.push({ step: '32-sweep-blocked', error: 'a run that removed nothing zeroed the numbers he was looking at: ' + JSON.stringify(zeroed) });
         if (!saysWhy) report.failures.push({ step: '32-sweep-blocked', error: 'a run that removed nothing did not say why: ' + JSON.stringify({ title: after.title, body: after.body }) });
         if (!kept) report.failures.push({ step: '32-sweep-blocked', error: 'the run removed the tree even though it said it could not' });
-        await shot('32-sweep-blocked', 'a run that removed nothing: the numbers are where they were and the screen says why');
+        await shot('32-sweep-blocked', 'a run that removes nothing: the numbers are exactly where they were, and the screen says why');
         await page.evaluate(() => window.__rigClose && window.__rigClose());
       } catch (e) { report.failures.push({ step: '32-sweep-blocked', error: String((e && e.message) || e) }); }
       await shot('31-sweep-removes', 'a sweep run on a machine with no restore point: it stops, says why, and deletes nothing');
