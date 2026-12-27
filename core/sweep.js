@@ -806,6 +806,33 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
         // No folder recorded, and nothing installed under that name. The machine's own record
         // decides: a program of that name ran here, so the key is a leftover of a program that
         // is gone; no record, and the key is simply a key this stage cannot judge.
+        // The key's own shape is the last witness, and the cheapest: a key that carries an
+        // install-path value with nothing in it is a key a program wrote and something emptied.
+        // That is what 7-Zip's own uninstaller leaves. No other record is needed for it, and
+        // the row is a caution: it is offered, never taken without a tick.
+        if (row.pathValue) {
+          vendorStats.pathValueEmpty = (vendorStats.pathValueEmpty || 0) + 1;
+          emit('vendor-keys', row.key);
+          push({
+            kind: 'registry',
+            action: 'delete-key',
+            key: row.key,
+            name: vendor,
+            owner: vendor,
+            detail: 'the vendor key records an install path and the path is empty, so the program that wrote it is gone',
+            bytes: 0,
+            files: 0,
+            risk: 'caution',
+            selected: false,
+            reason: 'no uninstall entry, no folder, and the install path this key records is empty',
+            i18n: { k: 'vendor-orphan' },
+            vendorKey: true,
+            recordedPath: false,
+            evidence: { emptyPathValue: true, hive: row.hive, valueName: row.valueName }
+          });
+          vendorStats.offered += 1;
+          continue;
+        }
         let seen = evidenceFor(vendor);
         let witness = 'its app-compatibility record';
         if (!seen) {

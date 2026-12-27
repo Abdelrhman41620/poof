@@ -25,10 +25,14 @@ foreach ($h in $hives) {
         $k = $null
         try { $k = $root.OpenSubKey($name) } catch { $k = $null }
         if (-not $k) { continue }
-        $hitName = $null; $hitValue = $null
+        $hitName = $null; $hitValue = $null; $pathValuePresent = $false
         foreach ($vn in $k.GetValueNames()) {
             if ($names -notcontains $vn.ToLowerInvariant()) { continue }
             $raw = [string]$k.GetValue($vn, $null, 'DoNotExpandEnvironmentNames')
+            # The value exists even when it is empty, and an empty install path is itself a fact:
+            # a program wrote it and something emptied it, which is what 7-Zip's own uninstaller
+            # does. The name is remembered either way.
+            if (-not $raw) { $pathValuePresent = $true }
             if (-not $raw -or $raw.Length -lt 4) { continue }
             if ($raw.Contains(';')) { continue }
             $expanded = $raw
@@ -42,7 +46,8 @@ foreach ($h in $hives) {
         # value, and dropping those rows is what kept a surviving vendor key invisible to the
         # sweep in every run. Whether a pathless key is offered is decided later, against what
         # the machine remembers; here it is only reported.
-        $rows += [ordered]@{ hive = $h.reg; key = $h.reg + '\' + $name; vendor = $name; valueName = $hitName; value = $hitValue; hasPath = [bool]$hitValue }
+        if (-not $hitName -and $pathValuePresent) { $hitName = 'path' }
+        $rows += [ordered]@{ hive = $h.reg; key = $h.reg + '\' + $name; vendor = $name; valueName = $hitName; value = $hitValue; hasPath = [bool]$hitValue; pathValue = $pathValuePresent }
     }
     $root.Close(); $base.Close()
 }
