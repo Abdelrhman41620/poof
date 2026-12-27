@@ -2548,15 +2548,6 @@ async function openRestorePoints() {
 }
 
 async function saveSettings() {
-  // The first start of a new build says once, in his words, what changed for him. He judged the
-  // last one in the first minute; the sentence he is looking for should be there in that minute.
-  const seenVersion = String(S.settings.lastVersion || '');
-  const nowVersion = String((api.info && (await api.info()).version) || '');
-  if (nowVersion && seenVersion !== nowVersion) {
-    S.settings.lastVersion = nowVersion;
-    if (api.settings) api.settings.set(S.settings).catch(() => {});
-    showWhatsNew(nowVersion);
-  }
   document.body.classList.toggle('no-anim', !S.settings.animations);
   applyDirection();
   if (api.settings) await api.settings.set(S.settings);
@@ -3463,6 +3454,18 @@ async function boot() {
   document.body.classList.toggle('no-anim', !S.settings.animations);
   applyDirection();
   const info = api.info ? await api.info() : { version: '4.3.0' };
+  // The first start of a new build says once, in his words, what changed for him. This belongs at
+  // boot: the first version of it sat in the settings-save path, so it only appeared when
+  // something else saved the settings and never on a plain first launch.
+  {
+    const seenVersion = String(S.settings.lastVersion || '');
+    const nowVersion = String((info && info.version) || '');
+    if (nowVersion && seenVersion !== nowVersion) {
+      S.settings.lastVersion = nowVersion;
+      if (api.settings) api.settings.set(S.settings).catch(() => {});
+      showWhatsNew(nowVersion);
+    }
+  }
   const a = api.admin ? await api.admin.check(true) : { isAdmin: true };
   setAdmin(!!a.isAdmin);
   refreshGuard();
