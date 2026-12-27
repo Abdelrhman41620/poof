@@ -1,0 +1,132 @@
+name: repro-480
+
+# What happened on his machine, reproduced from the published files.
+#
+# This workflow does not test the fix. It runs the updater that actually ran on his install - the
+# one inside the published 4.7.0 installer - against the published 4.8.0 app zip, and records what
+# is left on disk afterwards. The runner has no UAC prompt, so the one thing it cannot reproduce is
+# the elevation dialog itself; everything after that click is the same code.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the published 4.7.0 exactly as he has it
+        shell: pwsh
+        run: |
+          $inst = "$env:RUNNER_TEMP\inst"
+          New-Item -ItemType Directory -Force -Path $inst | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Abdelrhman41620/poof/releases/download/v4.7.0/POOF-Setup-4.7.0.exe" -OutFile "$inst\old.exe"
+          Start-Process -FilePath "$inst\old.exe" -ArgumentList "/S" -Wait
+          Start-Sleep -Seconds 5
+          $app = "C:\Program Files\POOF\resources\app"
+          Write-Host ("installed: " + ((Get-Content (Join-Path $app 'package.json') -Raw | ConvertFrom-Json).version))
+          Write-Host ("app folder files: " + (@(Get-ChildItem $app -Recurse -File).Count))
+
+      - name: Fetch the published 4.8.0 app update and record what the check would have written
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'POOF'
+          New-Item -ItemType Directory -Force -Path (Join-Path $dir 'Updates') | Out-Null
+          $zip = Join-Path $dir 'Updates\POOF-App-4.8.0.zip'
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Abdelrhman41620/poof/releases/download/v4.8.0/POOF-App-4.8.0.zip" -OutFile $zip
+          $sums = Join-Path $env:RUNNER_TEMP 'SHA256SUMS.txt'
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Abdelrhman41620/poof/releases/download/v4.8.0/SHA256SUMS.txt" -OutFile $sums
+          $line = (Get-Content $sums | Where-Object { $_ -match 'POOF-App-4\.8\.0\.zip' })
+          $sha = ($line -split '\s+')[0].ToLower()
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          Write-Host "sums $sha actual $actual"
+          if ($sha -ne $actual) { throw "the published zip does not match its published hash" }
+          [ordered]@{
+            lastCheckedAt = (Get-Date).ToUniversalTime().ToString('o')
+            latestVersion = '4.8.0'
+            appAssetName = 'POOF-App-4.8.0.zip'
+            appAssetUrl = 'https://github.com/Abdelrhman41620/poof/releases/download/v4.8.0/POOF-App-4.8.0.zip'
+            appAssetSize = (Get-Item $zip).Length
+            downloadedFile = $zip
+            downloadedSha256 = $actual
+            downloadedVersion = '4.8.0'
+            downloadedKind = 'app'
+          } | ConvertTo-Json | Out-File -FilePath (Join-Path $dir 'update-state.json') -Encoding utf8
+          Get-Content (Join-Path $dir 'update-state.json')
+
+      - name: Press Install the way his machine did - the old helper, the old swap
+        shell: pwsh
+        run: |
+          $app = "C:\Program Files\POOF\resources\app"
+          $before = @(Get-ChildItem $app -Recurse -File).Count
+          Write-Host "files in the app folder before: $before"
+          # Running, as he had it.
+          Start-Process -FilePath "C:\Program Files\POOF\POOF.exe" | Out-Null
+          Start-Sleep -Seconds 8
+          $running = @(Get-Process POOF -ErrorAction SilentlyContinue)
+          Write-Host ("POOF running: " + $running.Count)
+          $pid0 = if ($running.Count) { $running[0].Id } else { 0 }
+          $state = Get-Content (Join-Path $env:LOCALAPPDATA 'POOF\update-state.json') -Raw | ConvertFrom-Json
+          $req = [ordered]@{ at = (Get-Date).ToUniversalTime().ToString('o'); file = $state.downloadedFile; appDir = $app; sha256 = $state.downloadedSha256; pid = $pid0 }
+          $req | ConvertTo-Json | Out-File -FilePath (Join-Path $env:LOCALAPPDATA 'POOF\update-request.json') -Encoding utf8
+          # The helper the old app starts, with the one flag it uses.
+          $helper = Start-Process -FilePath "C:\Program Files\POOF\POOF.exe" -ArgumentList "--apply-app-update" -PassThru -Wait
+          Write-Host ("helper exit: " + $helper.ExitCode)
+          Start-Sleep -Seconds 8
+          $note = Join-Path $env:LOCALAPPDATA 'POOF\update-failed.json'
+          if (Test-Path $note) { Write-Host ("failure note: " + (Get-Content $note -Raw)) } else { Write-Host "failure note: none" }
+
+      - name: What is on disk now
+        shell: pwsh
+        run: |
+          $res = "C:\Program Files\POOF\resources"
+          foreach ($n in @('app', 'app.old', 'app.new')) {
+            $p = Join-Path $res $n
+            if (Test-Path $p) {
+              $files = @(Get-ChildItem $p -Recurse -File)
+              Write-Host ("{0}: exists, {1} files" -f $n, $files.Count)
+            } else { Write-Host ("{0}: missing" -f $n) }
+          }
+          $app = Join-Path $res 'app'
+          if (Test-Path (Join-Path $app 'package.json')) {
+            Write-Host ("version on disk: " + ((Get-Content (Join-Path $app 'package.json') -Raw | ConvertFrom-Json).version))
+          } else { Write-Host "version on disk: NO package.json - the app folder is not an app" }
+          Write-Host ("POOF.exe: " + (Test-Path 'C:\Program Files\POOF\POOF.exe'))
+          Write-Host ("uninstall entry: " + (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'))
+          Get-Process POOF -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          $result = Join-Path $env:LOCALAPPDATA 'POOF\selftest.json'
+          Remove-Item $result -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath "C:\Program Files\POOF\POOF.exe" -ArgumentList "--selftest" -PassThru -ErrorAction SilentlyContinue
+          if ($p) {
+            $deadline = (Get-Date).AddSeconds(60)
+            while (-not (Test-Path $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+            $alive = @(Get-Process POOF -ErrorAction SilentlyContinue).Count
+            Write-Host ("after the update, POOF selftest result: " + (Test-Path $result) + ", processes: " + $alive + ", exited: " + $p.HasExited)
+          } else { Write-Host "after the update, POOF.exe could not even be started" }
+
+      - name: Keep the readings
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\readings" | Out-Null
+          $base = Join-Path $env:LOCALAPPDATA 'POOF'
+          foreach ($n in @('update-state.json', 'update-failed.json', 'update-request.json', 'selftest.json')) {
+            $p = Join-Path $base $n
+            if (Test-Path $p) { Copy-Item $p "$env:RUNNER_TEMP\readings\$n" -Force }
+          }
+          $list = @()
+          foreach ($n in @('app', 'app.old', 'app.new')) {
+            $p = "C:\Program Files\POOF\resources\$n"
+            $list += [ordered]@{ name = $n; exists = (Test-Path $p); files = if (Test-Path $p) { @(Get-ChildItem $p -Recurse -File).Count } else { 0 } }
+          }
+          $list | ConvertTo-Json | Out-File "$env:RUNNER_TEMP\readings\disk.json" -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: repro-480
+          path: ${{ runner.temp }}/readings
+          if-no-files-found: warn
