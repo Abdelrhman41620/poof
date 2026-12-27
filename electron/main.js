@@ -59,6 +59,9 @@ function getWorker() {
       if (win) win.webContents.send('plan:event', msg.event);
       return;
     }
+    // A cancel acknowledgement is not the job's answer: the job still ends on its own, with
+    // whatever it had done when the stop landed.
+    if (msg.cancelAck) return;
     const job = jobs.get(msg.id);
     if (!job) return;
     if (msg.sweepProgress) {

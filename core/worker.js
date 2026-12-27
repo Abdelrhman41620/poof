@@ -32,7 +32,11 @@ parentPort.on('message', async (msg) => {
     // Kill the PowerShell children first: an aborted thread would leave them running,
     // and on Windows a child outlives the thread that spawned it.
     const killed = require('./ps').killAll();
-    return reply({ ok: true, cancelled: !!cancellable, killed });
+    // The acknowledgement is marked as such. It carries the job id so it reaches the right place,
+    // and without this mark the window took it for the job's own answer: the job resolved with
+    // nothing, the removal reported a TypeError instead of a report, and the selftest that
+    // presses stop got an empty result back.
+    return reply({ cancelAck: true, cancelled: !!cancellable, killed });
   }
 
   try {
