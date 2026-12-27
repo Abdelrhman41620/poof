@@ -156,7 +156,7 @@ async function main() {
           } else {
             report.failures.push({ step: '00-whatsnew', error: 'an upgrade from 4.8.1 showed no notice at all: the first minute of a new build says nothing about what changed' });
           }
-        } catch (_) {}
+        } catch (e) { say('whatsnew check failed: ' + String((e && e.message) || e)); }
         break;
       }
       launchErrors.push({ attempt: a.name, error: 'no window' });
@@ -376,17 +376,19 @@ async function main() {
         };
         await untickAll();
         const empty = { label: label(), inert: inert() };
-        const b0 = boxAt(0); if (b0) b0.click(); await wait(120);
-        const one = { label: label(), row: sizeAt(0) };
-        const b1 = boxAt(1); if (b1) b1.click(); await wait(60);
-        // The next two rows that carry bytes: a registry key weighs 0 B, and ticking it would
-        // not move the number this check is about.
+        // Three rows that carry bytes, chosen first and then ticked in order: ticking "the first
+        // two rows that carry bytes" could include the row already ticked and switch it off, and
+        // ticking a row that weighs nothing cannot move the total this check is about.
         const heavy = Array.from(document.querySelectorAll('.sweep-list .sw-row'))
           .map((r) => ({ r, v: (r.querySelector('.v') || {}).textContent || '' }))
-          .filter((x) => /\d/.test(x.v) && !/^0\s/.test(x.v.trim()))
-          .slice(0, 2);
-        for (const h of heavy) { const b = h.r.querySelector('.box'); if (b) { b.click(); await wait(120); } }
-        const three = { label: label(), rows: [sizeAt(0), sizeAt(1), sizeAt(2)] };
+          .filter((x) => /\d/.test(x.v) && !/^0\s/.test(x.v.trim()));
+        if (heavy.length < 3) return { ok: false, why: 'fewer than three rows carry a size to tick', rows: heavy.length };
+        const tick = async (x) => { const b = x.r.querySelector('.box'); if (b) { b.click(); await wait(140); } };
+        await tick(heavy[0]);
+        const one = { label: label(), row: heavy[0].v };
+        await tick(heavy[1]);
+        await tick(heavy[2]);
+        const three = { label: label(), rows: heavy.slice(0, 3).map((x) => x.v) };
         await untickAll();
         const back = { label: label(), inert: inert() };
         return { ok: true, empty, one, three, back, rows: rowsNow().length };
@@ -450,7 +452,11 @@ async function main() {
         }
         const n1 = (function () { const m = /([\d.,]+)\s*(\S+)/.exec(ticks.one.label.replace(/^\D+/, '')); return m ? m[0] : null; })();
         const n3 = (function () { const m = /([\d.,]+)\s*(\S+)/.exec(ticks.three.label.replace(/^\D+/, '')); return m ? m[0] : null; })();
-        if (n1 && n3 && n1 === n3) problems.push('the number did not move when two more rows were ticked: ' + JSON.stringify({ one: ticks.one.label, three: ticks.three.label }));
+        // A row that carries no bytes cannot move a total, so a comparison against one proves
+        // nothing: the tick sequence asks for rows with a real size, and this says so if it got
+        // rows without one instead of calling the app wrong.
+        if (ticks.zeroRows) problems.push('the tick sequence ran on rows that carry no size (' + ticks.zeroRows + '), so a total that does not move proves nothing');
+        else if (n1 && n3 && n1 === n3) problems.push('the number did not move when two more rows were ticked: ' + JSON.stringify({ one: ticks.one.label, three: ticks.three.label }));
         if (!(ticks.back.inert && ticks.back.label.split(' ').length === 1)) problems.push('after unticking everything the button is not plain and inert: ' + JSON.stringify(ticks.back));
       }
       if (problems.length) report.failures.push({ step: 'totals-follow-ticks', error: problems.join(' | ') });
