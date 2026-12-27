@@ -76,13 +76,18 @@ jobs:
       - name: Prove the packaged app carries its PowerShell scripts
         shell: pwsh
         run: |
-          # A fresh install must have ps/ inside resources\app, because every core module
-          # needs it and the working directory at run time is not the repo.
-          $ps = "build\win-unpacked\resources\app\ps\admin.ps1"
+          # A fresh install must carry ps/, because every core module needs it and the working
+          # directory at run time is not the repo. The app itself now lives under versions\<v>:
+          # resources\app is the launcher, and this checks the tree the launcher will start.
+          $app = "build\win-unpacked\resources\app"
+          if (-not (Test-Path (Join-Path $app "launcher.js"))) { throw "resources\app is not the launcher" }
+          $v = (Get-Content (Join-Path $app "current.json") -Raw | ConvertFrom-Json).version
+          $inside = Join-Path $app ("versions\" + $v)
+          $ps = Join-Path $inside "ps\admin.ps1"
           if (-not (Test-Path $ps)) { throw "the packaged app has no ps folder ($ps)" }
-          $count = (Get-ChildItem "build\win-unpacked\resources\app\ps" -Filter *.ps1).Count
+          $count = (Get-ChildItem (Join-Path $inside "ps") -Filter *.ps1).Count
           if ($count -lt 15) { throw "only $count PowerShell scripts were packaged" }
-          Write-Host "packaged ps: $count scripts"
+          Write-Host "packaged ps: $count scripts in versions\$v"
 
       - name: Read the version from package.json
         id: ver
