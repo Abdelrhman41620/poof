@@ -831,7 +831,10 @@ async function main() {
             total: cnt && cnt.dataset.total !== undefined ? Number(cnt.dataset.total) : null,
             bytes: txt('.clean-bytes'),
             now: txt('.clean-now'),
-            foot: Array.from(document.querySelectorAll('#mFoot .btn')).map((b) => (b.textContent || '').trim())
+            foot: Array.from(document.querySelectorAll('#mFoot .btn')).map((b) => (b.textContent || '').trim()),
+            // The body, because a run that ends on an error says why there, and the failure text
+            // is the only thing that can explain a missing report.
+            body: (txt('#mBody') || '').replace(/\s+/g, ' ').trim().slice(0, 300)
           };
         });
         // Progress has to be real: the counter must move on its own while the dialog is up. A

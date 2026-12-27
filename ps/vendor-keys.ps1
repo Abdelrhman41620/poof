@@ -38,8 +38,11 @@ foreach ($h in $hives) {
             $hitName = $vn; $hitValue = $expanded; break
         }
         $k.Close()
-        if (-not $hitValue) { continue }
-        $rows += [ordered]@{ hive = $h.reg; key = $h.reg + '\' + $name; vendor = $name; valueName = $hitName; value = $hitValue }
+        # A key with no usable path is still returned. 7-Zip's own uninstaller empties its Path
+        # value, and dropping those rows is what kept a surviving vendor key invisible to the
+        # sweep in every run. Whether a pathless key is offered is decided later, against what
+        # the machine remembers; here it is only reported.
+        $rows += [ordered]@{ hive = $h.reg; key = $h.reg + '\' + $name; vendor = $name; valueName = $hitName; value = $hitValue; hasPath = [bool]$hitValue }
     }
     $root.Close(); $base.Close()
 }

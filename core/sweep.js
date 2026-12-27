@@ -738,6 +738,29 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       rows = [];
     }
     vendorStats.keys = rows.length;
+    // What Windows itself remembers about programs that are no longer installed. A vendor key
+    // that records no folder is only offered when this names a program of that name: otherwise
+    // every HKLM\SOFTWARE key with no Path (ODBC, Policies, Classes and the rest) would be a
+    // leftover, and the sweep would be guessing.
+    let evidence = [];
+    try {
+      const ev = await runJson('amcache-names.ps1', [], { timeout: 90000 });
+      evidence = (ev && Array.isArray(ev.entries)) ? ev.entries : [];
+      vendorStats.evidenceEntries = evidence.length;
+      if (ev && ev.error) vendorStats.evidenceError = String(ev.error);
+    } catch (e) {
+      vendorStats.evidenceError = String((e && e.message) || e);
+    }
+    const squash = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const evidenceFor = (vendor) => {
+      const want = squash(vendor);
+      if (!want || want.length < 3) return null;
+      for (const e of evidence) {
+        const hay = squash(e.path) + ' ' + squash(e.name);
+        if (hay.indexOf(want) !== -1) return String(e.path || e.name || '');
+      }
+      return null;
+    };
     // Why a key was left alone, recorded rather than dropped: a sweep that silently ignores a
     // surviving key is indistinguishable from one that never saw it.
     const vendorSkipped = [];
@@ -754,7 +777,35 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       vendorStats.withPath += 1;
       const recorded = String(row.value || '').replace(/^"|"$/g, '').replace(/\\+$/, '').trim();
       if (!recorded || recorded.length < 4) {
-        if (vendorSkipped.length < 100) vendorSkipped.push({ key: row.key, why: 'the recorded path is too short to be a folder', recorded });
+        // No folder recorded, and nothing installed under that name. The machine's own record
+        // decides: a program of that name ran here, so the key is a leftover of a program that
+        // is gone; no record, and the key is simply a key this stage cannot judge.
+        const seen = evidenceFor(vendor);
+        if (!seen) {
+          vendorStats.noEvidence = (vendorStats.noEvidence || 0) + 1;
+          if (vendorSkipped.length < 100) vendorSkipped.push({ key: row.key, why: 'no folder recorded, and nothing on the machine says the program was ever here', recorded });
+          continue;
+        }
+        vendorStats.evidenceOnly = (vendorStats.evidenceOnly || 0) + 1;
+        emit('vendor-keys', row.key);
+        push({
+          kind: 'registry',
+          action: 'delete-key',
+          key: row.key,
+          name: vendor,
+          owner: vendor,
+          detail: 'the vendor key survives, the program is gone, and Windows still remembers it running from ' + seen,
+          bytes: 0,
+          files: 0,
+          risk: 'caution',
+          selected: false,
+          reason: 'no uninstall entry and no folder, and the machine records the program at ' + seen,
+          i18n: { k: 'vendor-orphan' },
+          vendorKey: true,
+          recordedPath: false,
+          evidence: { evidencePath: seen, hive: row.hive, amcache: true }
+        });
+        vendorStats.offered += 1;
         continue;
       }
       if (exists(recorded)) {

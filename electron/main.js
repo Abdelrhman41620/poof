@@ -343,9 +343,15 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
     isAdmin: !!(elev && elev.isAdmin),
     apps: appListForGuard(payload.apps)
   }, 3600000);
-  const rep = writeReport(result, plan);
-  result.report = rep;
-  result.log = runlog.writeRun('sweep-clean', plan, result);
+  // The report is evidence, not a step in the run: if writing it fails, the run still has an
+  // answer, and the failure is named on the result instead of thrown away as a crash.
+  try {
+    result.report = writeReport(result, plan);
+  } catch (e) {
+    result.report = null;
+    result.reportError = String((e && e.message) || e);
+  }
+  try { result.log = runlog.writeRun('sweep-clean', plan, result); } catch (_) { result.log = null; }
   result.skippedUninstall = appsToRemove.length;
   result.appsToRemove = appsToRemove;
   result.refusedDanger = refusedDanger;
