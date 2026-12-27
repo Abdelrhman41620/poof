@@ -754,6 +754,30 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       vendorStats.evidenceError = String((e && e.message) || e);
     }
     const squash = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    // The second witness, read only if it is needed: the Windows Installer package cache keeps
+    // the product name of every program installed from an MSI, and that file outlives the
+    // uninstaller. A machine with thousands of packages is time-boxed by the script itself.
+    let msiNames = null;
+    const msiEvidenceFor = async (vendor) => {
+      const want = squash(vendor);
+      if (!want || want.length < 3) return null;
+      if (msiNames === null) {
+        msiNames = [];
+        try {
+          const ms = await runJson('msi-names.ps1', [], { timeout: 60000 });
+          msiNames = (ms && Array.isArray(ms.names)) ? ms.names : [];
+          vendorStats.msiNames = msiNames.length;
+          if (ms && typeof ms.scanned === 'number') vendorStats.msiScanned = ms.scanned;
+          if (ms && ms.error) vendorStats.msiError = String(ms.error);
+        } catch (e) {
+          vendorStats.msiError = String((e && e.message) || e);
+        }
+      }
+      for (const n of msiNames) {
+        if (squash(n).indexOf(want) !== -1) return String(n);
+      }
+      return null;
+    };
     const evidenceFor = (vendor) => {
       const want = squash(vendor);
       if (!want || want.length < 3) return null;
@@ -782,7 +806,12 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
         // No folder recorded, and nothing installed under that name. The machine's own record
         // decides: a program of that name ran here, so the key is a leftover of a program that
         // is gone; no record, and the key is simply a key this stage cannot judge.
-        const seen = evidenceFor(vendor);
+        let seen = evidenceFor(vendor);
+        let witness = 'its app-compatibility record';
+        if (!seen) {
+          const msi = await msiEvidenceFor(vendor);
+          if (msi) { seen = 'the Windows Installer package for ' + msi; witness = 'its cached installer package'; }
+        }
         if (!seen) {
           vendorStats.noEvidence = (vendorStats.noEvidence || 0) + 1;
           if (vendorSkipped.length < 100) vendorSkipped.push({ key: row.key, why: 'no folder recorded, and nothing on the machine says the program was ever here', recorded });
@@ -796,7 +825,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
           key: row.key,
           name: vendor,
           owner: vendor,
-          detail: 'the vendor key survives, the program is gone, and Windows still remembers it running from ' + seen,
+          detail: 'the vendor key survives, the program is gone, and Windows still keeps ' + witness + ' (' + seen + ')',
           bytes: 0,
           files: 0,
           risk: 'caution',
