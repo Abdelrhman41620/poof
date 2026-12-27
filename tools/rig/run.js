@@ -21,7 +21,7 @@ const path = require('path');
 const { _electron } = require('playwright-core');
 
 const ROOT = path.join(__dirname, '..', '..');
-const OUT = process.env.POOF_SHOTS || path.join(ROOT, 'shots');
+const OUT = process.env.POOF_SHOTS || path.join(ROOT, process.env.POOF_RIG_OUT || 'shots');
 const log = [];
 const say = (m) => { log.push(String(m)); console.log(String(m)); };
 const W = Number(process.env.POOF_RIG_WIDTH || 1280);

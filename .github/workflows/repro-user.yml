@@ -28,6 +28,9 @@ jobs:
       - name: Install
         run: npm ci --ignore-scripts
 
+      - name: Electron's own binary
+        run: node node_modules/electron/install.js
+
       - name: Build the unpacked app
         run: npm run dist:dir
 
@@ -64,6 +67,18 @@ jobs:
           node tools/rig/run.js
           Write-Host ("rig exit: " + $LASTEXITCODE)
 
+      - name: The same app with no administrator rights, which is what his machine had
+        shell: pwsh
+        run: |
+          # __COMPAT_LAYER=RunAsInvoker makes Windows ignore the requireAdministrator manifest, so
+          # this runs the installed app exactly as it ran on his machine. The app must say what it
+          # cannot do, in words, and must not look like a program that does nothing.
+          $env:POOF_RIG_EXE = "C:\Program Files\POOF\POOF.exe"
+          $env:__COMPAT_LAYER = 'RunAsInvoker'
+          $env:POOF_RIG_OUT = 'shots-noadmin'
+          node tools/rig/run.js
+          Write-Host ("no-admin rig exit: " + $LASTEXITCODE)
+
       - name: What the run left behind
         if: always()
         shell: pwsh
@@ -82,4 +97,5 @@ jobs:
           name: repro-user
           path: |
             shots/**
+            shots-noadmin/**
           if-no-files-found: warn
