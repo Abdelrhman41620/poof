@@ -1154,7 +1154,10 @@ async function selftestChecks(out, push) {
       const r10 = await Promise.race([pending, timeout]);
       const took = Date.now() - started;
       if (r10 && r10.timedOut) push('worker-cancel', false, 'the executor did not answer within 20s of the cancel');
-      else push('worker-cancel', !!r10 && r10.blocked === 'uninstaller' && took < 6000, 'blocked=' + (r10 && r10.blocked) + ' took=' + took + 'ms');
+      else push('worker-cancel', !!r10 && r10.blocked === 'uninstaller' && took < 6000,
+        'blocked=' + (r10 && r10.blocked) + ' took=' + took + 'ms'
+        + ' keys=' + JSON.stringify(r10 && typeof r10 === 'object' ? Object.keys(r10) : typeof r10)
+        + ' aborted=' + (r10 && r10.aborted) + ' error=' + String((r10 && r10.error) || '').slice(0, 120));
     } catch (e) {
       // A rejected job still says what happened; a missing check says nothing at all.
       push('worker-cancel', false, 'the job was rejected: ' + ((e && e.message) || e));
