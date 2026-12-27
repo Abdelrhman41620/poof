@@ -89,9 +89,8 @@ function sharedOwner(target0, plan, apps) {
   return null;
 }
 
-async function executeInner(plan, ctx = {}, onEvent = () => {}) {
-  const started = Date.now();
-  const result = {
+function newResult(plan) {
+  return {
     app: plan.app,
     startedAt: new Date().toISOString(),
     finishedAt: '',
@@ -105,6 +104,10 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
     bytesFreed: 0,
     aborted: false
   };
+}
+
+async function executeInner(plan, ctx = {}, onEvent = () => {}, result = newResult(plan)) {
+  const started = Date.now();
   const stepOf = (id, kind) => plan.steps.find((s) => s.kind === kind && (id === undefined || s.id === id));
   const selected = (step) => step && step.selected !== false;
   const push = (entry) => { result.steps.push(entry); onEvent({ kind: 'step', entry }); };
@@ -512,9 +515,33 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}) {
  * it ends: finished, blocked by the uninstaller, stopped by the user, or thrown. The early
  * returns used to skip this, which left the 24-hour limit at 0 after a blocked run.
  */
+/**
+ * A run the person stopped is a run that has an answer, even when stopping is what broke
+ * something on the way out: a killed child process, a file the delete could not finish. The
+ * partial result is the honest record of what had already happened, and without it the screen
+ * said "Cleaning failed" and no report was written at all - a stop he pressed looked like a
+ * crash. So an abort that throws still returns what it did, marked aborted.
+ */
+async function executeInnerSafe(plan, ctx = {}, onEvent = () => {}) {
+  const result = newResult(plan);
+  try {
+    return await executeInner(plan, ctx, onEvent, result);
+  } catch (e) {
+    if (ctx.shouldAbort && ctx.shouldAbort()) {
+      result.aborted = true;
+      result.error = String((e && e.message) || e);
+      result.finishedAt = new Date().toISOString();
+      result.durationMs = Date.now() - Date.parse(result.startedAt);
+      try { onEvent({ kind: 'done', result }); } catch (_) {}
+      return result;
+    }
+    throw e;
+  }
+}
+
 async function executePlan(plan, ctx = {}, onEvent = () => {}) {
   try {
-    return await executeInner(plan, ctx, onEvent);
+    return await executeInnerSafe(plan, ctx, onEvent);
   } finally {
     if (plan && plan.options && plan.options.restorePoint && !plan.options.skipRestorePoint) {
       try { await restore.restoreFrequency(); } catch (_) {}

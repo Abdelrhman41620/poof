@@ -1800,8 +1800,12 @@ async function cleanSweep(opts = {}) {
   // what it had already done, so the stop lands somewhere honest.
   const foot = $('#mFoot');
   foot.innerHTML = '';
+  // A stop he pressed is remembered here too: if the run ends badly on its way out, the screen
+  // still has to say he stopped it rather than closing on him as if nothing happened.
+  let stopPressed = false;
   const stopBtn = el('button', 'btn', t('Stop'));
   stopBtn.onclick = async () => {
+    stopPressed = true;
     stopBtn.disabled = true;
     stopBtn.textContent = t('Stopping…');
     try { await api.sweep.cancel(); } catch (_) {}
@@ -2004,6 +2008,20 @@ async function cleanSweep(opts = {}) {
   } catch (e) {
     off();
     endClean();
+    if (stopPressed) {
+      // He pressed Stop and the run ended on an error instead of a result. The honest screen is
+      // the stopped one, with the reason, not a closed dialog and a toast he may not have seen.
+      openModal(t('Stopped'), t('You stopped it. This is what had already been removed.'));
+      const b2 = $('#mBody');
+      b2.appendChild(el('div', 'plog r', t('The run ended early: ') + ((e && e.message) || e)));
+      const f2 = $('#mFoot');
+      f2.innerHTML = '';
+      const ok2 = el('button', 'btn primary', t('Done'));
+      ok2.onclick = () => { closeModal(); renderMain(); renderDetail(); };
+      f2.appendChild(el('div', 'safe', ''));
+      f2.appendChild(ok2);
+      return;
+    }
     closeModal();
     toast('Cleaning failed: {why}', { why: (e && e.message) || e });
   }

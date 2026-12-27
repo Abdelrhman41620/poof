@@ -212,21 +212,26 @@ async function main() {
       await view('sweep');
       // Pressed by structure, not by English text: the window is in Arabic by this point in the run.
       await page.evaluate(() => { const b = document.querySelector('.hero .btn.primary'); if (b) b.click(); });
-      // A sweep that walks the machine properly does not produce rows in four seconds. Wait for
-      // rows, not for a fixed moment, so the frames after this one have a list to work with.
-      for (let i = 0; i < 40; i++) {
-        await page.waitForTimeout(1000);
-        const n = await page.evaluate(() => (S.sweep && S.sweep.items ? S.sweep.items.length : 0));
-        if (n >= 3) break;
-      }
-      // A long sweep has to say which stage it is in: a silent run looks like a hang.
+      // A sweep that walks the machine properly does not produce rows in four seconds. Rows and
+      // the stage line are read on the same tick: the run on this runner is over in about six
+      // seconds, so waiting for the rows first and asking for the stage afterwards always came
+      // back empty and reported a running sweep that named no stage.
       let stageLine = '';
-      for (let i = 0; i < 15 && !stageLine; i++) {
-        stageLine = await page.evaluate(() => {
+      let rows = 0;
+      const sweepStart = Date.now();
+      for (let i = 0; i < 400; i++) {
+        const tick = await page.evaluate(() => {
           const p0 = document.querySelector('.hero .live .path');
-          return p0 ? (p0.textContent || '').trim() : '';
+          return {
+            stage: p0 ? (p0.textContent || '').trim() : '',
+            rows: (typeof S !== 'undefined' && S.sweep && S.sweep.items) ? S.sweep.items.length : 0
+          };
         });
-        if (!stageLine) await page.waitForTimeout(500);
+        if (!stageLine && tick.stage) stageLine = tick.stage;
+        rows = tick.rows;
+        if (rows >= 3 && stageLine) break;
+        if (Date.now() - sweepStart > 40000) break;
+        await page.waitForTimeout(100);
       }
       if (!stageLine) report.failures.push({ step: '10-sweep-running', error: 'the running sweep names no stage' });
       await shot('10-sweep-running', 'a sweep actually running: phase, the path being read, files read so far',
@@ -1172,7 +1177,8 @@ async function main() {
         totalsKeys: (S.sweep.result && S.sweep.result.totals) ? Object.keys(S.sweep.result.totals) : null,
         vendorKeys: (S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorKeys) || null,
         errors: (S.sweep.result && S.sweep.result.errors) || [],
-        skippedVendor: ((S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorSkipped) || [])
+        skippedVendor: ((S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorSkipped) || []),
+        vendorRows: ((S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorRows) || [])
           .filter((x) => /7-?zip|igor/i.test(x.key + ' ' + x.recorded)),
         offeredVendor: (S.sweep.items || []).filter((i) => i.vendorKey).map((i) => ({ key: i.key, name: i.name, why: i.reason })),
         items: S.sweep.items.length

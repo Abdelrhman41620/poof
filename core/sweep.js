@@ -784,6 +784,9 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
     }
     totals.vendorKeys = vendorStats;
     totals.vendorSkipped = vendorSkipped;
+    // What the walk actually returned, verbatim. A count with no rows beside it cannot be told
+    // apart from a stage that read nothing, and that ambiguity is what kept this in the dark.
+    totals.vendorRows = rows.slice(0, 20);
   } catch (e) {
     // A stage that cannot read a hive is a stage that found nothing - but it must say so, or a
     // silent failure looks exactly like a clean machine.

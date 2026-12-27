@@ -185,6 +185,7 @@ window.POOF_AR = {
   'not reached': 'لم يُصل إليها',
   'Nothing left behind': 'لم يبقَ شيء',
   'You stopped it. This is what had already been removed.': 'أنت أوقفتها. هذا ما أُزيل بالفعل.',
+  'The run ended early: ': 'الجولة خلصت بدري: ',
   'Finished': 'انتهى',
   'Every item checked, then reported.': 'فُحص كل عنصر، ثم كُتب التقرير.',
   'What is already removed stays removed': 'ما أُزيل بالفعل يبقى مُزالاً',
