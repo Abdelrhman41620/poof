@@ -1172,6 +1172,9 @@ async function main() {
         totalsKeys: (S.sweep.result && S.sweep.result.totals) ? Object.keys(S.sweep.result.totals) : null,
         vendorKeys: (S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorKeys) || null,
         errors: (S.sweep.result && S.sweep.result.errors) || [],
+        skippedVendor: ((S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorSkipped) || [])
+          .filter((x) => /7-?zip|igor/i.test(x.key + ' ' + x.recorded)),
+        offeredVendor: (S.sweep.items || []).filter((i) => i.vendorKey).map((i) => ({ key: i.key, name: i.name, why: i.reason })),
         items: S.sweep.items.length
       }));
       say('REAL-INSTALL: sweep diagnostics ' + JSON.stringify(diag).slice(0, 600));

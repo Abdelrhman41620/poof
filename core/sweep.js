@@ -726,16 +726,26 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       rows = [];
     }
     vendorStats.keys = rows.length;
+    // Why a key was left alone, recorded rather than dropped: a sweep that silently ignores a
+    // surviving key is indistinguishable from one that never saw it.
+    const vendorSkipped = [];
     for (const row of rows) {
       if (shouldAbort() || overBudget()) return finish('stopped');
       const vendor = String(row.vendor || '');
       const lower = vendor.toLowerCase();
       if (!vendor) continue;
-      if (installedNames.some((n) => n === lower || (n.length > 3 && (n.includes(lower) || lower.includes(n))))) { vendorStats.skippedInstalled += 1; continue; }
+      if (installedNames.some((n) => n === lower || (n.length > 3 && (n.includes(lower) || lower.includes(n))))) {
+        vendorStats.skippedInstalled += 1;
+        if (vendorSkipped.length < 100) vendorSkipped.push({ key: row.key, why: 'installed', recorded: String(row.value || '') });
+        continue;
+      }
       vendorStats.withPath += 1;
       const recorded = String(row.value || '').replace(/^"|"$/g, '').replace(/\\+$/, '').trim();
       if (!recorded || recorded.length < 4) continue;
-      if (exists(recorded)) continue;
+      if (exists(recorded)) {
+        if (vendorSkipped.length < 100) vendorSkipped.push({ key: row.key, why: 'folder-exists', recorded });
+        continue;
+      }
       vendorStats.folderGone += 1;
       emit('vendor-keys', row.key);
       push({
@@ -758,6 +768,7 @@ async function sweep(opts = {}, onProgress = () => {}, shouldAbort = () => false
       vendorStats.offered += 1;
     }
     totals.vendorKeys = vendorStats;
+    totals.vendorSkipped = vendorSkipped;
   } catch (e) {
     // A stage that cannot read a hive is a stage that found nothing - but it must say so, or a
     // silent failure looks exactly like a clean machine.
