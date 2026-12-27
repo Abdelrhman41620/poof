@@ -1148,6 +1148,10 @@ async function main() {
       say('REAL-INSTALL: folder before=' + before + ' after=' + after);
       const leftoverKeys = String(ps(`$k=@(); foreach ($h in @('HKLM:\\SOFTWARE','HKLM:\\SOFTWARE\\WOW6432Node','HKCU:\\SOFTWARE')) { $k += Get-ChildItem $h -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like '*7-Zip*' -or $_.PSChildName -like '*Igor Pavlov*' } | ForEach-Object { $_.Name } }; $k -join ';'`)).trim();
       say('REAL-INSTALL: surviving keys ' + (leftoverKeys || 'none'));
+      // What those keys actually contain. Whether a surviving vendor key can be judged depends on
+      // its shape, and guessing at the shape from a skip reason cost two runs already.
+      const keyShape = String(ps("$out=@(); foreach ($k in @('HKLM:\\SOFTWARE\\7-Zip','HKCU:\\SOFTWARE\\7-Zip')) { if (Test-Path $k) { $out += ($k + ' values=' + ((Get-Item $k).GetValueNames() -join ',') + ' subkeys=' + ((Get-ChildItem $k -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName }) -join ',')) } }; $out -join ' | '")).trim();
+      say('REAL-INSTALL: key shape ' + (keyShape || 'none'));
       // A cold sweep, then what it says about 7-Zip. The sweep state is cleared first: an
       // earlier frame's fabricated list must not be mistaken for this run's result.
       await page.evaluate(() => {
