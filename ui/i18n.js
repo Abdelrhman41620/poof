@@ -679,7 +679,7 @@ window.POOF_AR = {
   'Check every': 'يتشيك كل',
   'How often the live check runs while POOF is open.': 'كل قد إيه يتشيك وهو شغال.',
   'A few hundred bytes to the release page every {n} minutes while POOF is open, and the small update downloads itself the moment one is out. Nothing runs while the window is closed.': 'كام مية بايت لصفحة الإصدارات كل {n} دقايق وهو شغال، والتحديث الصغير بينزل لوحده أول ما ينزل. مفيش أي حاجة بتشتغل والشباك مقفول.',
-  'POOF is running without administrator rights, so it cannot remove everything. Some items will be left behind.': 'POOF شغال بدون صلاحيات المسؤول، فمش قادر يشيل كل حاجة. بعض العناصر هتفضل.',
+  'POOF is running without administrator rights, so nothing that needs them can be removed: no program, nothing under Program Files, no service or scheduled task, and the restart will not go through. Press the button and POOF comes back with the rights it needs.': 'POOF شغال بدون صلاحيات المسؤول، فأي حاجة محتاجة الصلاحيات دي مش هتتشال: لا برامج، ولا حاجة جوه Program Files، ولا خدمات أو مهام مجدولة، والريستارت مش هينفع. دوس الزرار وPOOF هيرجع بالصلاحيات اللي محتاجها.',
   'Drop to delete forever': 'سيب الملف يتمسح نهائي',
   'POOF deletes it from the disk. No Recycle Bin, nothing left behind.': 'POOF بيمسحه من الهارد. مفيش سلة محذوفات ومفيش بقايا.',
   'Minimize': 'تصغير',

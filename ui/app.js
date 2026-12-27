@@ -3311,7 +3311,7 @@ function renderBanner() {
     if (guardLine) txt.appendChild(el('b', '', guardLine));
   } else {
     // One statement: what is true, and what it costs him. The pill says the rest.
-    txt.appendChild(el('b', '', t('POOF is running without administrator rights, so it cannot remove everything. Some items will be left behind.')));
+    txt.appendChild(el('b', '', t('POOF is running without administrator rights, so nothing that needs them can be removed: no program, nothing under Program Files, no service or scheduled task, and the restart will not go through. Press the button and POOF comes back with the rights it needs.')));
     if (guardLine) txt.appendChild(el('div', '', guardLine));
   }
   box.appendChild(txt);
