@@ -301,6 +301,25 @@ async function main() {
         return { ok: true, empty, one, three, back, rows: rowsNow().length };
       });
       say('totals: ' + JSON.stringify(ticks));
+      // The confidence line: a row has to say how sure POOF is and lead with it, and a row that
+      // carries a level must carry it in its own text too, not only on an attribute.
+      const conf = await page.evaluate(() => {
+        const rows = Array.from(document.querySelectorAll('.sweep-list .sw-row'));
+        const withConf = rows.filter((r) => r.dataset.confidence);
+        const bad = withConf.filter((r) => {
+          const small = r.querySelector('small');
+          return !small || small.dataset.confidence !== r.dataset.confidence || (small.textContent || '').indexOf(' - ') === -1;
+        });
+        return {
+          rows: rows.length,
+          withConf: withConf.length,
+          levels: Array.from(new Set(withConf.map((r) => r.dataset.confidence))),
+          bad: bad.length
+        };
+      });
+      say('confidence rows: ' + JSON.stringify(conf));
+      if (conf.withConf < 3) report.failures.push({ step: '17-totals-follow-ticks', error: 'the sweep rows do not say how sure POOF is: ' + JSON.stringify(conf) });
+      if (conf.bad) report.failures.push({ step: '17-totals-follow-ticks', error: conf.bad + ' rows carry a confidence level but their line does not lead with it' });
       const cleanWord = await page.evaluate(() => {
         const b = Array.from(document.querySelectorAll('.detail .btn.primary')).pop();
         return b ? (b.textContent || '').replace(/\s+/g, ' ').trim().split(' ')[0] : '';
