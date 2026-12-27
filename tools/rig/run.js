@@ -1290,7 +1290,7 @@ async function main() {
           return {
             tiles: Array.from(document.querySelectorAll('.tile')).map((x) => ({ kind: x.dataset.kind, found: x.dataset.found })),
             title: ((document.querySelector('#mTitle') || {}).textContent || '').trim(),
-            body: ((document.querySelector('#mBody') || {}).textContent || '').trim().slice(0, 300),
+            body: ((((document.querySelector('#mSub') || {}).textContent || '') + ' ' + ((document.querySelector('#mBody') || {}).textContent || '')).trim()).slice(0, 400),
             rows: list ? list.querySelectorAll('.sw-row').length : 0
           };
         });
