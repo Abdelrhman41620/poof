@@ -337,12 +337,27 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
     };
   }
   const elev = await elevate.detect();
-  const result = await runJob('execute-plan', {
+  let result = await runJob('execute-plan', {
     plan,
     selfDir: app.getAppPath(),
     isAdmin: !!(elev && elev.isAdmin),
     apps: appListForGuard(payload.apps)
   }, 3600000);
+  // Whatever came back, it is an object by the time anything is written on it. A run that
+  // answered with nothing is reported as a run that returned no detail, not as a TypeError the
+  // person sees instead of a report.
+  if (!result || typeof result !== 'object') {
+    result = {
+      app: plan.app,
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      steps: [],
+      counts: { deleted: 0, quarantined: 0, pending: 0, refused: 0, failed: 0, keys: 0, processes: 0, services: 0, tasks: 0, startup: 0, shortcuts: 0 },
+      bytesFreed: 0,
+      aborted: true,
+      executorReturnedNothing: true
+    };
+  }
   // The report is evidence, not a step in the run: if writing it fails, the run still has an
   // answer, and the failure is named on the result instead of thrown away as a crash.
   try {
