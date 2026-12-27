@@ -1185,7 +1185,15 @@ async function main() {
         vendorKeys: (S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorKeys) || null,
         errors: (S.sweep.result && S.sweep.result.errors) || [],
         skippedVendor: ((S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorSkipped) || []),
-        vendorRows: ((S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorRows) || [])
+        vendorRows: ((S.sweep.result && S.sweep.result.totals && S.sweep.result.totals.vendorRows) || []),
+        stages: (() => {
+          const t0 = (S.sweep.result && S.sweep.result.totals) || {};
+          return {
+            deadServices: t0.deadServices, deadTasks: t0.deadTasks,
+            deadDrivers: t0.deadDrivers, driverStoreScanned: t0.driverStoreScanned,
+            deadProviders: t0.deadProviders, providersScanned: t0.providersScanned
+          };
+        })()
           .filter((x) => /7-?zip|igor/i.test(x.key + ' ' + x.recorded)),
         offeredVendor: (S.sweep.items || []).filter((i) => i.vendorKey).map((i) => ({ key: i.key, name: i.name, why: i.reason })),
         items: S.sweep.items.length

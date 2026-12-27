@@ -5,7 +5,7 @@
 # The driver store keeps every package it was ever given, and an uninstalled program's driver
 # package can stay behind after the device is gone. A package whose INF is not published by
 # pnputil is not in use by anything Windows knows about.
-param([int]$Limit = 400)
+param([int]$Limit = 150)
 $ErrorActionPreference = 'SilentlyContinue'
 $out = [ordered]@{ published = 0; scanned = 0; entries = @(); error = $null; complete = $false }
 try {
@@ -33,9 +33,15 @@ try {
                 if ($inUse.ContainsKey($inf.Name.ToLowerInvariant())) { $referenced = $true; break }
             }
             if ($referenced) { continue }
+            # The size is what the row shows, not a full audit: one level down is enough to be
+            # honest about a driver package, and a deep walk of every package is what turned one
+            # stage into twenty seconds of silence.
             $bytes = 0
             try {
-                foreach ($f in (Get-ChildItem -LiteralPath $dir.FullName -Recurse -File -ErrorAction SilentlyContinue)) { $bytes += [int64]$f.Length }
+                foreach ($f in (Get-ChildItem -LiteralPath $dir.FullName -File -ErrorAction SilentlyContinue)) { $bytes += [int64]$f.Length }
+                foreach ($sub in (Get-ChildItem -LiteralPath $dir.FullName -Directory -ErrorAction SilentlyContinue)) {
+                    foreach ($f in (Get-ChildItem -LiteralPath $sub.FullName -File -ErrorAction SilentlyContinue)) { $bytes += [int64]$f.Length }
+                }
             } catch { }
             $out.entries += [ordered]@{
                 path = $dir.FullName; name = $dir.Name; bytes = $bytes
