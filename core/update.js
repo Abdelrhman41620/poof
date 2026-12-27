@@ -624,7 +624,10 @@ async function installVersion(file, base, opts = {}) {
 
     if (process.env.POOF_UPDATE_STOP_AT === 'before-pointer') process.exit(9);
     const pointer = readPointer(dir);
-    writePointer(dir, { version, previous: pointer.version || st.currentVersion || '' });
+    // The version it replaces is the one that was running, never itself: a reinstall of the same
+    // version has nothing to fall back to.
+    const current = String(pointer.version || st.currentVersion || '');
+    writePointer(dir, { version, previous: current && current !== version ? current : '' });
     return { ok: true, version, previous: pointer.version || '', dir: target, proof };
   } catch (e) {
     cleanup(staging);

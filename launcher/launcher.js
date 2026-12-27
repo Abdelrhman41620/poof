@@ -95,18 +95,40 @@ for (const v of [forced, pointer.version, pointer.previous, newestOnDisk()]) {
   if (v && order.indexOf(String(v)) === -1) order.push(String(v));
 }
 
+// A proof run names the version it wants and is allowed no fallback: the updater asks "does this
+// new version start?", and a fallback would answer with the old one and call the new one good.
+if (forced) {
+  if (!usable(forced)) {
+    note('the version being tested is not on disk: ' + forced);
+    try { dialog.showErrorBox('POOF', 'The update did not unpack properly.'); } catch (_) {}
+    app.exit(1);
+  } else {
+    try {
+      start(forced);
+    } catch (e) {
+      note('version ' + forced + ' did not start: ' + ((e && e.message) || e));
+      try { dialog.showErrorBox('POOF', 'The update did not start: ' + ((e && e.message) || e)); } catch (_) {}
+      app.exit(1);
+    }
+  }
+}
+
 let loaded = '';
 let firstError = null;
 let failedVersion = '';
-for (const v of order) {
-  if (!usable(v)) continue;
-  try {
-    start(v);
-    loaded = v;
-    break;
-  } catch (e) {
-    if (!firstError) { firstError = e; failedVersion = v; }
+if (!forced) {
+  for (const v of order) {
+    if (!usable(v)) continue;
+    try {
+      start(v);
+      loaded = v;
+      break;
+    } catch (e) {
+      if (!firstError) { firstError = e; failedVersion = v; }
+    }
   }
+} else {
+  loaded = forced;
 }
 
 if (!loaded) {
