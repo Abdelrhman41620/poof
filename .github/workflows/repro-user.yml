@@ -1,0 +1,85 @@
+name: repro-user
+
+# His sequence, on the build he installed, driven the way he drives it.
+#
+# Every destructive path in POOF was only ever proven against `electron .` - the repo, unpackaged.
+# The installed app is a different process with different paths, and a bug that lives only there
+# would never have appeared in any of those runs. This builds the installer, installs it silently
+# on a clean machine, and then runs the rig against C:\Program Files\POOF\POOF.exe.
+on:
+  workflow_dispatch:
+  push:
+    branches: [repro-user]
+
+permissions:
+  contents: read
+
+jobs:
+  installed:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Build the unpacked app
+        run: npm run dist:dir
+
+      - name: Build the installer
+        run: npx electron-builder --win nsis --prepackaged build/win-unpacked --config electron-builder.yml --publish never
+
+      - name: System Protection, before anything
+        shell: pwsh
+        run: |
+          $s = Get-CimInstance -Namespace root/default -ClassName SystemRestore -ErrorAction SilentlyContinue
+          Write-Host ("restore points: " + (@($s).Count))
+          $p = Get-CimInstance -Namespace root/default -ClassName SystemRestoreConfig -ErrorAction SilentlyContinue
+          if ($p) { Write-Host ("protection: " + ($p | ConvertTo-Json -Compress)) } else { Write-Host "protection: no config readable" }
+          $sr = (Get-Service -Name VSS -ErrorAction SilentlyContinue)
+          Write-Host ("vss: " + ($sr.Status))
+          Write-Host ("admin: " + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+
+      - name: Install the build the way he installed it
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem build\POOF-Setup-*.exe | Select-Object -First 1
+          Write-Host ("installing " + $setup.Name)
+          Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait
+          Start-Sleep -Seconds 6
+          $exe = "C:\Program Files\POOF\POOF.exe"
+          if (-not (Test-Path $exe)) { throw "the installer did not place POOF.exe" }
+          $v = (Get-Content "C:\Program Files\POOF\resources\app\current.json" -Raw | ConvertFrom-Json).version
+          Write-Host ("installed version: $v")
+
+      - name: Drive his sequence against the installed app
+        shell: pwsh
+        run: |
+          $env:POOF_RIG_EXE = "C:\Program Files\POOF\POOF.exe"
+          node tools/rig/run.js
+          Write-Host ("rig exit: " + $LASTEXITCODE)
+
+      - name: What the run left behind
+        if: always()
+        shell: pwsh
+        run: |
+          Write-Host "---- rig log ----"
+          if (Test-Path shots\rig.log) { Get-Content shots\rig.log -Tail 200 }
+          Write-Host "---- screenshots ----"
+          if (Test-Path shots) { Get-ChildItem shots | Select-Object Name, Length | Format-Table | Out-String | Write-Host }
+          $base = Join-Path $env:LOCALAPPDATA 'POOF'
+          if (Test-Path $base) { Get-ChildItem $base -Recurse -File -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table | Out-String | Write-Host }
+          if (Test-Path (Join-Path $base 'Logs')) { Get-ChildItem (Join-Path $base 'Logs') -File | ForEach-Object { Write-Host ("---- " + $_.Name); Get-Content $_.FullName -Tail 60 } }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: repro-user
+          path: |
+            shots/**
+          if-no-files-found: warn

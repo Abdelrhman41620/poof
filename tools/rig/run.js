@@ -73,7 +73,13 @@ async function main() {
   // The pause is what makes a real removal photographable: without it a temp tree is gone in
   // milliseconds and the frame would be the finished dialog again.
   const env = Object.assign({}, process.env, { POOF_RIG: '1', POOF_RIG_PAUSE_MS: '600', ELECTRON_ENABLE_LOGGING: '1' });
-  const attempts = [
+  // POOF_RIG_EXE drives the INSTALLED app instead of the repo. Everything destructive was only
+  // ever proven against `electron .`; the packaged build is a different process with different
+  // paths, and a bug that only exists there would never have shown up.
+  const installed = process.env.POOF_RIG_EXE || '';
+  const attempts = installed ? [
+    { name: 'installed app', opts: { executablePath: installed, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'], env } }
+  ] : [
     { name: 'app path as an argument, cwd at the repo', opts: { args: ['.', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'], cwd: ROOT, env } },
     { name: 'absolute app path', opts: { args: [ROOT, '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'], env } },
     { name: 'explicit electron binary', opts: { executablePath: require('electron'), args: [ROOT, '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'], env } }
