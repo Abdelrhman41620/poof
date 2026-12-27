@@ -126,7 +126,7 @@ jobs:
           Write-Host ("selftest checks: " + $json.checks.Count + ", failed: " + $failed.Count)
           if ($failed.Count) { throw "the upgraded app failed its selftest: $($failed | ConvertTo-Json -Compress)" }
 
-      - name: Case 2 - the update matrix: every way an update can end, on a real install
+      - name: 'Case 2 - the update matrix: every way an update can end, on a real install'
         shell: pwsh
         run: |
           # Each case ends with the same question: is there still a POOF that starts? The script
