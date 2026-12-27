@@ -3062,7 +3062,9 @@ function wireDrop() {
     depth = 0;
     show(false);
     const files = Array.from(e.dataTransfer.files || []);
-    const paths = files.map((f) => (api && api.pathForFile ? api.pathForFile(f) : '')).filter(Boolean);
+    // The bridge knows the real path of a file dragged from Explorer. A file that arrives any
+    // other way carries its own path, and that is used rather than dropped on the floor.
+    const paths = files.map((f) => ((api && api.pathForFile ? api.pathForFile(f) : '') || f.path || '')).filter(Boolean);
     if (!paths.length) { toast('That was not a file POOF can reach on the disk'); return; }
     deleteForever(paths);
   });

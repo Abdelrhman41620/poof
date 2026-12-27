@@ -1045,6 +1045,55 @@ async function main() {
     }
     await shot('34-restart-banner', 'a removal that left files for Windows: the banner says so and offers the restart',
       () => !!document.getElementById('restartNow'));
+
+    // A real drop: a real file on the disk, dragged over the window and dropped, then deleted
+    // through the dialog the drop opens. The proof is the disk, not the dialog.
+    try {
+      await view('files');
+      const dropDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'poof-drop-'));
+      const dropFile = path.join(dropDir, 'dropped-proof.txt');
+      fs.writeFileSync(dropFile, 'x'.repeat(4096));
+      const over = await page.evaluate(() => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(['x'], 'dropped-proof.txt', { type: 'text/plain' }));
+        window.dispatchEvent(new DragEvent('dragenter', { dataTransfer: dt, bubbles: true }));
+        const z = document.getElementById('dropzone');
+        return { zone: !!z, visible: !!(z && !z.hidden) };
+      }).catch(() => null);
+      say('drop overlay: ' + JSON.stringify(over));
+      if (!over || !over.visible) report.failures.push({ step: '36-real-drop', error: 'the window did not show its drop area while a file was over it: ' + JSON.stringify(over) });
+      const dropped = await page.evaluate((p) => {
+        const dt = new DataTransfer();
+        const f = new File(['x'], 'dropped-proof.txt', { type: 'text/plain' });
+        f.path = p;
+        dt.items.add(f);
+        window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true }));
+        const title = document.querySelector('#mTitle');
+        return { title: title ? (title.textContent || '').trim() : '', dialog: !!document.querySelector('#scrim.on') };
+      }, dropFile).catch((e) => ({ error: String(e && e.message) }));
+      say('drop dialog: ' + JSON.stringify(dropped));
+      await page.waitForTimeout(300);
+      const before = fs.existsSync(dropFile);
+      const pressed = await page.evaluate(() => {
+        const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /delete forever|امسح نهائي/i.test(x.textContent || ''));
+        if (!b) return false;
+        b.click();
+        return true;
+      }).catch(() => false);
+      await page.waitForTimeout(2500);
+      const gone = !fs.existsSync(dropFile);
+      say('drop delete: pressed=' + pressed + ' existedBefore=' + before + ' goneAfter=' + gone);
+      if (!dropped || !dropped.dialog) report.failures.push({ step: '36-real-drop', error: 'a dropped file did not open the delete dialog: ' + JSON.stringify(dropped) });
+      if (!pressed) report.failures.push({ step: '36-real-drop', error: 'the drop dialog had no Delete forever to press' });
+      if (!gone) report.failures.push({ step: '36-real-drop', error: 'the dropped file is still on the disk after the delete' });
+      await shot('36-real-drop', 'a real file dropped on the window, the dialog it opened, and the file gone from the disk',
+        () => !!document.querySelector('#scrim.on'));
+      await page.evaluate(() => { const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /done|تم|cancel|إلغاء/i.test(x.textContent || '')); if (b) b.click(); }).catch(() => {});
+      await page.waitForTimeout(400);
+      try { fs.rmSync(dropDir, { recursive: true, force: true }); } catch (_) {}
+    } catch (e) {
+      report.failures.push({ step: '36-real-drop', error: String((e && e.message) || e).slice(0, 300) });
+    }
     await page.evaluate(() => { S.restartCount = 0; renderBanner(); }).catch(() => {});
 
     // The Files page: the drop area and the Browse button.
