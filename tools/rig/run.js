@@ -326,10 +326,18 @@ async function main() {
           withConf: withConf.length,
           levels: Array.from(new Set(withConf.map((r) => r.dataset.confidence))),
           bad: bad.length,
-          sample: rows.slice(0, 7).map((r) => ({
-            name: ((r.querySelector('.t') || {}).textContent || '').trim().slice(0, 40),
-            conf: r.dataset.confidence || null
-          }))
+          sample: rows.slice(0, 7).map((r, i) => {
+            const it = (window.S && S.sweep && S.sweep.items) ? S.sweep.items[i] : null;
+            return {
+              name: ((r.querySelector('.t') || {}).textContent || '').trim().slice(0, 40),
+              conf: r.dataset.confidence || null,
+              kind: it ? it.kind : null,
+              hasPath: !!(it && it.path),
+              hasKey: !!(it && it.key),
+              hasConfidence: !!(it && it.confidence),
+              hasEvidence: !!(it && it.evidence)
+            };
+          })
         };
       });
       say('confidence rows: ' + JSON.stringify(conf));
