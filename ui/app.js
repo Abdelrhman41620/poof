@@ -812,6 +812,17 @@ function renderTool(main, kind) {
   };
   const cfg = map[kind];
   main.appendChild(head(cfg.title, cfg.sub));
+  if (kind === 'startup') {
+    // What a row is, and what the switch does to it. "Startup" alone is a word people guess at:
+    // the honest answer is that nothing is deleted and the switch goes back.
+    const ex = el('div', 'tool-explain');
+    ex.id = 'startupExplainer';
+    ex.appendChild(el('b', '', t('What this page lists')));
+    ex.appendChild(el('div', '', t('Every row is something Windows starts on its own when you sign in: a program, an updater, a helper a game installed.')));
+    ex.appendChild(el('b', '', t('What the switch does')));
+    ex.appendChild(el('div', '', t('Turning a row off stops it starting with Windows. Nothing is deleted and nothing is uninstalled: the entry stays in the list, and the switch puts it back the way it was.')));
+    main.appendChild(ex);
+  }
   const rows = el('div', 'tool-rows');
 
   if (kind === 'leftovers') {

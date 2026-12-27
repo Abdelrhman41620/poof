@@ -199,6 +199,17 @@ async function main() {
     for (const [id, name] of [['tool:startup', '04-startup'], ['tool:services', '05-services'], ['tool:tasks', '06-scheduled-tasks'], ['tool:pending', '07-pending-reboot'], ['quarantine', '08-quarantine'], ['reports', '09-reports']]) {
       try {
         await view(id);
+        if (id === 'tool:startup') {
+          // The page has to explain itself: what a row is, and what the switch does to it.
+          const ex = await page.evaluate(() => {
+            const b = document.getElementById('startupExplainer');
+            return b ? { text: (b.textContent || '').trim(), blocks: b.children.length } : null;
+          }).catch(() => null);
+          say('startup explainer: ' + JSON.stringify(ex));
+          if (!ex || ex.blocks < 4 || ex.text.length < 80) {
+            report.failures.push({ step: '04-startup', error: 'the Startup page does not explain what a row is and what turning it off does: ' + JSON.stringify(ex) });
+          }
+        }
         await shot(name, 'the ' + id + ' screen with what this machine really has',
           () => { const sc = document.getElementById('scrim'); return !!sc && !sc.classList.contains('on') && !!document.querySelector('.main-head'); });
       } catch (e) { report.failures.push({ step: name, error: String((e && e.message) || e) }); }
