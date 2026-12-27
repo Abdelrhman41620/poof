@@ -22,8 +22,14 @@ const { spawn, spawnSync } = require('child_process');
 const APP = process.env.POOF_APP_DIR || 'C:\\Program Files\\POOF\\resources\\app';
 const EXE = process.env.POOF_EXE || path.resolve(APP, '..', '..', 'POOF.exe');
 const STAGE = process.env.POOF_APPSTAGE || path.resolve(__dirname, '..', '..', 'stage', 'appstage');
-const update = require(path.join(APP, 'core', 'update.js'));
-const zip = require(path.join(APP, 'core', 'zip.js'));
+// resources\app is the launcher: the updater lives inside the version the pointer names, which is
+// the same file the running app loads.
+function currentVersion() {
+  try { return JSON.parse(fs.readFileSync(path.join(APP, 'current.json'), 'utf8')).version || ''; } catch (_) { return ''; }
+}
+const VERDIR = path.join(APP, 'versions', currentVersion());
+const update = require(path.join(VERDIR, 'core', 'update.js'));
+const zip = require(path.join(VERDIR, 'core', 'zip.js'));
 
 const results = [];
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-matrix-'));
@@ -197,7 +203,7 @@ const cases = {
 
 (async () => {
   const only = process.argv[2];
-  say('SETUP', { app: APP, exe: EXE, stage: STAGE, pointer: pointer(), versions: versionsOnDisk(), exeExists: fs.existsSync(EXE) });
+  say('SETUP', { app: APP, exe: EXE, stage: STAGE, versionDir: VERDIR, pointer: pointer(), versions: versionsOnDisk(), exeExists: fs.existsSync(EXE) });
   for (const [name, fn] of Object.entries(cases)) {
     if (only && only !== name) continue;
     await caseRun(name, fn);
