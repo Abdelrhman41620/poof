@@ -41,16 +41,17 @@ foreach ($h in $hives) {
             if ($expanded.Contains(';')) { continue }
             $hitName = $vn; $hitValue = $expanded; break
         }
+        # An empty husk: the key exists and holds nothing at all - no values, no subkeys. That is
+        # exactly what 7-Zip's own uninstaller leaves behind, and it is a fact about the key
+        # rather than a guess about it. Read before the key is closed: a closed key answers
+        # nothing, and nothing would look like an empty key.
+        $emptyKey = (($k.GetValueNames() | Measure-Object).Count -eq 0) -and (($k.GetSubKeyNames() | Measure-Object).Count -eq 0)
         $k.Close()
         # A key with no usable path is still returned. 7-Zip's own uninstaller empties its Path
         # value, and dropping those rows is what kept a surviving vendor key invisible to the
         # sweep in every run. Whether a pathless key is offered is decided later, against what
         # the machine remembers; here it is only reported.
         if (-not $hitName -and $pathValuePresent) { $hitName = 'path' }
-        # An empty husk: the key exists and holds nothing at all - no values, no subkeys. That is
-        # exactly what 7-Zip's own uninstaller leaves behind, and it is a fact about the key
-        # rather than a guess about it.
-        $emptyKey = ($k.GetValueNames().Count -eq 0) -and ($k.GetSubKeyNames().Count -eq 0)
         $rows += [ordered]@{ hive = $h.reg; key = $h.reg + '\' + $name; vendor = $name; valueName = $hitName; value = $hitValue; hasPath = [bool]$hitValue; pathValue = $pathValuePresent; emptyKey = $emptyKey }
     }
     $root.Close(); $base.Close()
