@@ -47,7 +47,11 @@ foreach ($h in $hives) {
         # sweep in every run. Whether a pathless key is offered is decided later, against what
         # the machine remembers; here it is only reported.
         if (-not $hitName -and $pathValuePresent) { $hitName = 'path' }
-        $rows += [ordered]@{ hive = $h.reg; key = $h.reg + '\' + $name; vendor = $name; valueName = $hitName; value = $hitValue; hasPath = [bool]$hitValue; pathValue = $pathValuePresent }
+        # An empty husk: the key exists and holds nothing at all - no values, no subkeys. That is
+        # exactly what 7-Zip's own uninstaller leaves behind, and it is a fact about the key
+        # rather than a guess about it.
+        $emptyKey = ($k.GetValueNames().Count -eq 0) -and ($k.GetSubKeyNames().Count -eq 0)
+        $rows += [ordered]@{ hive = $h.reg; key = $h.reg + '\' + $name; vendor = $name; valueName = $hitName; value = $hitValue; hasPath = [bool]$hitValue; pathValue = $pathValuePresent; emptyKey = $emptyKey }
     }
     $root.Close(); $base.Close()
 }
