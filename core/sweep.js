@@ -231,6 +231,31 @@ async function fixedDrives() {
 const CACHE_DIRS = () => {
   const list = [];
   const add = (p, label, why) => { if (p) list.push({ path: p, label, why }); };
+  // Every user on the machine, not only the one running POOF. A profile used once and left
+  // behind keeps its own caches, and they are the same leftovers under a different name.
+  const otherProfiles = () => {
+    if (!PROFILE) return [];
+    const usersRoot = path.dirname(PROFILE);
+    const me = path.basename(PROFILE).toLowerCase();
+    const skip = new Set([me, 'public', 'default', 'default user', 'all users', 'defaultapppool']);
+    let names = [];
+    try { names = fs.readdirSync(usersRoot); } catch (_) { return []; }
+    return names
+      .filter((n) => !skip.has(n.toLowerCase()))
+      .map((n) => ({ name: n, dir: path.join(usersRoot, n) }))
+      .filter((u) => exists(u.dir) && exists(path.join(u.dir, 'AppData')));
+  };
+  for (const u of otherProfiles()) {
+    const local = path.join(u.dir, 'AppData', 'Local');
+    const roaming = path.join(u.dir, 'AppData', 'Roaming');
+    const who = u.name;
+    add(path.join(local, 'Temp'), 'Temporary files (' + who + ')', 'scratch files a previous user of this machine left in Temp');
+    add(path.join(local, 'Microsoft', 'Windows', 'INetCache'), 'Internet cache (' + who + ')', 'pages and images Windows kept for that user');
+    add(path.join(local, 'D3DSCache'), 'Direct3D shader cache (' + who + ')', 'compiled shaders; rebuilt on demand');
+    add(path.join(local, 'npm-cache'), 'npm cache (' + who + ')', 'downloaded packages npm keeps to install faster');
+    add(path.join(local, 'pip', 'Cache'), 'pip cache (' + who + ')', 'downloaded Python packages kept for reinstalls');
+    add(path.join(roaming, 'npm-cache'), 'npm cache (' + who + ')', 'downloaded packages npm keeps to install faster');
+  }
   add(TEMP, 'Temporary files', 'the folder Windows and every installer writes scratch files into');
   if (LOCAL) add(path.join(LOCAL, 'Microsoft', 'Windows', 'INetCache'), 'Internet cache', 'pages and images kept by Windows for old browsing');
   if (LOCAL) add(path.join(LOCAL, 'NVIDIA', 'DXCache'), 'NVIDIA shader cache', 'compiled shaders; rebuilt on demand');
