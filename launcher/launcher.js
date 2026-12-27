@@ -98,16 +98,16 @@ for (const v of [forced, pointer.version, pointer.previous, newestOnDisk()]) {
 // A proof run names the version it wants and is allowed no fallback: the updater asks "does this
 // new version start?", and a fallback would answer with the old one and call the new one good.
 if (forced) {
+  // No dialog here: a proof run is answered by an exit code, and a modal box would sit there
+  // forever waiting for a person who is not watching, which is how a proof turns into a hang.
   if (!usable(forced)) {
     note('the version being tested is not on disk: ' + forced);
-    try { dialog.showErrorBox('POOF', 'The update did not unpack properly.'); } catch (_) {}
     app.exit(1);
   } else {
     try {
       start(forced);
     } catch (e) {
       note('version ' + forced + ' did not start: ' + ((e && e.message) || e));
-      try { dialog.showErrorBox('POOF', 'The update did not start: ' + ((e && e.message) || e)); } catch (_) {}
       app.exit(1);
     }
   }

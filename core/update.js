@@ -613,7 +613,13 @@ async function installVersion(file, base, opts = {}) {
     // could not do: it had no way to run the new files without making them the live app.
     const proof = await (typeof opts.prove === 'function' ? opts.prove(dir, version) : proveVersion(dir, version));
     if (!proof.ok) {
-      cleanup(target);
+      // A killed process can hold its files for a moment; the folder is retried rather than left
+      // behind, and a leftover would be pruned on the next start anyway.
+      for (let i = 0; i < 10; i++) {
+        cleanup(target);
+        if (!fs.existsSync(target)) break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
       return {
         ok: false,
         stage: 'selftest',
@@ -667,8 +673,11 @@ function proveVersion(base, version) {
       return resolve({ ok: false, why: String((e && e.message) || e) });
     }
     const timer = setTimeout(() => {
+      // Electron starts child processes of its own, so killing the parent is not enough to let go
+      // of the files: the tree is killed and given a moment before the caller removes the folder.
+      try { require('child_process').execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 20000 }); } catch (_) {}
       try { child.kill(); } catch (_) {}
-      resolve({ ok: false, why: 'its selftest did not finish in 180s' });
+      setTimeout(() => resolve({ ok: false, why: 'its selftest did not finish in 180s' }), 1500);
     }, 180000);
     child.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, why: String((e && e.message) || e) }); });
     child.on('close', (code) => {
