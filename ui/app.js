@@ -990,7 +990,11 @@ async function initUpdate() {
         paintDownload();
       }
       if (e.type === 'downloaded') {
-        if (e.result && !e.result.ok) { toast(e.result.error || t('The download failed: ')); closeDownload(); }
+        // A failure belongs to whoever asked for the download. The manual path may be about to
+        // offer the full installer in this same window, and closing it here is exactly what took
+        // that offer away: the person saw a toast and a window vanish. Only a download nobody is
+        // watching - the live one - reports here.
+        if (e.result && !e.result.ok && !S.update.refs) toast(e.result.error || t('The download failed: '));
       }
       if (e.type === 'failed') showUpdateFailure(e);
       if (e.type === 'live') {
