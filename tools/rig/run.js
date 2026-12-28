@@ -2332,9 +2332,14 @@ async function main() {
         const cs = getComputedStyle(i);
         return { name: cs.animationName, duration: cs.animationDuration, iter: cs.animationIterationCount };
       });
+      // The switch sits in a row of its own inside a card that holds several rows, so it is found
+      // by its own label and never by the card's text.
       const animSwitch = (want) => page.evaluate((on) => {
-        const card = Array.from(document.querySelectorAll('.set-card')).find((c) => /^animations/i.test((c.textContent || '').trim()));
-        const sw = card ? card.querySelector('button.switch') : null;
+        const rowEl = Array.from(document.querySelectorAll('.set-row')).find((r) => {
+          const b = r.querySelector('b');
+          return b && /^(animations|الحركة|حركة)$/i.test((b.textContent || '').trim());
+        });
+        const sw = rowEl ? rowEl.querySelector('button.switch') : null;
         if (!sw) return null;
         const isOn = sw.classList.contains('on');
         if (isOn !== on) sw.click();
@@ -2352,8 +2357,12 @@ async function main() {
       await page.emulateMedia({ reducedMotion: 'reduce' });
       await page.waitForTimeout(600);
       const reduced = await dotAnim();
-      await page.emulateMedia({ reducedMotion: null });
-      await page.waitForTimeout(400);
+      // Back to the machine's own setting: a page left asking for fewer animations would make
+      // every later reading of the dot wrong, which is exactly what happened once.
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await page.waitForTimeout(600);
+      const afterReset = await dotAnim();
+      if (!afterReset || afterReset.name !== 'alive') report.failures.push({ step: '36c-titlebar-dot', error: 'after the reduced-motion test the dot did not come back: ' + JSON.stringify(afterReset) });
       say('dot motion: on ' + JSON.stringify(onState) + ' switchOff ' + JSON.stringify({ switchedOff, offState }) + ' switchOn ' + JSON.stringify({ switchedOn, backOn }) + ' reduced ' + JSON.stringify(reduced));
       if (!onState || onState.name !== 'alive') report.failures.push({ step: '36c-titlebar-dot', error: 'the dot is not breathing when it should be: ' + JSON.stringify(onState) });
       if (!switchedOff) report.failures.push({ step: '36c-titlebar-dot', error: 'the Animations switch could not be found to turn off' });
