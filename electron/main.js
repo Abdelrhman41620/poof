@@ -221,8 +221,14 @@ function iconCandidates(req, opts = {}) {
   const add = (p) => {
     const v = String(p || '').trim();
     if (!v || seen.has(v.toLowerCase())) return;
-    const root = String(process.env.SystemRoot || 'C:\\Windows').toLowerCase();
-    if (v.toLowerCase().startsWith(root)) return;
+    // Windows' own binaries are never the program's icon: every MSI would show msiexec. The
+    // Installer cache under Windows is a different matter - that is where an MSI's own icon
+    // resource lives, and most of the rows that looked empty point straight at it.
+    const root = String(process.env.SystemRoot || 'C:\\Windows').toLowerCase().replace(/\\+$/, '');
+    const low = v.toLowerCase();
+    const systemBin = ['\\system32', '\\syswow64', '\\winsxs', '\\servicing', '\\assembly'];
+    if (systemBin.some((d) => low.startsWith(root + d))) return;
+    if (low === root + '\\system32\\msiexec.exe' || /\\msiexec\.exe$/.test(low) && low.startsWith(root)) return;
     try { if (!fs.existsSync(v)) return; } catch (_) { return; }
     seen.add(v.toLowerCase());
     out.push(v);

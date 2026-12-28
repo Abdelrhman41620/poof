@@ -1411,9 +1411,32 @@ async function main() {
         if (left.length) report.failures.push({ step: '19-real-clean', error: 'the dialog finished but ' + left.length + ' of the folders are still on disk: ' + JSON.stringify(left.map((l) => l.path)) });
         await shot('19b-real-clean-done', 'the same removal finished: what it says it removed', () => !!document.querySelector('#scrim.on'));
 
-        // The number under "removed" and the rows under it must be the same thing: the screen
-        // said 4 over a list of 8 in his ad, because the count added only files and folders.
+        // The number under "removed" and the rows under it must be the same thing. His ad shows
+        // four folders, three registry keys and a startup entry as eight rows under a card that
+        // said 4, because the count added only files. The screen is rendered with that shape here,
+        // through the app's own result renderer, and the card is read against the rows.
         try {
+          const mixed = {
+            aborted: false,
+            bytesFreed: 124780544,
+            counts: { deleted: 4, quarantined: 0, pending: 0, failed: 0, refused: 0, keys: 3, services: 0, tasks: 0, startup: 1, shortcuts: 0 },
+            verification: [
+              { target: 'C:\\Program Files\\Example\\app', kind: 'path', state: 'removed' },
+              { target: 'C:\\ProgramData\\Example', kind: 'path', state: 'removed' },
+              { target: 'C:\\Users\\me\\AppData\\Roaming\\Example', kind: 'path', state: 'removed' },
+              { target: 'C:\\Program Files\\Example\\cache', kind: 'path', state: 'removed' },
+              { target: 'HKLM\\SOFTWARE\\Example', kind: 'registry', state: 'removed' },
+              { target: 'HKLM\\SOFTWARE\\Example\\Capabilities', kind: 'registry', state: 'removed' },
+              { target: 'HKCU\\SOFTWARE\\Example', kind: 'registry', state: 'removed' },
+              { target: 'HKCU\\...\\Run\\Example', kind: 'registry', state: 'removed' }
+            ]
+          };
+          const rendered = await page.evaluate((r) => {
+            if (!window.__rigResultScreen) return false;
+            window.__rigResultScreen([r]);
+            return true;
+          }, mixed);
+          await page.waitForTimeout(900);
           const numbers = await page.evaluate(() => {
             const tot = document.querySelector('#mBody .tot');
             const cards = tot ? Array.from(tot.children).map((d) => ({
@@ -1421,12 +1444,23 @@ async function main() {
               l: ((d.querySelector('span') || {}).textContent || '').trim()
             })) : [];
             const states = Array.from(document.querySelectorAll('#mBody .item .state')).map((x) => (x.textContent || '').trim());
-            return { cards, removedRows: states.filter((s) => /^removed$/i.test(s)).length, rows: states.length };
+            return { title: ((document.querySelector('#mTitle') || {}).textContent || '').trim(), cards, states, removedRows: states.filter((s) => /^removed$/i.test(s)).length, rows: states.length };
           });
           const card = numbers.cards.find((c) => /removed/i.test(c.l));
           say('finished screen: ' + JSON.stringify(numbers));
-          if (!card) report.failures.push({ step: '19c-finished-numbers', error: 'the finished screen has no removed card: ' + JSON.stringify(numbers) });
-          else if (Number(card.v) !== numbers.removedRows) report.failures.push({ step: '19c-finished-numbers', error: 'the card says ' + card.v + ' removed and ' + numbers.removedRows + ' rows are marked removed: ' + JSON.stringify(numbers) });
+          if (!rendered) report.failures.push({ step: '19c-finished-numbers', error: 'the app has no door onto its own finished screen, so the number was never rendered' });
+          else if (!card) report.failures.push({ step: '19c-finished-numbers', error: 'the finished screen has no removed card: ' + JSON.stringify(numbers) });
+          else if (Number(card.v) !== 8) report.failures.push({ step: '19c-finished-numbers', error: 'eight items were removed and the card says ' + card.v + ': ' + JSON.stringify(numbers) });
+          else if (numbers.removedRows !== 8) report.failures.push({ step: '19c-finished-numbers', error: 'eight rows should read removed and ' + numbers.removedRows + ' do: ' + JSON.stringify(numbers) });
+          await shot('19c-finished-numbers', 'the finished screen for a run that removed folders, keys and a startup entry: the card and the rows agree',
+            () => {
+              const tot = document.querySelector('#mBody .tot');
+              if (!tot) return false;
+              const cards = Array.from(tot.children).map((d) => ((d.querySelector('b') || {}).textContent || '').trim());
+              return cards.includes('8');
+            });
+          await page.evaluate(() => { const b = document.querySelector('#mFoot .btn'); if (b) b.click(); });
+          await page.waitForTimeout(500);
         } catch (e) { report.failures.push({ step: '19c-finished-numbers', error: String((e && e.message) || e) }); }
 
         // ---- the stopped run: stop it after the first item and check what it claims ----

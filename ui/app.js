@@ -3587,6 +3587,13 @@ window.POOF_TOTALS = removedTotals;
  * sources it used before, so the before and after are the same list on the same machine. Rig and
  * demo only, like the other doors. */
 if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
+  // The finished screen with a result shaped like the one in his ad: folders, registry keys and
+  // a startup entry in one run. The screen is the real one; only the data is handed in, so the
+  // number over the rows can be read without removing anything from the machine.
+  window.__rigResultScreen = (results) => { renderResult(results || [], { dryRun: false }); return true; };
+}
+
+if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
   window.__rigIconsLegacy = (on) => {
     S.rigIconsLegacy = !!on;
     (S.apps || []).forEach((a) => { a.iconTried = false; a.iconUrl = null; });
