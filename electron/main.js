@@ -229,6 +229,9 @@ function iconCandidates(req, opts = {}) {
     const systemBin = ['\\system32', '\\syswow64', '\\winsxs', '\\servicing', '\\assembly'];
     if (systemBin.some((d) => low.startsWith(root + d))) return;
     if (low === root + '\\system32\\msiexec.exe' || /\\msiexec\.exe$/.test(low) && low.startsWith(root)) return;
+    // The rig's "before" pass has to be the code as it was, or the comparison measures nothing:
+    // before 8e67095 every path inside Windows was refused, the Installer cache included.
+    if (opts.legacy && (low === root || low.startsWith(root + '\\'))) return;
     try { if (!fs.existsSync(v)) return; } catch (_) { return; }
     seen.add(v.toLowerCase());
     out.push(v);
@@ -841,6 +844,27 @@ ipcMain.handle('update:install', async () => {
 });
 
 ipcMain.handle('apps:icon', async (_e, p) => iconFor(p, { legacy: !!(p && p.legacy) }));
+
+/* Why a row has no icon: every candidate that was tried, whether it was on disk, and what the
+ * shell said. The rig prints this for the rows that stay empty, so the answer is the machine's,
+ * not a guess. Rig only. */
+ipcMain.handle('apps:icon-debug', async (_e, req) => {
+  const r = req || {};
+  const list = iconCandidates(r, { legacy: !!r.legacy });
+  const out = [];
+  for (const c of list) {
+    let exists = false;
+    try { exists = fs.existsSync(c); } catch (_) {}
+    let got = false;
+    let err = '';
+    try {
+      const img = await app.getFileIcon(c, { size: 'large' });
+      got = !!(img && !img.isEmpty());
+    } catch (e) { err = String((e && e.message) || e); }
+    out.push({ path: c, exists, got, err });
+  }
+  return { ask: { path: r.path || '', location: r.location || '', uninstall: r.uninstall || '', source: r.source || '' }, candidates: out };
+});
 
 ipcMain.handle('plan:build', async (_e, payload = {}) => {
   if (!isWin) throw new Error('not windows');

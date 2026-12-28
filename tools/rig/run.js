@@ -282,6 +282,10 @@ async function main() {
       await page.evaluate(() => (window.__rigIconsLegacy ? window.__rigIconsLegacy(false) : false));
       await page.waitForTimeout(2000);
       say('icons: before ' + JSON.stringify(iconsBefore) + ' after ' + JSON.stringify(iconsAfter));
+      try {
+        const why = await page.evaluate(() => (window.__rigIconWhy ? window.__rigIconWhy() : null));
+        if (why) say('icons: why ' + JSON.stringify(why));
+      } catch (e) { report.notes.push('the icon why step failed: ' + String((e && e.message) || e)); }
       if (!couldFlip) report.failures.push({ step: '01b-icons', error: 'the app has no way to render the list with the old icon sources, so before and after cannot be compared' });
       else if (iconsAfter.plain > iconsBefore.plain) report.failures.push({ step: '01b-icons', error: 'more rows have no icon after the change than before: ' + JSON.stringify({ before: iconsBefore, after: iconsAfter }) });
       await shot('01b-icons', 'the library list with the icons as they are now: ' + iconsAfter.withIcon + ' of ' + iconsAfter.rows + ' rows carry one',

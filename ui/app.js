@@ -3600,6 +3600,24 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
     renderMain();
     return true;
   };
+
+  // For every row that still has no icon: the candidates that were tried, which of them exist on
+  // this machine, and what the shell made of each. Rig only.
+  window.__rigIconWhy = async () => {
+    const out = [];
+    for (const a of (S.apps || [])) {
+      if (a.iconUrl) continue;
+      const ask = {
+        path: a.icon || '', location: a.installLocation || '', name: a.name || '',
+        uninstall: a.uninstallString || '', quiet: a.quietUninstallString || '',
+        source: a.installSource || '', legacy: false
+      };
+      let d = null;
+      try { d = await api.apps.iconDebug(ask); } catch (e) { d = { error: String((e && e.message) || e) }; }
+      out.push({ name: a.name, displayIcon: a.icon || '', location: a.installLocation || '', uninstall: a.uninstallString || '', source: a.installSource || '', tried: d });
+    }
+    return out;
+  };
 }
 
 /* The rig's door to the update card: it writes the app's own state file and asks the card to

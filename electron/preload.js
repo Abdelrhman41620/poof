@@ -34,7 +34,8 @@ contextBridge.exposeInMainWorld('poof', {
   },
   apps: {
     scan: (opts) => ipcRenderer.invoke('apps:scan', opts),
-    icon: (p) => ipcRenderer.invoke('apps:icon', p)
+    icon: (p) => ipcRenderer.invoke('apps:icon', p),
+    iconDebug: (p) => ipcRenderer.invoke('apps:icon-debug', p)
   },
   plan: {
     build: (app, opts, apps) => ipcRenderer.invoke('plan:build', { app, opts, apps }),
