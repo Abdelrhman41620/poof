@@ -323,8 +323,10 @@ const MOTION_QUERY = (typeof matchMedia === 'function') ? matchMedia('(prefers-r
 let motionOff = false;
 let firstPaint = true;   // the screen drawn at boot is already there; it did not arrive
 
+let rigForceMotion = false;   // the rig photographs the motion even where this machine asks for none
+
 function motionEnabled() {
-  return !motionOff && !!(S.settings && S.settings.animations) && !(MOTION_QUERY && MOTION_QUERY.matches);
+  return rigForceMotion || (!motionOff && !!(S.settings && S.settings.animations) && !(MOTION_QUERY && MOTION_QUERY.matches));
 }
 
 function anim(node, frames, opts) {
@@ -3755,13 +3757,17 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
  * one moment, so the same transition can be photographed frame by frame. Rig and demo only. */
 if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
   window.__rigMotion = (view, t) => {
+    const wasForced = rigForceMotion;
+    const reduce = !!(MOTION_QUERY && MOTION_QUERY.matches);
+    const setting = !!(S.settings && S.settings.animations);
+    rigForceMotion = true;
     S.view = view;
     if (view.startsWith('library:')) S.cat = view.split(':')[1];
     renderRail();
     renderMain();
     const list = (document.getAnimations ? document.getAnimations() : []);
     list.forEach((a) => { try { a.pause(); a.currentTime = t; } catch (_) {} });
-    return { view, animations: list.length };
+    return { view, animations: list.length, reduceMotion: reduce, animationsSetting: setting, wasForced };
   };
 }
 

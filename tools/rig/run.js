@@ -187,8 +187,13 @@ async function main() {
       return;
     }
     const notice = pendingNotice;
-    if (!/\u0635\u0644\u0627\u062d\u064a\u0627\u062a|administrator rights/i.test(notice.text)) {
-      report.failures.push({ step: '00-whatsnew', error: 'the first-start notice does not say the build now runs with the rights it needs: ' + JSON.stringify(notice) });
+    // The notice has to be about the build it is announcing, not about an older one: it carries
+    // the running version, and it says something. Pinning a sentence here is what let a stale
+    // 4.8.2 story sit in front of 4.8.3.
+    const saysVersion = String(notice.text || '').indexOf(String(notice.version || '')) !== -1;
+    const words = String(notice.text || '').replace(String(notice.version || ''), '').replace(/POOF/gi, '').replace(/Got it/i, '').trim();
+    if (!saysVersion || words.length < 40) {
+      report.failures.push({ step: '00-whatsnew', error: 'the first-start notice does not describe the build it is announcing: ' + JSON.stringify(notice) });
     }
     await shot('00-whatsnew', 'the first start of a new build: one sentence about the rights it now has');
     const shut = await page.evaluate(() => { const b = document.getElementById('whatsnewOk'); if (!b) return false; b.click(); return true; }).catch(() => false);
@@ -318,11 +323,17 @@ async function main() {
           const t = i * 15;
           const r = await page.evaluate(([v, ms]) => (window.__rigMotion ? window.__rigMotion(v, ms) : null), [id, t]).catch(() => null);
           if (!r) throw new Error('the app has no way to hold a screen at a moment');
+          if (i === 0 && name === 'home') say('motion state: ' + JSON.stringify(r));
           await page.screenshot({ path: path.join(motionDir, name + '-' + String(i).padStart(2, '0') + '.png') });
           total++;
         }
       }
       say('motion: ' + total + ' frames over ' + views.length + ' screens');
+      // The later steps work on the program list, so the walk has to leave it where it found it.
+      await page.evaluate(() => { if (typeof window.setView === 'function') window.setView('library:all'); }).catch(() => {});
+      await page.waitForTimeout(700);
+      const backRows = await page.evaluate(() => document.querySelectorAll('.row').length).catch(() => 0);
+      say('motion: left the app on the list with ' + backRows + ' rows');
     } catch (e) { report.failures.push({ step: 'motion', error: String((e && e.message) || e) }); }
 
     try {
