@@ -1218,18 +1218,24 @@ async function main() {
     try {
       await view('sweep');
       await page.waitForTimeout(1200);
-      // He must not learn that protection is off by being refused: the sweep page says it first,
-      // with the two choices, and this frame is that page.
+      // The protection card he asked to be removed stays removed. What the sweep page still says
+      // about protection is the consequence, in the panel where he acts, and that is recorded
+      // here rather than assumed: the card is gone, the fact it carried is not lost.
       try {
         const strip = await page.evaluate(() => {
-          const s0 = document.querySelector('.decide-card');
-          if (!s0) return null;
-          return { text: (s0.textContent || '').trim().slice(0, 300), buttons: Array.from(s0.querySelectorAll('.btn')).map((b) => (b.textContent || '').trim()), off: s0.dataset.protection || '' };
+          const cards = document.querySelectorAll('.decide-card');
+          const main = document.querySelector('#main');
+          const text = main ? String(main.innerText || '') : '';
+          const m = text.match(/[^\n]*System Protection[^\n]*/);
+          return { cards: cards.length, line: m ? m[0].trim().slice(0, 200) : '', panel: !!document.querySelector('.detail') };
         }).catch(() => null);
-        say('protect strip: ' + JSON.stringify(strip));
-        if (!strip) report.failures.push({ step: '19b-protect-strip', error: 'the sweep page does not say, before he presses, that System Protection is off and what that costs' });
-        else if (strip.buttons.length < 2) report.failures.push({ step: '19b-protect-strip', error: 'the sweep page says protection is off but offers no choice: ' + JSON.stringify(strip.buttons) });
-        await shot('19c-protect-strip', 'the sweep page before he presses: protection is off, what that means, and the two choices');
+        say('protection card: ' + JSON.stringify(strip));
+        if (!strip) report.failures.push({ step: '19b-protect-strip', error: 'the sweep page could not be read at all' });
+        else {
+          if (strip.cards) report.failures.push({ step: '19b-protect-strip', error: 'the sweep page draws the System Protection card he asked to be removed' });
+          if (!strip.line) report.notes.push('the sweep page says nothing about System Protection now: the consequence line is gone with the card');
+        }
+        await shot('19c-protect-strip', 'the sweep page with the protection card gone');
       } catch (e) { report.failures.push({ step: '19b-protect-strip', error: String((e && e.message) || e) }); }
       const tiles = await page.evaluate(async () => {
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -2891,33 +2897,56 @@ async function main() {
         b.click();
         return true;
       });
-      await page.waitForTimeout(3000);
+      // The plan takes as long as it takes; a dialog read while it is still preparing has no
+      // foot and no rows, and measuring that would prove nothing either way.
+      let ready = false;
+      for (let i = 0; i < 240 && !ready; i++) {
+        await page.waitForTimeout(500);
+        ready = await page.evaluate(() => {
+          const on = !!(document.getElementById('scrim') && document.getElementById('scrim').classList.contains('on'));
+          const foot = document.querySelectorAll('#mFoot .btn').length;
+          const body = document.querySelector('#mBody');
+          const built = !!(body && (body.querySelector('.tot') || body.querySelector('.sec') || body.querySelector('.plog')));
+          return on && foot > 0 && built;
+        });
+      }
+      if (!ready) report.failures.push({ step: '40-classes', error: 'the review dialog was still preparing after 120 seconds, so nothing in it could be measured' });
       const dlg = await page.evaluate(() => {
-        const rows = Array.from(document.querySelectorAll('.del-row'));
-        const paths = rows.map((r) => ((r.querySelector('.nmx small') || {}).textContent || '').trim()).filter(Boolean);
         const cut = [];
-        for (const r of rows) {
-          for (const e of r.querySelectorAll('.nmx b, .nmx small')) {
-            const txt = (e.textContent || '').slice(0, 40);
-            if (e.scrollWidth > e.clientWidth + 1) cut.push('across: ' + txt);
-            if (e.scrollHeight > e.clientHeight + 1) cut.push('down: ' + txt);
-          }
+        const where = [];
+        // Every place the dialog names a file, a folder or a program: the file list, the plan
+        // rows, the section headings and the title's own name.
+        for (const e of document.querySelectorAll('.del-row .nmx b, .del-row .nmx small, #mBody .item .txt, #mBody .sec h4, #mTitle .name, #mBody .plog')) {
+          const txt = (e.textContent || '').trim().slice(0, 40);
+          if (!txt) continue;
+          if (e.scrollWidth > e.clientWidth + 1) cut.push('across: ' + txt);
+          if (e.scrollHeight > e.clientHeight + 1) cut.push('down: ' + txt);
         }
-        const dup = paths.filter((p, i) => paths.indexOf(p) !== i);
-        return { opened: true, rows: rows.length, cut: cut.slice(0, 8), dup: dup.slice(0, 8), title: ((document.getElementById('mTitle') || {}).textContent || '').trim() };
+        const paths = [];
+        for (const e of document.querySelectorAll('.del-row .nmx small, #mBody .item .txt, #mBody .sec h4')) {
+          const t2 = (e.textContent || '').trim();
+          if (t2) paths.push(t2);
+        }
+        const dup = paths.filter((x, i) => paths.indexOf(x) !== i);
+        return {
+          rows: document.querySelectorAll('.del-row, #mBody .item').length,
+          cut: cut.slice(0, 8), dup: dup.slice(0, 8),
+          title: ((document.getElementById('mTitle') || {}).textContent || '').trim().slice(0, 60)
+        };
       });
       cls.dialog = Object.assign({ pressed: opened }, dlg);
       say('delete dialog: ' + JSON.stringify(cls.dialog));
       if (!opened) report.failures.push({ step: '40-classes', error: 'the Remove button never opened the review dialog' });
-      if (dlg.cut.length) report.failures.push({ step: '40-classes', error: 'the delete dialog cuts a name or a path: ' + JSON.stringify(dlg.cut) });
-      if (dlg.dup.length) report.failures.push({ step: '40-classes', error: 'the delete dialog lists one path twice: ' + JSON.stringify(dlg.dup) });
+      if (dlg.cut.length) report.failures.push({ step: '40-classes', error: 'the review dialog cuts a name or a path: ' + JSON.stringify(dlg.cut) });
+      if (dlg.dup.length) report.failures.push({ step: '40-classes', error: 'the review dialog lists one path twice: ' + JSON.stringify(dlg.dup) });
+      if (ready && !dlg.rows) report.notes.push('the review dialog had no rows to measure on this runner (the first program had nothing removable)');
       await shot('40-delete-dialog', 'the review dialog: the whole name and the whole path, nothing cut');
       for (let i = 0; i < 8; i++) {
         const on = await page.evaluate(() => !!(document.getElementById('scrim') && document.getElementById('scrim').classList.contains('on')));
         if (!on) break;
         await page.evaluate(() => {
           const b = Array.from(document.querySelectorAll('#mFoot .btn, #mClose'))
-            .find((x) => /cancel|close|i understand|got it|done|إلغاء|إغلاق|تمام|فهمت/i.test(x.textContent || ''));
+            .find((x) => /cancel|close|leave it|i understand|got it|done|إلغاء|إغلاق|سيبه|تمام|فهمت/i.test(x.textContent || ''));
           if (b) b.click();
         });
         await page.waitForTimeout(300);
@@ -2999,15 +3028,35 @@ async function main() {
         modal: !!(document.getElementById('scrim') && document.getElementById('scrim').classList.contains('on')),
         title: ((document.getElementById('mTitle') || {}).textContent || '').trim()
       }));
+      // The same item listed twice, decided by the item's own identity and never by the words a
+      // row happens to show: two installs of one program, or two reports of two removals, are
+      // not duplicates, and a check that counts text fails on them while missing the real thing.
       const dupes = () => page.evaluate(() => {
-        const out = {};
-        for (const r of document.querySelectorAll('.rows .row, .tool-rows .trow, .br-row, .sweep-list .sw-row')) {
-          const nm = r.querySelector('.nm-txt b, .txt b, .br-name, .sw-name');
-          const key = ((nm ? nm.textContent : '') || (r.textContent || '')).trim().slice(0, 70);
-          if (!key) continue;
-          out[key] = (out[key] || 0) + 1;
+        const dup = (arr, key) => {
+          const seen = {};
+          const out = [];
+          for (const x of arr || []) {
+            const k = String((key(x) === undefined || key(x) === null) ? '' : key(x)).trim();
+            if (!k) continue;
+            if (seen[k] && out.indexOf(k) === -1) out.push(k);
+            seen[k] = 1;
+          }
+          return out;
+        };
+        const v = S.view || '';
+        if (v.indexOf('library:') === 0) {
+          const byId = dup(S.apps, (a) => a.id).map((k) => 'same id twice: ' + k);
+          const byPlace = dup(S.apps.filter((a) => a.path || a.installPath || a.location), (a) => (a.name || '') + ' @ ' + (a.path || a.installPath || a.location)).map((k) => 'same program in the same place: ' + k);
+          return byId.concat(byPlace);
         }
-        return Object.keys(out).filter((k) => out[k] > 1).map((k) => k + ' x' + out[k]);
+        if (v === 'quarantine') return dup(S.tools.quarantine, (b) => b.id).map((k) => 'quarantine listed twice: ' + k);
+        if (v === 'reports') return dup(S.reports, (r) => r.id || r.file || r.name).map((k) => 'report listed twice: ' + k);
+        if (v.indexOf('tool:') === 0) {
+          const kind = v.split(':')[1];
+          const items = (S.tools && S.tools[kind]) || [];
+          return dup(items, (i) => i.key || i.id || ((i.name || '') + '|' + (i.command || i.path || ''))).map((k) => 'listed twice: ' + k);
+        }
+        return [];
       });
       const shut = async () => {
         for (let i = 0; i < 8; i++) {

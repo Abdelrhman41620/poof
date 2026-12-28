@@ -530,6 +530,11 @@ body { display: flex; flex-direction: column; overflow: hidden; }
   overflow-y: auto;
 }
 
+/* A card is never squeezed to make the list fit. The hero lost its height to the list's minimum
+   once already: the ring was cut in half and its button hung outside the card, which is the same
+   defect he photographed on another card. The page scrolls instead. */
+.sweep-wrap > *:not(.sweep-list) { flex-shrink: 0; }
+
 .hero {
   position: relative; overflow: hidden; border-radius: 18px; padding: 20px 22px;
   background:
