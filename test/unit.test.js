@@ -503,7 +503,9 @@ test('the finished screen counts the rows it shows, not just the files among the
   // The screen in his ad: four folders removed, three registry keys and a startup entry beside
   // them, eight rows all marked removed, and a card over them that said 4.
   const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
-  const m = /\nfunction removedTotals\(results\) \{[\s\S]*?\n\}\n/.exec(src);
+  // Windows checks the file out with CRLF, so the pattern has to allow the carriage returns:
+  // matching only \n found nothing on the runner while passing here.
+  const m = /\r?\nfunction removedTotals\(results\) \{[\s\S]*?\r?\n\}\r?\n/.exec(src);
   assert.ok(m, 'removedTotals is not in the window source');
   const totals = new Function(m[0] + '; return removedTotals;')();
 
