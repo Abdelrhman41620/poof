@@ -138,6 +138,15 @@ function fmtBytes(n) {
   while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }
   return (i === 0 ? x : x.toFixed(x < 10 ? 1 : 0)) + ' ' + u[i];
 }
+/* The download on the site is measured in decimal megabytes - 82.00 MB for 81,995,936 bytes -
+ * so the update card says the same number, not 78 MB for the same file. A person comparing the
+ * two numbers should not have to work out which one is lying. */
+function fmtDownload(n) {
+  const v = Number(n) || 0;
+  if (!v) return '—';
+  if (v < 1e6) return fmtBytes(v);
+  return (v / 1e6).toFixed(2) + ' ' + t('MB');
+}
 /* A size that is zero is a size, not a missing number: "0 B" says what was measured, where a
  * dash reads as something that failed. */
 function fmtSize(n) {
@@ -1328,7 +1337,7 @@ function offerInstaller(why) {
   if (!refs) return;
   const state = S.update.state || {};
   const size = Number(state.assetSize || (state.asset && state.asset.size) || 0);
-  refs.line.textContent = t('The installer did not download: {why}. It is {size}.', { why: why || '', size: size ? fmtBytes(size) : '' });
+  refs.line.textContent = t('The installer did not download: {why}. It is {size}.', { why: why || '', size: size ? fmtDownload(size) : '' });
   refs.pb.style.display = 'none';
   refs.meta.style.display = 'none';
   refs.go.textContent = t('Try the download again');
@@ -2671,7 +2680,7 @@ function renderSettings(main) {
     const size = stored ? stored.size : (upd.assetSize || upd.size || 0);
     const what = t('installer');
     updCard.appendChild(row(t('POOF ') + (upd.latestVersion || '') + ' ' + t('is available'),
-      t('you have ') + (S.version || '') + ' · ' + what + (size ? ' · ' + (stored ? t('already downloaded') : t('downloads ') + fmtBytes(size)) : ''), install));
+      t('you have ') + (S.version || '') + ' · ' + what + (size ? ' · ' + (stored ? t('already downloaded') : t('downloads ') + fmtDownload(size)) : ''), install));
   } else {
     updCard.appendChild(row(t('You are on the latest version'), upd.lastCheckedAt ? t('last checked ') + new Date(upd.lastCheckedAt).toLocaleTimeString() : t('not checked yet'), checkBtn));
   }
