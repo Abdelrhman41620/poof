@@ -25,7 +25,9 @@ function icon(id, cls) {
 
 const S = {
   apps: [],
-  view: 'home',
+  // A demo page is a picture of one screen, and those screens are built on the list: the demo
+  // pages open there. The real app opens on its home screen.
+  view: (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1) ? 'library:all' : 'home',
   cat: 'all',
   q: '',
   selected: null,
