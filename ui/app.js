@@ -398,6 +398,34 @@ function bootMotion() {
   } catch (_) { done(); }
 }
 
+/* Play the opening again, on request: the same animation the first launch plays, once through,
+ * then back to the screen he was on. It is a playback, not a state change - the first-launch flag
+ * is not touched, so ordinary launches still go straight to the home screen. */
+let replaying = false;
+async function replayWelcome() {
+  if (replaying) return;
+  replaying = true;
+  const back = S.view;
+  const backCat = S.cat;
+  const backScroll = S.libScroll;
+  try {
+    S.view = 'home';
+    renderRail();
+    renderMain();
+    renderDetail();
+    bootMotion();
+    await new Promise((r) => setTimeout(r, motionEnabled() ? 1900 : 260));
+  } finally {
+    S.view = back;
+    S.cat = backCat;
+    S.libScroll = backScroll;
+    renderRail();
+    renderMain();
+    renderDetail();
+    replaying = false;
+  }
+}
+
 function renderHome(main) {
   const wrap = el('div', 'welcome');
   wrap.appendChild(el('h1', '', t('Welcome.')));
@@ -2780,6 +2808,15 @@ function renderSettings(main) {
     row(t('Animations'), t('Motion on lists, panels and progress'), sw('animations', (on) => document.body.classList.toggle('no-anim', !on))),
     row(t('Sound'), t('A quiet click on a press, two notes on a switch, and a chime when a scan or a clean finishes'),
       sw('sound', (on) => { if (window.sfx) sfx.setEnabled(on); })),
+    row(t('The welcome screen'), t('Plays the opening the first launch plays, once, and brings you back here. It does not turn it back on for normal starts.'),
+      (() => {
+        const b = el('button', 'btn');
+        b.id = 'replayWelcome';
+        b.appendChild(icon('i-spark'));
+        b.appendChild(el('span', '', t('Play it again')));
+        b.onclick = () => { replayWelcome(); };
+        return b;
+      })()),
     row(t('Start with Windows'), t('Open POOF minimised to the tray'), sw('startWithWindows')),
     row(t('Tray icon'), t('Keep running in the notification area'), sw('tray'))
   ]);
@@ -3976,7 +4013,7 @@ function showWhatsNew(version) {
   box.hidden = false;
   const txt = el('div', 'txt');
   txt.appendChild(el('b', '', t('POOF {v}', { v: version })));
-  txt.appendChild(el('span', '', t('The line that used to sit in the window about Valorant or the Riot client is gone: if something you ask for cannot run while the game is open, POOF says so in that action\'s own window, at the moment you ask. The window also opens to the size of your screen now, never taller or wider than the desktop, and the rail scrolls so the bottom of it is always reachable on a small laptop.')));;
+  txt.appendChild(el('span', '', t('The line that used to sit in the window about Valorant or the Riot client is gone: if something you ask for cannot run while the game is open, POOF says so in that action\'s own window, at the moment you ask. The window opens to the size of your screen now, never taller or wider than the desktop, and the rail scrolls so the bottom of it is always reachable on a small laptop. The welcome screen still plays on the first launch only, and Settings has a control that plays it again whenever you want to see it.')));;
   box.appendChild(txt);
   const ok = el('button', 'btn primary');
   ok.id = 'whatsnewOk';

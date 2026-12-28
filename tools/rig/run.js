@@ -2177,6 +2177,56 @@ async function main() {
       await shot('27-guard-strip-gone', 'the window with nothing said about the anti-cheat state: it only appears when an action is refused');
     } catch (e) { report.failures.push({ step: '27-guard-strip', error: String((e && e.message) || e) }); }
 
+    // The welcome screen plays on the first launch only, so a person who has already launched
+    // POOF never sees it again. The Settings control plays it on demand: this presses it, watches
+    // the opening appear, and checks that it comes back to Settings and that the first-launch
+    // flag is exactly what it was.
+    try {
+      await view('settings');
+      await page.waitForTimeout(500);
+      const before = await page.evaluate(async () => {
+        const api = window.poof || window.__mock;
+        const st = api && api.settings && api.settings.get ? await api.settings.get() : null;
+        const btn = document.getElementById('replayWelcome');
+        return { welcomed: st ? st.welcomed : null, button: !!btn, label: btn ? (btn.textContent || '').trim() : '' };
+      });
+      say('welcome replay, before: ' + JSON.stringify(before));
+      if (!before.button) report.failures.push({ step: '36b-welcome-replay', error: 'Settings has no control to play the welcome screen again' });
+      else {
+        const seen = await page.evaluate(async () => {
+          const btn = document.getElementById('replayWelcome');
+          btn.click();
+          // The opening has to be on screen with the welcome in it, not a blank frame.
+          const started = Date.now();
+          let shot = null;
+          while (Date.now() - started < 1200) {
+            const h1 = document.querySelector('.welcome h1');
+            const dot = document.querySelector('.boot-dot');
+            if (h1 || dot) { shot = { welcome: !!h1, dot: !!dot, at: Date.now() - started }; break; }
+            await new Promise((r) => setTimeout(r, 40));
+          }
+          return shot;
+        }).catch(() => null);
+        say('welcome replay, playing: ' + JSON.stringify(seen));
+        if (!seen) report.failures.push({ step: '36b-welcome-replay', error: 'pressing Play it again showed no welcome screen and no opening' });
+        await page.waitForTimeout(2600);
+        const after = await page.evaluate(async () => {
+          const api = window.poof || window.__mock;
+          const st = api && api.settings && api.settings.get ? await api.settings.get() : null;
+          return {
+            welcomed: st ? st.welcomed : null,
+            backOnSettings: !!document.querySelector('.settings'),
+            welcomeOnScreen: !!document.querySelector('.welcome h1')
+          };
+        });
+        say('welcome replay, after: ' + JSON.stringify(after));
+        if (!after.backOnSettings) report.failures.push({ step: '36b-welcome-replay', error: 'the replay did not come back to Settings: ' + JSON.stringify(after) });
+        if (after.welcomeOnScreen) report.failures.push({ step: '36b-welcome-replay', error: 'the welcome screen stayed on after the replay: ' + JSON.stringify(after) });
+        if (before.welcomed !== after.welcomed) report.failures.push({ step: '36b-welcome-replay', error: 'playing the welcome changed the first-launch flag: ' + JSON.stringify({ before: before.welcomed, after: after.welcomed }) });
+      }
+      await shot('36b-welcome-replay', 'Settings with the control that plays the opening again');
+    } catch (e) { report.failures.push({ step: '36b-welcome-replay', error: String((e && e.message) || e) }); }
+
     // The window has to fit the screen it opens on, and nothing may sit below the visible edge
     // with no way to reach it. He photographed a window taller than his display, with Settings
     // off the bottom. This reads the real window at more than one size, including a small laptop,
