@@ -2324,6 +2324,45 @@ async function main() {
           } : null
         };
       });
+      // The motion stops when it is told to: the Animations switch off, and Windows' own
+      // "show fewer animations". A pulse that keeps going is a promise to him broken quietly.
+      const dotAnim = () => page.evaluate(() => {
+        const i = document.querySelector('#adminPill i');
+        if (!i) return null;
+        const cs = getComputedStyle(i);
+        return { name: cs.animationName, duration: cs.animationDuration, iter: cs.animationIterationCount };
+      });
+      const animSwitch = (want) => page.evaluate((on) => {
+        const card = Array.from(document.querySelectorAll('.set-card')).find((c) => /^animations/i.test((c.textContent || '').trim()));
+        const sw = card ? card.querySelector('button.switch') : null;
+        if (!sw) return null;
+        const isOn = sw.classList.contains('on');
+        if (isOn !== on) sw.click();
+        return { was: isOn, now: sw.classList.contains('on') };
+      }, want);
+      await view('settings');
+      await page.waitForTimeout(600);
+      const onState = await dotAnim();
+      const switchedOff = await animSwitch(false);
+      await page.waitForTimeout(900);
+      const offState = await dotAnim();
+      const switchedOn = await animSwitch(true);
+      await page.waitForTimeout(900);
+      const backOn = await dotAnim();
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.waitForTimeout(600);
+      const reduced = await dotAnim();
+      await page.emulateMedia({ reducedMotion: null });
+      await page.waitForTimeout(400);
+      say('dot motion: on ' + JSON.stringify(onState) + ' switchOff ' + JSON.stringify({ switchedOff, offState }) + ' switchOn ' + JSON.stringify({ switchedOn, backOn }) + ' reduced ' + JSON.stringify(reduced));
+      if (!onState || onState.name !== 'alive') report.failures.push({ step: '36c-titlebar-dot', error: 'the dot is not breathing when it should be: ' + JSON.stringify(onState) });
+      if (!switchedOff) report.failures.push({ step: '36c-titlebar-dot', error: 'the Animations switch could not be found to turn off' });
+      else if (!offState || offState.name !== 'none') report.failures.push({ step: '36c-titlebar-dot', error: 'with Animations off the dot still animates: ' + JSON.stringify(offState) });
+      if (switchedOn && (!backOn || backOn.name !== 'alive')) report.failures.push({ step: '36c-titlebar-dot', error: 'turning Animations back on did not bring the pulse back: ' + JSON.stringify(backOn) });
+      if (!reduced || reduced.name !== 'none') report.failures.push({ step: '36c-titlebar-dot', error: 'with Windows reduced motion on the dot still animates: ' + JSON.stringify(reduced) });
+      await shot('36c-dot-motion', 'the dot after the Animations switch was turned off and on again');
+      await view('home');
+      await page.waitForTimeout(500);
       for (const v of ['home', 'library:all', 'settings', 'sweep']) {
         await view(v);
         await page.waitForTimeout(400);
