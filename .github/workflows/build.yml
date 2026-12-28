@@ -183,28 +183,14 @@ jobs:
           $failed = $json.checks | Where-Object { -not $_.ok }
           if ($failed) { throw "selftest failed: $($failed | ConvertTo-Json -Compress)" }
 
-      - name: Build the small app update
+      - name: Prove the installed layout the update writes into
         shell: pwsh
         run: |
-          # stage\appstage is the app itself, assembled by tools/stage-app.js from the same list
-          # electron-builder packaged. Zipping the staged tree rather than the checkout is what
-          # keeps the update and the installer from drifting apart.
+          # The app zip that used to be built here is retired: the updater takes the installer and
+          # nothing else, so a zip would be a file no code reads and a line in SHA256SUMS that no
+          # release carries. What still matters is the layout, because the installed app keeps its
+          # versions side by side and the launcher starts the one the pointer names.
           $v = "${{ steps.ver.outputs.version }}"
-          $stage = "stage\appstage"
-          if (-not (Test-Path $stage)) { throw "the app was never staged: run npm run stage first" }
-          $zip = "build\POOF-App-$v.zip"
-          if (Test-Path $zip) { Remove-Item $zip -Force }
-          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
-          $size = (Get-Item $zip).Length
-          Write-Host "app update: $zip $size bytes"
-          if ($size -gt 25MB) { throw "the app update is $size bytes, larger than an app update should be" }
-          # It must actually unpack and contain what POOF needs to start.
-          $check = "build\appcheck"
-          Remove-Item -Recurse -Force $check -ErrorAction SilentlyContinue
-          Expand-Archive -Path $zip -DestinationPath $check -Force
-          foreach ($f in @("electron\main.js", "core\update.js", "core\ps.js", "ui\index.html", "ui\i18n.js", "ui\style.css", "ps\signature.ps1", "ps\admin.ps1", "package.json")) {
-            if (-not (Test-Path (Join-Path $check $f))) { throw "the app update is missing $f" }
-          }
           # The installed layout: resources\app is the launcher, and the app itself lives under
           # versions\<version>. An update writes a version folder and flips the pointer, so if this
           # layout is wrong the in-app update has nowhere safe to write.
@@ -224,10 +210,11 @@ jobs:
       - name: Hash the tested artifacts
         shell: pwsh
         run: |
+          # One file: the installer. A sum for a file the release does not carry is a trap for
+          # anyone checking hashes, so the retired app zip is not listed.
           $exe = Get-ChildItem build\POOF-Setup-*.exe | Select-Object -First 1
-          $zip = Get-ChildItem build\POOF-App-*.zip | Select-Object -First 1
           $lines = @()
-          foreach ($f in @($exe, $zip)) {
+          foreach ($f in @($exe)) {
             if (-not $f) { continue }
             $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
             $lines += "$hash  $($f.Name)"
@@ -241,7 +228,6 @@ jobs:
           name: poof-windows
           path: |
             build/POOF-Setup-*.exe
-            build/POOF-App-*.zip
             build/SHA256SUMS.txt
 
       - name: Publish the tested installer as a release asset

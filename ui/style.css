@@ -406,6 +406,20 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .plog .r { color: var(--bad); }
 
 /* ---------- tables (tools) ---------- */
+/* The Startup page opens with two answers: what a row is, and what the switch does to it.
+ * The class was in the markup with no rule behind it, so both answers ran together under the
+ * subtitle as one wall of text. Each answer is a labelled block with its own space now. */
+.tool-explain {
+  margin: 12px 10px 2px; padding: 13px 15px; border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035); border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.tool-explain b { display: block; font-size: 11.6px; font-weight: 650; color: var(--text); margin: 0 0 5px; }
+.tool-explain div { color: var(--muted); font-size: 11.4px; line-height: 1.62; margin: 0 0 14px; }
+.tool-explain div:last-child { margin-bottom: 0; }
+/* A note under a row or inside a dialog: quieter than the thing it explains, never a paragraph
+ * at the same weight as the row above it. */
+.hint { color: #8e87a8; font-size: 11px; line-height: 1.55; padding: 4px 2px 2px; }
+
 .tool-rows { flex: 1; overflow: auto; padding: 0 10px 12px; }
 .trow {
   display: flex; align-items: center; gap: 14px;
@@ -532,7 +546,8 @@ body.scrolling .plog .l { animation: none !important; }
 /* A path is Latin text and keeps its own order wherever it sits; the note beside it is a word
    in the language on screen and must not drag the path around with it. */
 .kv .locpath { unicode-bidi: plaintext; }
-.kv .locnote { display: block; color: #8e87a8; margin-top: 2px; }
+.kv .locnote,
+.kv .locnone { display: block; color: #8e87a8; margin-top: 2px; }
 /* The line under the three numbers while they are the recorded figures rather than the plan's. */
 .stats-note { color: #7e7899; font-size: 10.5px; margin: -4px 0 10px; }
 .kv b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }

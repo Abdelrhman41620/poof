@@ -412,11 +412,30 @@ async function main() {
         await view(id);
         if (id === 'tool:startup') {
           // The page has to explain itself: what a row is, and what the switch does to it.
+          // Measured, not assumed: the explainer had a class and no rule behind it, so its two
+          // answers sat on top of the subtitle and on each other. The gaps are the check now.
           const ex = await page.evaluate(() => {
             const b = document.getElementById('startupExplainer');
-            return b ? { text: (b.textContent || '').trim(), blocks: b.children.length } : null;
+            if (!b) return null;
+            const kids = Array.from(b.children);
+            const box = (n) => n.getBoundingClientRect();
+            const sub = document.querySelector('.main-head p');
+            const cs = kids[1] ? getComputedStyle(kids[1]) : null;
+            return {
+              text: (b.textContent || '').trim(),
+              blocks: kids.length,
+              headToFirst: sub && kids[0] ? Math.round(box(kids[0]).top - box(sub).bottom) : null,
+              headingToPara: kids[1] ? Math.round(box(kids[1]).top - box(kids[0]).bottom) : null,
+              paraToHeading: kids[2] ? Math.round(box(kids[2]).top - box(kids[1]).bottom) : null,
+              line: cs ? cs.lineHeight + '/' + cs.fontSize : ''
+            };
           }).catch(() => null);
           say('startup explainer: ' + JSON.stringify(ex));
+          if (ex) {
+            if (ex.headToFirst !== null && ex.headToFirst < 8) report.failures.push({ step: '04-startup', error: 'the explainer starts ' + ex.headToFirst + 'px under the subtitle, so it reads as part of it: ' + JSON.stringify(ex) });
+            if (ex.headingToPara !== null && ex.headingToPara < 3) report.failures.push({ step: '04-startup', error: 'a heading sits ' + ex.headingToPara + 'px above its own paragraph: ' + JSON.stringify(ex) });
+            if (ex.paraToHeading !== null && ex.paraToHeading < 8) report.failures.push({ step: '04-startup', error: 'the second heading sits ' + ex.paraToHeading + 'px under the paragraph above it, so the two answers read as one: ' + JSON.stringify(ex) });
+          }
           if (!ex || ex.blocks < 4 || ex.text.length < 80) {
             report.failures.push({ step: '04-startup', error: 'the Startup page does not explain what a row is and what turning it off does: ' + JSON.stringify(ex) });
           }
