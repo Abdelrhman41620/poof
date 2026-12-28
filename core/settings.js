@@ -10,7 +10,6 @@ const DEFAULTS = {
   languageChosen: false,
   animations: true,
   sound: true,
-  welcomed: false,
   deleteMode: 'quarantine7',
   restorePoint: true,
   registryBackup: true,

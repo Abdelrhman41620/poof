@@ -1122,35 +1122,13 @@ test('identity: the same record always resolves the same way, and two programs n
   assert.equal(snap.keyPath, a.keyPath);
 });
 
-test('the welcome plays once, and an update is not a first launch', () => {
-  // His rule: the welcome is the first launch after install, every launch after that goes
-  // straight to the home screen, and a new version does not bring it back.
-  const paths = require('../core/paths');
-  const file = path.join(paths.base, 'settings.json');
-  const kept = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
-  const fresh = () => {
-    delete require.cache[require.resolve('../core/settings')];
-    return require('../core/settings');
-  };
-  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
-  try {
-    fs.mkdirSync(paths.base, { recursive: true });
-
-    // First launch: the flag is off, so the opening plays.
-    fs.writeFileSync(file, JSON.stringify({ lastVersion: '4.8.2' }), 'utf8');
-    assert.equal(fresh().get().welcomed, false, 'a fresh install must welcome');
-
-    // He sees it, so it is stored, and it is still stored when the app starts again.
-    fresh().set({ welcomed: true });
-    assert.equal(read().welcomed, true, 'the flag has to survive a restart');
-    assert.equal(fresh().get().welcomed, true, 'a second start must not welcome again');
-
-    // A new version arrives. The flag is not keyed to a version, so the welcome stays seen.
-    fresh().set({ lastVersion: '4.8.3' });
-    assert.equal(read().welcomed, true, 'an update must not replay the welcome');
-    assert.equal(read().lastVersion, '4.8.3', 'and the version still moves, for the notice');
-  } finally {
-    if (kept === null) { try { fs.unlinkSync(file); } catch (_) {} } else { fs.writeFileSync(file, kept, 'utf8'); }
-    delete require.cache[require.resolve('../core/settings')];
-  }
+test('the welcome screen is not a stored state: nothing about it is written to settings', () => {
+  // It played once after install for a while, and a first launch that happened during a broken
+  // update meant he never saw it. He asked for it on every launch, so there is no flag to store
+  // and nothing for an update to reset.
+  const settings = fs.readFileSync(path.join(__dirname, '..', 'core', 'settings.js'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
+  assert.ok(!/welcomed/.test(settings), 'settings must not carry a welcome flag');
+  assert.ok(!/welcomed/.test(app), 'the window must not read or write a welcome flag');
+  assert.ok(/if \(S\.view === 'home'\) bootMotion\(\);/.test(app), 'the opening plays on every launch');
 });
