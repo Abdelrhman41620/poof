@@ -273,6 +273,28 @@ async function main() {
     // leave the page, come back, and it was on again. This walks that exact sequence and then
     // asks Windows itself, which is the only opinion that counts.
     try {
+      const cp = require('child_process');
+      const ps = (cmd) => {
+        try { return cp.execFileSync('powershell.exe', ['-NoProfile', '-Command', cmd], { encoding: 'utf8', timeout: 30000 }).trim(); }
+        catch (e) { return 'ERR ' + String((e && e.message) || e); }
+      };
+      // A startup entry lives in one of five Run keys, and which one is the entry's business:
+      // Azure Arc's is machine-wide. This check used to read HKCU only, so it passed while
+      // looking at a key the entry was never in, and failed when the entry was put back where
+      // it belongs. It now reads every Run key and remembers the one that actually holds it.
+      const RUN_KEYS = [
+        'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run',
+        'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run',
+        'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce',
+        'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run',
+        'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce'
+      ];
+      const q = (v) => String(v).replace(/'/g, "''");
+      // One PowerShell call answers "which keys hold this name", so five keys cost one process.
+      const holders = (name) => {
+        const r = ps("$n='" + q(name) + "'; $out=@(); foreach ($k in @(" + RUN_KEYS.map((k) => "'" + k + "'").join(',') + ")) { $v=(Get-ItemProperty $k -Name $n -ErrorAction SilentlyContinue).$n; if ($null -ne $v -and [string]$v -ne '') { $out += $k } }; ($out -join '|')");
+        return /^ERR/.test(r) ? [] : r.split('|').map((x) => x.trim()).filter(Boolean);
+      };
       await view('tool:startup');
       await page.waitForTimeout(1200);
       const before = await page.evaluate(() => Array.from(document.querySelectorAll('.trow')).map((r) => {
@@ -288,6 +310,9 @@ async function main() {
       if (!pick) {
         report.failures.push({ step: '04b-startup-persists', error: 'the Startup page shows no entry to switch off, so nothing about a switch was proven: ' + JSON.stringify(before.slice(0, 5)) });
       } else {
+        const home = holders(pick.name);
+        say('startup value before: ' + JSON.stringify({ name: pick.name, in: home }));
+        if (!home.length) report.failures.push({ step: '04b-startup-persists', error: 'no Run key holds ' + pick.name + ', so the switch was never exercised against a real value' });
         const turned = await page.evaluate(async (name) => {
           const rows = Array.from(document.querySelectorAll('.trow'));
           const row = rows.find((r) => ((r.querySelector('.txt b') || {}).textContent || '').trim() === name);
@@ -315,16 +340,12 @@ async function main() {
         say('startup after leaving and coming back: ' + JSON.stringify({ turned, after }));
         if (!turned.pressed) report.failures.push({ step: '04b-startup-persists', error: 'the row had no switch to press: ' + pick.name });
         if (after.found && after.on) report.failures.push({ step: '04b-startup-persists', error: 'the switch is back on after leaving the page and returning, which is what he filmed: ' + JSON.stringify(after) });
-        // Windows itself: the value must be gone from the Run key, and the store must hold it.
-        const cp = require('child_process');
-        const ps = (cmd) => {
-          try { return cp.execFileSync('powershell.exe', ['-NoProfile', '-Command', cmd], { encoding: 'utf8', timeout: 30000 }).trim(); }
-          catch (e) { return 'ERR ' + String((e && e.message) || e); }
-        };
-        const live = ps("(Get-ItemProperty 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run' -Name '" + pick.name.replace(/'/g, "''") + "' -ErrorAction SilentlyContinue).'" + pick.name.replace(/'/g, "''") + "'");
+        // Windows itself: the value must be gone from the key that held it, and the store must
+        // hold it. Every Run key is read, so a value left behind in another one is not missed.
+        const stillIn = holders(pick.name);
         const stored = ps("Get-ChildItem 'HKCU:\\Software\\POOF\\DisabledStartup' -ErrorAction SilentlyContinue | Measure-Object | Select-Object -ExpandProperty Count");
-        say('startup windows says: ' + JSON.stringify({ runValue: live, storeRecords: stored, name: pick.name }));
-        if (live && !/^ERR/.test(live) && live.length) report.failures.push({ step: '04b-startup-persists', error: 'the app says it is off but the value is still in the Run key: ' + JSON.stringify(live) });
+        say('startup windows says: ' + JSON.stringify({ home, stillIn, storeRecords: stored, name: pick.name }));
+        if (stillIn.length) report.failures.push({ step: '04b-startup-persists', error: 'the app says it is off but the value is still in ' + stillIn.join(', ') });
         // Put it back, and prove it comes back exactly once.
         const back = await page.evaluate(async (name) => {
           const rows = Array.from(document.querySelectorAll('.trow'));
@@ -336,12 +357,15 @@ async function main() {
           return { pressed: true, state: sw.dataset.state };
         }, pick.name);
         await page.waitForTimeout(1500);
-        const restored = ps("(Get-ItemProperty 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run' -Name '" + pick.name.replace(/'/g, "''") + "' -ErrorAction SilentlyContinue).'" + pick.name.replace(/'/g, "''") + "'");
-        const dupes = ps("(Get-Item 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run').GetValueNames() | Where-Object { $_ -eq '" + pick.name.replace(/'/g, "''") + "' } | Measure-Object | Select-Object -ExpandProperty Count");
+        const nowIn = holders(pick.name);
+        const restored = home.length > 0 && home.every((k) => nowIn.includes(k));
+        const dupes = ps(RUN_KEYS.map((k) => "(Get-Item '" + k + "' -ErrorAction SilentlyContinue).GetValueNames()").join(' + ') + " | Where-Object { $_ -eq '" + q(pick.name) + "' } | Measure-Object | Select-Object -ExpandProperty Count");
         const said = await page.evaluate(() => ((document.getElementById('toast') || {}).textContent || '').trim());
-        say('startup put back: ' + JSON.stringify({ back, restored, copies: dupes, appSaid: said }));
-        if (!restored) report.failures.push({ step: '04b-startup-persists', error: 'turning it back on did not put the value back in the Run key: ' + JSON.stringify({ back, restored, appSaid: said }) });
-        if (String(dupes).trim() !== '1') report.failures.push({ step: '04b-startup-persists', error: 'turning it back on left ' + dupes + ' copies of the value instead of one' });
+        say('startup put back: ' + JSON.stringify({ back, home, nowIn, copies: dupes, appSaid: said }));
+        // Restored means back in the key it came out of. A value that reappears in a different
+        // hive is not the entry coming back, so the exact key is compared, not just "somewhere".
+        if (!restored) report.failures.push({ step: '04b-startup-persists', error: 'turning it back on did not put the value back where it was: ' + JSON.stringify({ home, nowIn, appSaid: said }) });
+        if (String(dupes).trim() !== '1') report.failures.push({ step: '04b-startup-persists', error: 'turning it back on left ' + dupes + ' copies of the value instead of one: ' + JSON.stringify(nowIn) });
       }
     } catch (e) { report.failures.push({ step: '04b-startup-persists', error: String((e && e.message) || e) }); }
 
