@@ -968,3 +968,17 @@ html[dir="rtl"] .wctl { margin-left: 0; margin-right: 4px; }
 .br-name { font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
 .br-meta { font-size: 10.5px; color: var(--dim); text-align: end; font-variant-numeric: tabular-nums; }
 .br-foot { display: flex; justify-content: flex-end; padding: 10px 12px; border-top: 1px solid var(--line); }
+
+/* The welcome screen fills the window. The side panel is not an empty card holding a third of the
+   width beside it: on this screen the content runs from the rail to the right edge. */
+.shell.home { grid-template-columns: 226px 1fr; }
+.shell.home .detail { display: none; }
+@media (max-width: 1180px) {
+  .shell.home { grid-template-columns: 208px 1fr; }
+}
+@media (max-width: 1060px) {
+  .shell.home { grid-template-columns: 196px 1fr; }
+}
+@media (max-width: 900px) {
+  .shell.home { grid-template-columns: 64px 1fr; }
+}

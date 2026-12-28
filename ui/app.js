@@ -702,8 +702,10 @@ function planState(app) {
 function renderDetail() {
   const d = $('#detail');
   d.innerHTML = '';
-  // The welcome screen is the whole window: it carries nothing beside it, so the side panel is
-  // left empty while it is on screen.
+  // The welcome screen is the whole window: the side panel is not there at all while it is on
+  // screen, not an empty card taking a third of the width beside the welcome.
+  const shell = document.querySelector('.shell');
+  if (shell) shell.classList.toggle('home', S.view === 'home');
   if (S.view === 'home') return;
   if (S.view === 'sweep') return renderSweepSide(d);
   if (S.view !== 'library:all' && !S.view.startsWith('library:')) return renderSideInfo(d);
@@ -3368,6 +3370,11 @@ function renderResult(results, opts) {
 }
 
 /* ---------------- modal ---------------- */
+/* One dialog, and one request that owns it. Two delete flows used to share the dialog: when the
+ * older one finished late, it painted its result over the newer one - a dropped file's question
+ * was replaced by "Deleted" for something else, and the file he dropped was never removed. */
+let deleteFlow = 0;
+
 function openModal(title, sub) {
   $('#mTitle').textContent = title;
   $('#mSub').textContent = sub || '';
@@ -3377,6 +3384,7 @@ function openModal(title, sub) {
 }
 function closeModal() {
   if (S.running) return;
+  deleteFlow++;   // whatever was in flight no longer owns the dialog
   $('#scrim').classList.remove('on');
 }
 
@@ -3449,8 +3457,11 @@ async function deleteForever(paths) {
   const list = (Array.isArray(paths) ? paths : [paths]).filter(Boolean);
   if (!list.length) return;
   if (!api || !api.files) { toast('This build cannot delete files'); return; }
+  const mine = ++deleteFlow;   // this request owns the dialog from here on
   let items = [];
   try { items = await api.files.measure(list); } catch (_) { items = list.map((p) => ({ path: p, name: p, bytes: 0, exists: true })); }
+  // A newer request took the dialog while the files were being measured: this one stays out of it.
+  if (mine !== deleteFlow) return;
   const total = items.reduce((a, i) => a + (i.bytes || 0), 0);
   openModal(t('Delete forever?'), t('This removes it from the disk. There is no Recycle Bin and nothing is left behind.'));
   const body = $('#mBody');
@@ -3479,7 +3490,10 @@ async function deleteForever(paths) {
     if (label) label.textContent = t('Deleting…');
     let res;
     try { res = await api.files.remove(list); } catch (e) { res = { ok: false, items: [], error: String((e && e.message) || e) }; }
+    // The removal happened, so it is recorded whatever the dialog is doing now; the dialog is
+    // only painted by the request that still owns it.
     S.files.last = { at: new Date().toISOString(), items, result: res };
+    if (mine !== deleteFlow) return;
     deleteResult(res);
   };
   foot.appendChild(cancel);
