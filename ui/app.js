@@ -25,7 +25,7 @@ function icon(id, cls) {
 
 const S = {
   apps: [],
-  view: 'library:all',
+  view: 'home',
   cat: 'all',
   q: '',
   selected: null,
@@ -187,6 +187,9 @@ function toast(msg, vars) {
 
 /* ---------------- rail ---------------- */
 const RAIL = [
+  { group: 'home', label: '', items: [
+    { id: 'home', icon: 'i-home', key: 'home', label: t('Home') }
+  ] },
   { group: 'programs', label: t('Programs'), items: [
     { id: 'library:all', icon: 'i-grid', key: 'all', label: t('All programs') },
     { id: 'library:apps', icon: 'i-app', key: 'apps', label: t('Default apps') },
@@ -208,11 +211,15 @@ const RAIL = [
   ] }
 ];
 
+let railPillAt = null;   // where the selected pill was before this render, so it can travel
+
 function renderRail() {
   const rail = $('#rail');
+  const before = rail.querySelector('.rail-pill');
+  const old = before ? { top: before.offsetTop, height: before.offsetHeight } : railPillAt;
   rail.innerHTML = '';
   for (const g of RAIL) {
-    rail.appendChild(el('h6', '', t(g.label || g.group)));
+    if (g.label) rail.appendChild(el('h6', '', t(g.label)));
     for (const it of g.items) {
       const b = el('button', 'nav');
       b.appendChild(icon(it.icon));
@@ -224,6 +231,9 @@ function renderRail() {
       rail.appendChild(b);
     }
   }
+  const pill = el('div', 'rail-pill');
+  rail.insertBefore(pill, rail.firstChild);
+  railPillAt = placePill(rail, pill, old);
   rail.appendChild(el('div', 'spacer'));
   const st = el('button', 'nav');
   st.appendChild(icon('i-gear'));
@@ -233,6 +243,35 @@ function renderRail() {
   st.onclick = () => setView('settings');
   rail.appendChild(st);
   rail.appendChild(el('div', 'version', 'POOF ' + (S.version ? String(S.version).split('.').slice(0, 2).join('.') : '4.2') + ' · by VYRON'));
+}
+
+/* One element carries the selection, so moving between two places shows the move rather than
+ * blinking. It is placed from the item's own box, so it is right at any window size, and the
+ * first paint puts it straight where it belongs with no travel. */
+function placePill(rail, pill, from) {
+  const active = rail.querySelector('.nav.on');
+  if (!active) { pill.style.opacity = '0'; return null; }
+  const rb = rail.getBoundingClientRect();
+  const ab = active.getBoundingClientRect();
+  const to = { top: ab.top - rb.top, height: ab.height };
+  rail.classList.add('has-pill');
+  if (!from) {
+    pill.style.transition = 'none';
+    pill.style.top = to.top + 'px';
+    pill.style.height = to.height + 'px';
+    pill.style.opacity = '1';
+    requestAnimationFrame(() => { pill.style.transition = ''; });
+    return to;
+  }
+  pill.style.transition = 'none';
+  pill.style.top = to.top + 'px';
+  pill.style.height = to.height + 'px';
+  pill.style.opacity = '1';
+  anim(pill, [
+    { top: from.top + 'px', height: from.height + 'px' },
+    { top: to.top + 'px', height: to.height + 'px' }
+  ], { duration: 220 });
+  return to;
 }
 
 /* The rail says where you can go; the view says how much is there. A number the view already
@@ -275,17 +314,104 @@ function syncSearchRow() {
   row.classList.toggle('on', S.view.startsWith('library:'));
 }
 
+/* ---------------- motion ---------------- */
+/* One place decides how the app moves. Windows' own "show fewer animations" arrives through the
+ * standard query, so the app follows the system without asking. When motion is off every helper
+ * here does nothing at all, and each one is wrapped so a failed animation can never leave a
+ * screen half drawn: the content is built first, the movement is decoration on top of it. */
+const MOTION_QUERY = (typeof matchMedia === 'function') ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+let motionOff = false;
+
+function motionEnabled() {
+  return !motionOff && !!(S.settings && S.settings.animations) && !(MOTION_QUERY && MOTION_QUERY.matches);
+}
+
+function anim(node, frames, opts) {
+  if (!motionEnabled() || !node || typeof node.animate !== 'function') return null;
+  try {
+    return node.animate(frames, Object.assign({ duration: 180, easing: 'cubic-bezier(.22,.61,.36,1)', fill: 'both' }, opts || {}));
+  } catch (_) { return null; }
+}
+
+/* Every screen arrives the same way: it lifts a little and comes into focus. */
+function enterView(main) {
+  anim(main, [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 180 });
+}
+
+/* The app's own opening, the one he picked: the dot alone in the middle, the title bar sliding
+ * down, the rail arriving, the plane wiping in, and the dot travelling up into the bar and
+ * turning green. The screen is fully built before any of it runs, so if the motion is switched
+ * off or fails, the app is simply there. */
+function bootMotion() {
+  if (!motionEnabled()) return;
+  const bar = document.querySelector('.titlebar');
+  const rail = $('#rail');
+  const main = $('#main');
+  const pill = $('#adminPill');
+  let dot = null;
+  const done = () => {
+    if (dot && dot.parentNode) dot.parentNode.removeChild(dot);
+    dot = null;
+    if (pill) pill.style.opacity = '';
+    if (bar) bar.style.transform = '';
+    if (rail) rail.style.transform = '';
+    if (main) main.style.clipPath = '';
+  };
+  try {
+    anim(bar, [{ transform: 'translateY(-46px)' }, { transform: 'none' }], { duration: 380, delay: 240 });
+    anim(rail, [{ transform: 'translateX(-18px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 380, delay: 380 });
+    anim(main, [{ opacity: 0, clipPath: 'inset(0 100% 0 0)' }, { opacity: 1, clipPath: 'inset(0 0 0 0)' }], { duration: 520, delay: 520 });
+    if (pill) {
+      pill.style.opacity = '0';
+      anim(pill, [{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 1000 });
+    }
+    dot = el('div', 'boot-dot');
+    dot.appendChild(el('i'));
+    document.body.appendChild(dot);
+    const t2 = pill ? pill.getBoundingClientRect() : null;
+    const cx = Math.round(window.innerWidth / 2 - 23);
+    const cy = Math.round(window.innerHeight / 2 - 23);
+    dot.style.left = cx + 'px';
+    dot.style.top = cy + 'px';
+    if (t2 && t2.width) {
+      anim(dot, [
+        { left: cx + 'px', top: cy + 'px', width: '46px', height: '46px' },
+        { left: Math.round(t2.left + t2.width / 2 - 11) + 'px', top: Math.round(t2.top + t2.height / 2 - 11) + 'px', width: '22px', height: '22px' }
+      ], { duration: 620, delay: 900, fill: 'forwards' });
+    }
+    setTimeout(done, 1700);
+  } catch (_) { done(); }
+}
+
+function renderHome(main) {
+  const wrap = el('div', 'welcome');
+  wrap.appendChild(el('h1', '', t('Welcome.')));
+  wrap.appendChild(el('div', 'welcome-rule'));
+  wrap.appendChild(el('p', 'welcome-sub', t('Pick a program and POOF shows you everything it left behind. Nothing is removed until you choose it, and every removal can be put back.')));
+  const go = el('button', 'btn primary welcome-go');
+  go.appendChild(el('span', '', t('Choose a program')));
+  go.onclick = () => setView('library:all');
+  wrap.appendChild(go);
+  main.appendChild(wrap);
+  return wrap;
+}
+
 function renderMain() {
   syncSearchRow();
   const main = $('#main');
   main.innerHTML = '';
-  if (S.view.startsWith('library:')) return renderLibrary(main);
-  if (S.view.startsWith('tool:')) return renderTool(main, S.view.split(':')[1]);
-  if (S.view === 'quarantine') return renderQuarantine(main);
-  if (S.view === 'reports') return renderReports(main);
-  if (S.view === 'sweep') return renderSweep(main);
-  if (S.view === 'files') return renderFiles(main);
-  if (S.view === 'settings') return renderSettings(main);
+  const drawn = (() => {
+    if (S.view === 'home') return renderHome(main);
+    if (S.view.startsWith('library:')) return renderLibrary(main);
+    if (S.view.startsWith('tool:')) return renderTool(main, S.view.split(':')[1]);
+    if (S.view === 'quarantine') return renderQuarantine(main);
+    if (S.view === 'reports') return renderReports(main);
+    if (S.view === 'sweep') return renderSweep(main);
+    if (S.view === 'files') return renderFiles(main);
+    if (S.view === 'settings') return renderSettings(main);
+  })();
+  enterView(main);
+  return drawn;
 }
 
 function filtered() {
@@ -3620,6 +3746,20 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
   };
 }
 
+/* The rig's door to a screen's motion: draw the screen, then hold every animation it started at
+ * one moment, so the same transition can be photographed frame by frame. Rig and demo only. */
+if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
+  window.__rigMotion = (view, t) => {
+    S.view = view;
+    if (view.startsWith('library:')) S.cat = view.split(':')[1];
+    renderRail();
+    renderMain();
+    const list = (document.getAnimations ? document.getAnimations() : []);
+    list.forEach((a) => { try { a.pause(); a.currentTime = t; } catch (_) {} });
+    return { view, animations: list.length };
+  };
+}
+
 /* The rig's door to the update card: it writes the app's own state file and asks the card to
  * re-read it. A page reload would do the same and throw away the sweep results the later steps
  * photograph, which is how a reload here broke an unrelated check. Rig and demo only. */
@@ -3842,6 +3982,7 @@ async function boot() {
   renderRail();
   renderMain();
   renderDetail();
+  if (S.view === 'home') bootMotion();
   await loadApps();
   if (window.__mock) {
     S.selected = S.apps[0];

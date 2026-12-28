@@ -10,6 +10,10 @@
 window.POOF_AR = {
   /* ---- rail, titlebar ---- */
   'Programs': 'البرامج',
+  'Home': 'الرئيسية',
+  'Welcome.': 'أهلاً.',
+  'Choose a program': 'اختار برنامج',
+  'Pick a program and POOF shows you everything it left behind. Nothing is removed until you choose it, and every removal can be put back.': 'اختار برنامج وPOOF هيعرضلك كل اللي سابه وراه. مفيش حاجة بتتشال غير لما تختارها، وكل حاجة اتشالت تقدر ترجعها.',
   'All programs': 'كل البرامج',
   'Default apps': 'التطبيقات الافتراضية',
   'Windows': 'ويندوز',

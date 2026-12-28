@@ -250,6 +250,10 @@ async function main() {
     // The notice comes first: it is what he sees in the first second, and it has to be framed and
     // dismissed before the app itself is photographed.
     await settleNotice();
+    // The app opens on its welcome screen now, so the list every later step works on is one
+    // press away. This is the same call the rail item makes.
+    await page.evaluate(() => { if (typeof window.setView === 'function') window.setView('library:all'); }).catch(() => {});
+    await page.waitForTimeout(700);
     const rows = await waitRows(60000);
     if (!rows) report.notes.push('the library came back empty on this runner');
     await shot('01-library', 'the real scanner list on this machine: ' + rows + ' programs, with size, install date and category',
@@ -291,6 +295,35 @@ async function main() {
       await shot('01b-icons', 'the library list with the icons as they are now: ' + iconsAfter.withIcon + ' of ' + iconsAfter.rows + ' rows carry one',
         () => document.querySelectorAll('.row').length > 0);
     } catch (e) { report.failures.push({ step: '01b-icons', error: String((e && e.message) || e) }); }
+
+    // The motion of every screen, photographed from the app's own animations: each view is
+    // drawn, then every animation it started is held at one moment and photographed. The frames
+    // are played back as a clip, so what he watches is the app moving, not a drawing of it.
+    try {
+      const views = [
+        ['home', 'home'], ['library:all', 'all-programs'], ['library:apps', 'default-apps'],
+        ['library:system', 'windows'], ['library:store', 'app-store'], ['files', 'files'],
+        ['sweep', 'sweep'], ['tool:startup', 'startup'], ['tool:services', 'services'],
+        ['tool:tasks', 'scheduled-tasks'], ['tool:pending', 'pending-reboot'],
+        ['tool:leftovers', 'leftovers'], ['quarantine', 'quarantine'], ['reports', 'reports'],
+        ['settings', 'settings']
+      ];
+      const motionDir = path.join(OUT, 'motion');
+      fs.mkdirSync(motionDir, { recursive: true });
+      let total = 0;
+      for (const [id, name] of views) {
+        await page.evaluate(() => { if (typeof window.setView === 'function') window.setView('home'); }).catch(() => {});
+        await page.waitForTimeout(120);
+        for (let i = 0; i < 13; i++) {
+          const t = i * 15;
+          const r = await page.evaluate(([v, ms]) => (window.__rigMotion ? window.__rigMotion(v, ms) : null), [id, t]).catch(() => null);
+          if (!r) throw new Error('the app has no way to hold a screen at a moment');
+          await page.screenshot({ path: path.join(motionDir, name + '-' + String(i).padStart(2, '0') + '.png') });
+          total++;
+        }
+      }
+      say('motion: ' + total + ' frames over ' + views.length + ' screens');
+    } catch (e) { report.failures.push({ step: 'motion', error: String((e && e.message) || e) }); }
 
     try {
       await page.evaluate(() => { const r = document.querySelector('.row'); if (r) r.click(); });

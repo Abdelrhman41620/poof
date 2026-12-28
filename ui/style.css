@@ -35,6 +35,50 @@ body {
   font-size: 13.5px;
 }
 
+/* ---------------- the welcome screen ---------------- */
+/* The first screen is a door, not a report: one word, one line, one action, and a great deal
+ * of room around them. Nothing on it counts anything. */
+.welcome {
+  flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center;
+  padding: 0 56px 24px; min-height: 0;
+}
+.welcome h1 {
+  font-size: 44px; font-weight: 300; letter-spacing: -0.03em; line-height: 1.02;
+}
+.welcome-rule {
+  width: 42px; height: 2px; margin-top: 20px; border-radius: 2px;
+  background: linear-gradient(90deg, var(--peach-a), rgba(255, 196, 173, 0.12));
+}
+.welcome-sub {
+  margin-top: 20px; font-size: 13.5px; line-height: 1.65; color: var(--muted); max-width: 460px;
+}
+.welcome-go {
+  margin-top: 34px; align-self: flex-start; font-size: 13.5px; padding: 13px 24px; border-radius: var(--r-md);
+}
+
+/* The selection travels between rail items instead of blinking on and off. */
+.rail { position: relative; }
+.rail.has-pill .nav.on { background: transparent; box-shadow: none; }
+.rail-pill {
+  position: absolute; left: 12px; right: 12px; border-radius: var(--r-sm); z-index: 0;
+  background: rgba(255, 255, 255, 0.09); box-shadow: inset 0 0 0 1px var(--line-2);
+  pointer-events: none; opacity: 0;
+  transition: top 0.22s var(--ease), height 0.22s var(--ease), opacity 0.14s var(--ease);
+}
+.rail .nav { position: relative; z-index: 1; }
+
+/* The one dot that opens the app: alone in the middle, then the ready light in the title bar. */
+.boot-dot {
+  position: fixed; width: 46px; height: 46px; border-radius: 50%; z-index: 60;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(255, 255, 255, 0.05); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  pointer-events: none;
+}
+.boot-dot i {
+  width: 10px; height: 10px; border-radius: 50%; background: var(--ok);
+  box-shadow: 0 0 12px rgba(99, 217, 156, 0.9);
+}
+
 body.no-anim *, body.no-anim *::before, body.no-anim *::after {
   animation: none !important;
   transition: none !important;
