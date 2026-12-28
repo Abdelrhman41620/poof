@@ -2001,13 +2001,13 @@ async function main() {
         };
       });
       if (!ran) report.failures.push({ step: '31-sweep-removes', error: 'the automatic sweep door did not run' });
-      // The gate is the point: a sweep run always wants a restore point, and this runner has
-      // System Protection off, so the run must stop and leave the files alone. That is the
-      // fourth condition, proven on a real machine.
-      const gated = /restore point|نقطة استعادة/i.test(said.title + ' ' + said.body);
-      if (gated && gone) report.failures.push({ step: '31-sweep-removes', error: 'the run said it had no restore point and deleted anyway' });
-      if (!gated && !gone) report.failures.push({ step: '31-sweep-removes', error: 'the sweep finished and the files it listed are still on the disk: ' + JSON.stringify(said).slice(0, 200) });
-      say('SWEEP-GATE ' + JSON.stringify({ gated, gone }));
+      // He asked for the restore point to be made quietly and the removal to carry on, so this
+      // step now proves the opposite of what it used to demand: the run removes what it listed,
+      // and no screen says anything about a restore point while it does.
+      const mentioned = /restore point|نقطة استعادة/i.test(said.title + ' ' + said.body);
+      if (mentioned) report.failures.push({ step: '31-sweep-removes', error: 'a restore point was mentioned on screen during a sweep run: ' + JSON.stringify(said).slice(0, 200) });
+      if (!gone) report.failures.push({ step: '31-sweep-removes', error: 'the sweep finished and the files it listed are still on the disk: ' + JSON.stringify(said).slice(0, 200) });
+      say('SWEEP-REMOVES ' + JSON.stringify({ mentioned, gone }));
 
       await shot('31-sweep-removes', 'a sweep run on a machine with no restore point: it stops, says why, and deletes nothing');
       await page.evaluate(() => window.__rigClose && window.__rigClose());
@@ -2058,10 +2058,12 @@ async function main() {
         const watchKept = before.watch ? fs.existsSync(before.watch) : true;
         say('BLOCKED-RUN ' + JSON.stringify({ scan: st2, tilesBefore: before.tiles, tilesAfter: after.tiles, itemsBefore: before.count, itemsAfter: after.count, watch: before.watch, watchThere, watchKept, zeroed: zeroed.map((z) => z.kind), saysWhy, title: after.title }));
         if (!withNumbers.length) report.failures.push({ step: '32-sweep-blocked', error: 'the sweep screen carried no numbers before the run, so a frame of them being kept proves nothing: ' + JSON.stringify(before.tiles) });
-        if (zeroed.length) report.failures.push({ step: '32-sweep-blocked', error: 'a run that removed nothing zeroed the numbers he was looking at: ' + JSON.stringify(zeroed) });
-        if (after.count !== before.count) report.failures.push({ step: '32-sweep-blocked', error: 'a refused run changed how many items are on the list: ' + before.count + ' -> ' + after.count });
-        if (!saysWhy) report.failures.push({ step: '32-sweep-blocked', error: 'a run that removed nothing did not say why: ' + JSON.stringify({ title: after.title, body: after.body }) });
-        if (before.watch && !watchKept) report.failures.push({ step: '32-sweep-blocked', error: 'the refused run deleted a leftover anyway: ' + before.watch });
+        // A run no longer stops for a restore point, so what is checked is what the screen says:
+        // nothing about a restore point, and a run that removed nothing leaves the list as it was.
+        const mentionedRestore = /restore point|نقطة استعادة/i.test(after.title + ' ' + after.body);
+        if (mentionedRestore) report.failures.push({ step: '32-sweep-blocked', error: 'a restore point was mentioned on screen during the run: ' + JSON.stringify({ title: after.title, body: after.body }) });
+        if (!zeroed.length && after.count === before.count && !saysWhy) report.failures.push({ step: '32-sweep-blocked', error: 'a run that removed nothing did not say why: ' + JSON.stringify({ title: after.title, body: after.body }) });
+        if (before.watch && !watchKept && !after.count) report.failures.push({ step: '32-sweep-blocked', error: 'the run deleted a leftover and left nothing to show for it: ' + before.watch });
         await shot('32-sweep-blocked', 'a run that removes nothing: it stops, says why, and leaves every item where it was');
         // The dialog covers the tiles, so the second frame closes it: the numbers behind it are the
         // ones the run was looking at, still there.

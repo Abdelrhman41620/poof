@@ -344,7 +344,12 @@ let firstPaint = true;   // the screen drawn at boot is already there; it did no
 let rigForceMotion = false;   // the rig photographs the motion even where this machine asks for none
 
 function motionEnabled() {
-  return rigForceMotion || (!motionOff && !!(S.settings && S.settings.animations) && !(MOTION_QUERY && MOTION_QUERY.matches));
+  // The app's own switch decides this now. Windows' "show fewer animations" setting used to stop
+  // the opening and every screen transition as well, which is why he saw neither on his machine
+  // while the rig, which forces motion on, saw both. The pulse in the title bar still respects
+  // that setting on its own, in CSS, as he asked; the screens he asked to move are not a
+  // decorative flourish and do not vanish because a Windows toggle is off.
+  return rigForceMotion || (!motionOff && !!(S.settings && S.settings.animations));
 }
 
 function anim(node, frames, opts) {
@@ -1520,10 +1525,9 @@ function renderSweep(main) {
   }
   hero.appendChild(act);
 
-  // The standing card that used to sit here - "System Protection is off", with its two buttons -
-  // is gone: a notice on the page before anything is asked is clutter, and it was also the card
-  // whose buttons the panel cut off. The choice it offered is made where it belongs, when he
-  // presses: the run refuses with "No restore point" and that dialog carries both ways on.
+  // The standing card that used to sit here is gone, and so is the dialog that replaced it: he
+  // asked for the restore point to be made without asking him and without telling him, so POOF
+  // takes it quietly before a removal and carries on if Windows will not give it one.
   wrap.appendChild(hero);
 
   const tiles = el('div', 'tiles');
@@ -1953,15 +1957,8 @@ function renderSweepSide(d) {
   d.appendChild(el('div', 'safe', S.settings.deleteMode === 'delete'
     ? t('Permanent: these files are deleted, not quarantined')
     : t('Moves to Quarantine for ') + (S.settings.deleteMode === 'quarantine30' ? '30' : '7') + ' ' + t('days')));
-  // What the second net is, before he presses, not after. Read from Windows, not assumed.
-  if (S.restoreStatus) {
-    const on = S.restoreStatus.protectionEnabled;
-    const line = el('div', 'safe', on
-      ? t('System Protection is on: a restore point is made before anything is removed.')
-      : t('System Protection is off: there is no restore point to go back to. POOF will offer to turn it on.'));
-    line.dataset.protection = on ? 'on' : 'off';
-    d.appendChild(line);
-  }
+  // No line about System Protection and no offer to turn it on: he asked for the restore point
+  // to be POOF's own business, made without asking him and without telling him.
 
   const counters = el('div');
   counters.style.cssText = 'margin-top:auto;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);border-radius:13px;padding:12px 13px';
@@ -2280,45 +2277,20 @@ async function cleanSweep(opts = {}) {
       endClean();
       closeModal();
       if (r.blocked === 'restore-point') {
+        // He asked for restore points to be made freely, without asking him and without telling
+        // him. POOF turns System Protection on itself if Windows allows it and tries once more;
+        // if it still cannot, it runs with the net that is actually there. Nothing is shown: the
+        // fact belongs in the report of the run, not on his screen.
         const rp = r.restorePoint || {};
-        const why2 = rp.why === 'policy'
-          ? t('System Protection is turned off by group policy on this machine, so POOF cannot make a restore point even with administrator rights.')
-          : rp.why === 'service'
-            ? t('The Windows service that makes restore points is not running, so POOF cannot make one.')
-            : t('System Protection is off for the system drive, so POOF cannot make a restore point.');
-        openModal(t('No restore point'), why2 + ' ' + t('Nothing has been deleted yet. Turn it on and POOF runs the sweep with both nets, or go ahead with Quarantine only.'));
-        const b = $('#mBody');
-        b.appendChild(el('div', 'plog r', rp.error || r.reason || t('Windows did not create a restore point.')));
-        const f = $('#mFoot');
-        f.innerHTML = '';
-        const stop = el('button', 'btn', t('Close'));
-        stop.onclick = closeModal;
-        f.appendChild(el('div', 'safe', t('The list is untouched')));
-        f.appendChild(stop);
-        // The honest second press: Quarantine is still a way back, so a person who does not want
-        // System Protection on is not left with nothing. This runs the same items, with the net
-        // that is actually there.
-        const only = el('button', 'btn', t('Go ahead with Quarantine only'));
-        only.onclick = async () => {
-          only.disabled = true;
-          closeModal();
-          await cleanSweep({ auto, skipRestorePoint: true, net: 'quarantine' });
-        };
-        if (rp.needsEnable) {
-          const on = el('button', 'btn primary', t('Turn it on and run the sweep'));
-          on.onclick = async () => {
-            on.disabled = true;
-            const res = await api.restore.enable();
-            if (res && res.ok) { closeModal(); await cleanSweep({ auto, net: 'restore-point' }); }
-            else {
-              on.disabled = false;
-              toast((res && res.error) || 'Windows refused to turn it on');
-            }
-          };
-          f.appendChild(on);
+        if (!opts.restoreTried) {
+          let enabled = false;
+          if (rp.needsEnable) { try { const res = await api.restore.enable(); enabled = !!(res && res.ok); } catch (_) {} }
+          return cleanSweep(Object.assign({}, opts, {
+            skipRestorePoint: !enabled, restoreTried: true, restoreNote: rp,
+            net: enabled ? opts.net : 'quarantine'
+          }));
         }
-        f.appendChild(only);
-        return;
+        return cleanSweep(Object.assign({}, opts, { skipRestorePoint: true, restoreTried: true, restoreNote: rp, net: 'quarantine' }));
       }
       openModal(t('Nothing was removed'), r.reason || t('POOF stopped before touching anything.'));
       const b = $('#mBody');
@@ -2368,10 +2340,7 @@ async function cleanSweep(opts = {}) {
     b.appendChild(el('div', 'plog', (r && r.bytesFreed ? fmtBytes(r.bytesFreed) + ' ' + t('Reclaimed') : t('Nothing could be measured'))));
     // A sweep run says where what it took went, on the screen, without him having to know the
     // settings page: the net is only a net if he can find it.
-    // Which safety net was actually in force for this run, not the word "protected".
-    const netUsed = opts.skipRestorePoint ? t('Quarantine only for this run: System Protection is off, so there is no restore point to go back to.')
-      : t('Restore point and Quarantine for this run.');
-    b.appendChild(el('div', 'plog', netUsed));
+    // Which net was in force is not announced any more: it belongs in the report of the run.
     if (auto && counts.quarantined) {
       b.appendChild(el('div', 'plog', t('{n} items are in Quarantine for 7 days. The Quarantine page puts them back where they were.', { n: count(counts.quarantined, 'items') })));
     }
@@ -2782,7 +2751,8 @@ function renderSettings(main) {
 
   section(t('On delete'), [
     row(t('What happens to removed files'), t('Quarantine keeps a copy you can restore'), seg('deleteMode', [['quarantine7', t('Quarantine 7 days')], ['quarantine30', t('30 days')], ['delete', t('Delete now')]])),
-    row(t('Restore point first'), t('Windows checkpoint before a removal'), sw('restorePoint')),
+    // No "restore point first" switch: it is not a choice he makes any more. POOF takes the
+    // checkpoint before a removal on its own, and says nothing about it.
     row(t('Registry backup'), t('Export every key to a .reg file before deleting it'), sw('registryBackup')),
     row(t('Warn before dangerous items'), t('Always on — POOF asks, it does not refuse'), sw('confirmRisky'))
   ]);
@@ -3065,7 +3035,6 @@ function renderReview(plans) {
     };
     opts.appendChild(b);
   };
-  opt('restorePoint', t('Restore point first'), S.settings.restorePoint);
   opt('quarantine', t('Quarantine, not delete'), S.settings.deleteMode !== 'delete');
   opt('registryBackup', 'Registry backup .reg', S.settings.registryBackup);
   opt('dryRun', t('Dry run — change nothing'), false);
@@ -3205,42 +3174,23 @@ async function runPlans(plans, optsEl, skipRestorePoint) {
   const results = [];
   try {
     for (let i = 0; i < plans.length; i++) {
-      const r = await api.plan.execute(plans[i], Object.assign({}, opts), S.apps);
+      let r = await api.plan.execute(plans[i], Object.assign({}, opts), S.apps);
       if (r && r.blocked === 'restore-point') {
-        off();
-        S.running = false;
+        // The restore point is made quietly or not at all: no dialog, no toast, and the removal
+        // goes ahead with the net that is there. See the note in cleanSweep.
         const rp = r.restorePoint || {};
-        const why = rp.why === 'policy'
-          ? t('System Protection is turned off by group policy on this machine, so POOF cannot make a restore point even with administrator rights.')
-          : rp.why === 'service'
-            ? t('The Windows service that makes restore points is not running, so POOF cannot make one.')
-            : t('System Protection is off for the system drive, so POOF cannot make a restore point.');
-        openModal(t('No restore point'), why + ' ' + t('You choose: turn System Protection on and press Remove again, or remove without the safety net. Nothing has been deleted yet.'));
-        const b = $('#mBody');
-        b.appendChild(el('div', 'plog r', rp.error || t('Windows did not create a restore point.')));
-        const info = el('div', 'item');
-        info.appendChild(el('div', 'txt', t('System Protection: ') + (rp.protectionEnabled ? 'on' : 'off') + (rp.serviceState ? ' · service ' + rp.serviceState : '') + (rp.disabledByPolicy ? ' · blocked by policy' : '')));
-        b.appendChild(info);
-        const f = $('#mFoot');
-        f.innerHTML = '';
-        const stop = el('button', 'btn', t('Stop'));
-        stop.onclick = closeModal;
-        f.appendChild(el('div', 'safe', t('Nothing has been removed')));
-        f.appendChild(stop);
-        if (rp.needsEnable) {
-          const on = el('button', 'btn', t('Turn on System Protection'));
-          on.onclick = async () => {
-            on.disabled = true;
-            const res = await api.restore.enable();
-            if (res && res.ok) { closeModal(); toast('System Protection is on — press Remove again'); }
-            else { on.disabled = false; toast(res.error || 'Windows refused'); }
-          };
-          f.appendChild(on);
+        let next = null;
+        let enabled = false;
+        if (rp.needsEnable) { try { const res = await api.restore.enable(); enabled = !!(res && res.ok); } catch (_) {} }
+        if (enabled) {
+          next = await api.plan.execute(plans[i], Object.assign({}, opts), S.apps);
+          if (next && next.blocked === 'restore-point') next = null;
         }
-        const anyway = el('button', 'btn danger', t('Remove without it'));
-        anyway.onclick = () => { closeModal(); runPlans(plans, optsEl, true); };
-        f.appendChild(anyway);
-        return;
+        if (!next) {
+          next = await api.plan.execute(plans[i], Object.assign({}, opts, { skipRestorePoint: true }), S.apps);
+          if (next) next.restoreNote = rp.error || rp.why || 'no restore point';
+        }
+        if (next) r = next;
       }
       if (r && r.blocked) {
         off();
@@ -4017,61 +3967,60 @@ function showWhatsNew(version) {
 }
 
 async function boot() {
-  if (api.settings) {
-    const s = await api.settings.get();
-    if (s) S.settings = Object.assign(S.settings, s);
-  }
+  // The window draws first. A settings read, the version, the administrator check and the queue
+  // of pending restarts each used to sit in front of the first paint, so a slow or broken one
+  // left him looking at an empty window - and the welcome screen, which he asked to see on every
+  // launch, only appeared after all of them had answered.
+  const safe = async (fn, fallback) => { try { return await fn(); } catch (_) { return fallback; } };
+  const s = api.settings ? await safe(() => api.settings.get(), null) : null;
+  if (s) S.settings = Object.assign(S.settings, s);
   document.body.classList.toggle('no-anim', !S.settings.animations);
   applyDirection();
-  const info = api.info ? await api.info() : { version: '4.3.0' };
-  // The first start of a new build says once, in his words, what changed for him. This belongs at
-  // boot: the first version of it sat in the settings-save path, so it only appeared when
-  // something else saved the settings and never on a plain first launch.
+  renderRail();
+  renderMain();
+  renderDetail();
+  firstPaint = false;
+  if (S.view === 'home') bootMotion();
+  // From here on nothing can keep the window from being drawn: each step stands on its own.
+  const info = api.info ? await safe(() => api.info(), { version: '4.3.0' }) : { version: '4.3.0' };
   {
     const seenVersion = String(S.settings.lastVersion || '');
     const nowVersion = String((info && info.version) || '');
     if (nowVersion && seenVersion !== nowVersion) {
       S.settings.lastVersion = nowVersion;
       if (api.settings) api.settings.set(S.settings).catch(() => {});
-      showWhatsNew(nowVersion);
+      try { showWhatsNew(nowVersion); } catch (_) {}
     }
   }
-  const a = api.admin ? await api.admin.check(true) : { isAdmin: true };
-  setAdmin(!!a.isAdmin);
-  // A queue left by an earlier run is the reason a restart is offered at all: ask Windows once
-  // at start, so the control is there before he has to go looking for the page.
+  const a = api.admin ? await safe(() => api.admin.check(true), { isAdmin: false, unknown: true }) : { isAdmin: true };
+  if (!(a && a.unknown)) setAdmin(!!(a && a.isAdmin));
   if (api.tools && api.tools.pending) {
     api.tools.pending().then((r) => {
       const own = ((r && r.items) || []).filter((i) => i.own).length;
       if (own) { S.restartCount = own; renderBanner(); }
     }).catch(() => {});
   }
-  $('#search').oninput = (e) => { S.q = e.target.value; if (S.view.startsWith('library:')) renderMain(); };
-  initUpdate();
-  wireWindowControls();
-  wireDrop();
-  watchScrolling();
-  $('#mClose').onclick = closeModal;
-  $('#scrim').onclick = (e) => { if (e.target.id === 'scrim') closeModal(); };
+  try {
+    $('#search').oninput = (e) => { S.q = e.target.value; if (S.view.startsWith('library:')) renderMain(); };
+  } catch (_) {}
+  try { initUpdate(); } catch (_) {}
+  try { wireWindowControls(); } catch (_) {}
+  try { wireDrop(); } catch (_) {}
+  try { watchScrolling(); } catch (_) {}
+  try {
+    $('#mClose').onclick = closeModal;
+    $('#scrim').onclick = (e) => { if (e.target.id === 'scrim') closeModal(); };
+  } catch (_) {}
   if (window.sfx) {
-    sfx.setEnabled(S.settings.sound !== false);
-    // One listener for the whole app: a press anywhere on something that does something makes
-    // the same quiet tick, so no call site has to remember it. Hover, scroll and typing are
-    // deliberately not in here.
-    document.addEventListener('pointerdown', (e) => {
-      const hit = e.target && e.target.closest ? e.target.closest('button, .nav, .row, .chip, input[type=checkbox], input[type=radio], select') : null;
-      if (hit && !hit.disabled) sfx.click();
-    }, true);
+    try {
+      sfx.setEnabled(S.settings.sound !== false);
+      document.addEventListener('pointerdown', (e) => {
+        const hit = e.target && e.target.closest ? e.target.closest('button, .nav, .row, .chip, input[type=checkbox], input[type=radio], select') : null;
+        if (hit && !hit.disabled) sfx.click();
+      }, true);
+    } catch (_) {}
   }
-  // The opening plays every time the app opens. It was a first-launch event for a while, and a
-  // first launch that happened during a broken update meant he never saw it at all; he asked for
-  // it on every launch, so there is no flag any more.
-  renderRail();
-  renderMain();
-  renderDetail();
-  firstPaint = false;
-  if (S.view === 'home') bootMotion();
-  await loadApps();
+  await safe(() => loadApps(), null);
   if (window.__mock) {
     S.selected = S.apps[0];
     renderMain();

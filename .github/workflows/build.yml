@@ -59,6 +59,20 @@ jobs:
           node node_modules/electron/install.js
           npx electron --version
 
+      # He asked for restore points to be made freely, without asking and without telling. That
+      # can only be proven on a machine where Windows will actually make one, so System
+      # Protection is switched on here before anything removes anything.
+      - name: System Protection on, so a restore point can really be made
+        shell: pwsh
+        run: |
+          try {
+            Enable-ComputerRestore -Drive "C:\" -ErrorAction Stop
+            Write-Host "System Protection: enabled on C:"
+          } catch {
+            Write-Host ("System Protection could not be enabled: " + $_.Exception.Message)
+          }
+          try { Get-ComputerRestorePoint | Select-Object SequenceNumber, Description, CreationTime | Format-Table -AutoSize | Out-String | Write-Host } catch { Write-Host "no restore points readable yet" }
+
       # The app itself, launched and driven. Nothing here is a browser mock: this is the real
       # main process, the real window and the real screens. The screenshots come back as an
       # artifact so they can be opened and looked at after the run.
@@ -78,6 +92,20 @@ jobs:
 
       # An empty artifact used to pass as a green run, which is how a rig that never started
       # looked like a rig that found nothing. A run with no photographs is a failed run.
+      # Not "the call returned": Windows' own list, read back after the removals the rig did.
+      - name: The restore point the app made is in Windows' own list
+        shell: pwsh
+        run: |
+          $points = @()
+          try { $points = @(Get-ComputerRestorePoint) } catch { $points = @() }
+          Write-Host ("restore points on this machine: " + $points.Count)
+          if ($points.Count) { $points | Select-Object SequenceNumber, Description, CreationTime | Format-Table -AutoSize | Out-String | Write-Host }
+          $today = (Get-Date).Date
+          $ours = @($points | Where-Object { $_.CreationTime -and ([datetime]$_.CreationTime) -ge $today })
+          if (-not $ours.Count) { throw "no restore point was created today: the app did not make one, or Windows refused" }
+          $made = $ours[0]
+          Write-Host ("the restore point this run made: sequence " + $made.SequenceNumber + ", '" + $made.Description + "', created " + ([datetime]$made.CreationTime).ToString("yyyy-MM-dd HH:mm:ss"))
+
       - name: The rig must have photographed the app
         shell: pwsh
         run: |
@@ -255,6 +283,24 @@ jobs:
           $installed = (Get-Content $pkg -Raw | ConvertFrom-Json).version
           if ($installed -ne $v) { throw "the installed app's own package.json says $installed, not $v" }
           Write-Host "the update went through the installer's window: $before -> $installed, and it runs"
+
+      # What he runs, launched the way he launches it: the exe the installer put on the machine,
+      # with no rig flag, twice from cold, with the frames of the opening and of a screen change.
+      - name: The installed app opens on the welcome screen twice, from cold, and the screens move
+        shell: pwsh
+        run: |
+          $exe = "C:\Program Files\POOF\POOF.exe"
+          if (-not (Test-Path $exe)) {
+            $setup = Get-ChildItem build\POOF-Setup-*.exe | Select-Object -First 1
+            if (-not $setup) { throw "no installed POOF.exe and no installer to install" }
+            Write-Host ("installing " + $setup.Name + " first")
+            Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
+          }
+          if (-not (Test-Path $exe)) { throw "no installed POOF.exe to launch after installing" }
+          $env:POOF_COLD_EXE = $exe
+          $env:POOF_SHOTS = "shots"
+          node tools/rig/cold.js
+          if ($LASTEXITCODE -ne 0) { throw "the installed app did not open on the welcome screen from cold, or its screens did not move" }
 
       - name: The app tree the installer carries is complete
         shell: pwsh
