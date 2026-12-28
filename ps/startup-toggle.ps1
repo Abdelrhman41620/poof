@@ -27,15 +27,28 @@ if (-not $id -or -not (Test-Path (Join-Path $store $id))) { $id = Get-Id ($Kind 
 if ($Enable) {
     if (-not (Test-Path (Join-Path $store $id))) { $out.error = 'not disabled'; $out | ConvertTo-Json -Compress; exit 0 }
     $rec = Get-ItemProperty -Path (Join-Path $store $id)
+    $restored = $false
     if ($rec.Kind -eq 'startup-folder') {
-        if (Test-Path -LiteralPath $rec.Path) { Rename-Item -LiteralPath $rec.Path -NewName ([System.IO.Path]::GetFileName($rec.Path)) -ErrorAction SilentlyContinue }
         $disabled = $rec.Path + '.poofoff'
         if (Test-Path -LiteralPath $disabled) { Rename-Item -LiteralPath $disabled -NewName ([System.IO.Path]::GetFileName($rec.Path)) -ErrorAction SilentlyContinue }
+        $restored = (Test-Path -LiteralPath $rec.Path)
     } else {
-        $ps = $rec.Key.Replace('HKLM\', 'HKLM:\').Replace('HKCU\', 'HKCU:\')
-        if (-not (Test-Path $ps)) { New-Item -Path $ps -Force | Out-Null }
-        Set-ItemProperty -Path $ps -Name $rec.Name -Value $rec.Command
+        $ps = ([string]$rec.Key).Replace('HKLM\', 'HKLM:\').Replace('HKCU\', 'HKCU:\')
+        if (-not $ps) { $out.error = 'the record has no key to restore into'; $out | ConvertTo-Json -Compress; exit 0 }
+        if (-not (Test-Path $ps)) { New-Item -Path $ps -Force -ErrorAction SilentlyContinue | Out-Null }
+        if (-not [string]$rec.Command) { $out.error = 'the record has no value to restore'; $out | ConvertTo-Json -Compress; exit 0 }
+        Set-ItemProperty -Path $ps -Name $rec.Name -Value $rec.Command -ErrorAction SilentlyContinue
+        # Read it back. A switch that says "enabled" while the value is not there is the exact
+        # failure he found, so the answer comes from Windows, not from the absence of an error.
+        $back = (Get-ItemProperty -Path $ps -Name $rec.Name -ErrorAction SilentlyContinue).$($rec.Name)
+        $restored = ($null -ne $back -and [string]$back -ne '')
+        if (-not $restored) {
+            $why = ''
+            try { $why = [string]$Error[0].Exception.Message } catch (_) {}
+            $out.error = 'Windows did not take the value back into ' + $ps + ' (' + $why + ')'
+        }
     }
+    if (-not $restored) { $out | ConvertTo-Json -Compress; exit 0 }
     Remove-Item -Path (Join-Path $store $id) -Recurse -Force
     $out.ok = $true; $out.enabled = $true
     $out | ConvertTo-Json -Compress; exit 0
