@@ -2447,7 +2447,7 @@ function renderSettings(main) {
     install.onclick = updateInstall;
     // The size of what the button will actually download, so the small update can be seen rather
     // than taken on trust. appAssetSize covers a release that carries only the app zip.
-    const size = stored ? stored.size : (upd.size || upd.assetSize || 0);
+    const size = stored ? stored.size : (upd.size || upd.appAssetSize || upd.assetSize || 0);
     updCard.appendChild(row(t('POOF ') + (upd.latestVersion || '') + ' ' + t('is available'),
       t('you have ') + (S.version || '') + (size ? ' · ' + (stored ? t('already downloaded') + ' · ' : t('downloads ')) + fmtBytes(size) : ''), install));
   } else {

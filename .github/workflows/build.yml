@@ -183,14 +183,29 @@ jobs:
           $failed = $json.checks | Where-Object { -not $_.ok }
           if ($failed) { throw "selftest failed: $($failed | ConvertTo-Json -Compress)" }
 
-      - name: Prove the installed layout the update writes into
+      - name: Build the small app update
         shell: pwsh
         run: |
-          # The app zip that used to be built here is retired: the updater takes the installer and
-          # nothing else, so a zip would be a file no code reads and a line in SHA256SUMS that no
-          # release carries. What still matters is the layout, because the installed app keeps its
-          # versions side by side and the launcher starts the one the pointer names.
+          # The in-app update downloads this zip, a few hundred KB, not the 78 MB installer: it is
+          # what he asked for on Dec 25 and it is what core/update.js picks whenever a release
+          # carries it. stage\appstage is the app itself, assembled by tools/stage-app.js from the
+          # same list electron-builder packaged, so the update and the installer cannot drift.
           $v = "${{ steps.ver.outputs.version }}"
+          $stage = "stage\appstage"
+          if (-not (Test-Path $stage)) { throw "the app was never staged: run npm run stage first" }
+          $zip = "build\POOF-App-$v.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          $size = (Get-Item $zip).Length
+          Write-Host "app update: $zip $size bytes"
+          if ($size -gt 25MB) { throw "the app update is $size bytes, larger than an app update should be" }
+          # It must actually unpack and contain what POOF needs to start.
+          $check = "build\appcheck"
+          Remove-Item -Recurse -Force $check -ErrorAction SilentlyContinue
+          Expand-Archive -Path $zip -DestinationPath $check -Force
+          foreach ($f in @("electron\main.js", "core\update.js", "core\ps.js", "ui\index.html", "ui\i18n.js", "ui\style.css", "ps\signature.ps1", "ps\admin.ps1", "package.json")) {
+            if (-not (Test-Path (Join-Path $check $f))) { throw "the app update is missing $f" }
+          }
           # The installed layout: resources\app is the launcher, and the app itself lives under
           # versions\<version>. An update writes a version folder and flips the pointer, so if this
           # layout is wrong the in-app update has nowhere safe to write.
@@ -210,11 +225,13 @@ jobs:
       - name: Hash the tested artifacts
         shell: pwsh
         run: |
-          # One file: the installer. A sum for a file the release does not carry is a trap for
-          # anyone checking hashes, so the retired app zip is not listed.
+          # Both files the release carries: the installer for a first install, the app zip for an
+          # update. A sums file that names a file the release does not carry is a trap for anyone
+          # checking hashes, so the guard below proves every line has a file beside it.
           $exe = Get-ChildItem build\POOF-Setup-*.exe | Select-Object -First 1
+          $zip = Get-ChildItem build\POOF-App-*.zip | Select-Object -First 1
           $lines = @()
-          foreach ($f in @($exe)) {
+          foreach ($f in @($exe, $zip)) {
             if (-not $f) { continue }
             $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
             $lines += "$hash  $($f.Name)"
@@ -228,17 +245,57 @@ jobs:
           name: poof-windows
           path: |
             build/POOF-Setup-*.exe
+            build/POOF-App-*.zip
             build/SHA256SUMS.txt
+
+      # A release missing one of its files failed silently once already: the app fell back to the
+      # full installer and nobody knew. This fails the run instead, before anything is published.
+      - name: A release is all three files, or it does not go out
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build\POOF-Setup-*.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          $zip = Get-ChildItem build\POOF-App-*.zip -ErrorAction SilentlyContinue | Select-Object -First 1
+          $sums = Get-Item build\SHA256SUMS.txt -ErrorAction SilentlyContinue
+          if (-not $exe) { throw "no installer in build: a release needs one" }
+          if (-not $zip) { throw "no app zip in build: the in-app update downloads it, so a release needs one" }
+          if (-not $sums) { throw "no SHA256SUMS.txt in build: a release needs one" }
+          foreach ($line in Get-Content build\SHA256SUMS.txt) {
+            if (-not $line.Trim()) { continue }
+            $parts = $line.Trim() -split '\s+'
+            if ($parts.Count -lt 2) { throw "a sums line names no file: $line" }
+            $h = $parts[0]; $n = $parts[1]
+            $p = Join-Path 'build' $n
+            if (-not (Test-Path $p)) { throw "SHA256SUMS lists $n and the build has no such file" }
+            $got = (Get-FileHash $p -Algorithm SHA256).Hash.ToLower()
+            if ($got -ne $h) { throw "SHA256SUMS says $h for $n and the file hashes to $got" }
+          }
+          Write-Host ("release files: " + $exe.Name + ", " + $zip.Name + ", " + $sums.Name)
 
       - name: Publish the tested installer as a release asset
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          # The installer is the only thing a release offers now. The app zip it used to carry is
-          # retired, so listing it here with fail_on_unmatched_files would fail every tagged build
-          # and, if a stray zip appeared, put the retired file back in front of people.
+          # Three files, and fail_on_unmatched_files so a missing one fails the run rather than
+          # publishing a release the app has to work around.
           files: |
             build/POOF-Setup-*.exe
+            build/POOF-App-*.zip
             build/SHA256SUMS.txt
           generate_release_notes: true
           fail_on_unmatched_files: true
+
+      # Publishing is not the same as publishing correctly: this reads the release back and fails
+      # if a file the app needs is not on it.
+      - name: The published release carries all three files
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $assets = (gh release view $tag --json assets | ConvertFrom-Json).assets
+          $need = @((Get-ChildItem build\POOF-Setup-*.exe).Name, (Get-ChildItem build\POOF-App-*.zip).Name, 'SHA256SUMS.txt')
+          foreach ($n in $need) {
+            if (-not ($assets | Where-Object { $_.name -eq $n })) { throw "the published release has no $n" }
+          }
+          Write-Host ("published: " + (($assets | ForEach-Object { $_.name }) -join ", "))

@@ -300,7 +300,7 @@ async function check(currentVersion) {
   const assets = Array.isArray(release.assets) ? release.assets : [];
   const picked = pickAssets(assets);
   const setup = picked.setup;
-  const appZip = null;
+  const appZip = picked.appZip;
   const sums = picked.sums;
   const newer = isNewer(tag, current);
 
@@ -316,9 +316,9 @@ async function check(currentVersion) {
     assetName: setup ? setup.name : '',
     assetUrl: setup ? setup.browser_download_url : '',
     assetSize: setup ? setup.size : 0,
-    appAssetName: '',
-    appAssetUrl: '',
-    appAssetSize: 0,
+    appAssetName: appZip ? appZip.name : '',
+    appAssetUrl: appZip ? appZip.browser_download_url : '',
+    appAssetSize: appZip ? appZip.size : 0,
     sumsUrl: sums ? sums.browser_download_url : ''
   };
   // firstSeenAt is when he first saw this version offered, and it is what turns the dot red.
@@ -329,7 +329,7 @@ async function check(currentVersion) {
   // Is this exact version already on disk? Only an answer when the file is there and its
   // hash still matches the sums published beside it: a file that changed, or a release that
   // was rebuilt under the same tag, is deleted and fetched again rather than trusted.
-  const downloaded = await storedUpdate(patch.latestVersion, setup ? setup.name : '', patch.sumsUrl);
+  const downloaded = await storedUpdate(patch.latestVersion, appZip ? appZip.name : (setup ? setup.name : ''), patch.sumsUrl);
 
   return {
     ok: true,
@@ -338,7 +338,7 @@ async function check(currentVersion) {
     newer,
     firstSeenAt: st.firstSeenAt || '',
     asset: setup ? { name: setup.name, url: setup.browser_download_url, size: setup.size } : null,
-    app: null,
+    app: appZip ? { name: appZip.name, url: appZip.browser_download_url, size: appZip.size } : null,
     // What will actually be downloaded: the small app zip when the release has one.
     kind: picked.kind,
     size: picked.size,
@@ -361,16 +361,15 @@ async function check(currentVersion) {
 function pickAssets(assets) {
   const list = Array.isArray(assets) ? assets : [];
   const setup = list.find((a) => /^POOF-Setup-.*\.exe$/i.test(String((a && a.name) || ''))) || null;
+  const appZip = list.find((a) => /^POOF-App-.*\.zip$/i.test(String((a && a.name) || ''))) || null;
   const sums = list.find((a) => /^SHA256SUMS\.txt$/i.test(String((a && a.name) || ''))) || null;
-  // There is one file a release offers now: the installer. The app zip it used to offer was
-  // unpacked beside the running version and swapped in by pointer, which is the update that
-  // broke an install and left two copies on disk. It is not looked for at all any more.
   return {
     setup,
+    appZip,
     sums,
-    kind: 'installer',
-    size: setup ? Number(setup.size) || 0 : 0,
-    name: setup ? setup.name : ''
+    kind: appZip ? 'app' : 'installer',
+    size: appZip ? Number(appZip.size) || 0 : (setup ? Number(setup.size) || 0 : 0),
+    name: appZip ? appZip.name : (setup ? setup.name : '')
   };
 }
 
@@ -388,9 +387,12 @@ function dot(currentVersion) {
  */
 async function download(currentVersion, onProgress = () => {}, shouldAbort = () => false) {
   const st = readState();
-  // The installer, always. Nothing here picks a second kind of file any more.
-  const useApp = false;
-  const chosen = { name: st.assetName, url: st.assetUrl, size: Number(st.assetSize || 0) };
+  // The app zip first: the Electron runtime is already on disk and never needs downloading
+  // again. The installer stays as the fallback for a release that has no app zip.
+  const useApp = !!(st.appAssetUrl && st.appAssetName);
+  const chosen = useApp
+    ? { name: st.appAssetName, url: st.appAssetUrl, size: Number(st.appAssetSize || 0) }
+    : { name: st.assetName, url: st.assetUrl, size: Number(st.assetSize || 0) };
   if (!chosen.url || !chosen.name) return { ok: false, error: 'no file to download' };
 
   // This version is already on disk and still matches its published hash: say so instead of
@@ -543,11 +545,6 @@ function canWrite(dir) {
 }
 
 /**
- * RETIRED. The app zip and the pointer it flipped are gone from the product: an update downloads
- * the installer and installs over the copy that is there. This function is kept only because the
- * upgrade matrix still exercises it against an old layout; nothing in the app calls it, and the
- * release it used to install no longer exists.
- *
  * Put a verified app zip on disk as a new version, and point POOF at it.
  *
  * The version that is running is never moved and never deleted: its folder stays exactly where it
@@ -691,12 +688,10 @@ function proveVersion(base, version) {
 }
 
 /** Keep the version that is running and the one it replaced; a third is an old install. */
-function pruneVersions(base, keep = 1) {
+function pruneVersions(base, keep = 2) {
   const versionsDir = path.join(base || '', 'versions');
   const pointer = readPointer(base || '');
-  // Only the version that is running stays. The one it replaced is deleted, because the whole
-  // point of installing over the top is that there is not a second copy to find or clean up.
-  const wanted = [pointer.version].filter(Boolean).map(String);
+  const wanted = [pointer.version, pointer.previous].filter(Boolean).map(String);
   let left = [];
   try { left = fs.readdirSync(versionsDir); } catch (_) { return { removed: [] }; }
   const removed = [];
