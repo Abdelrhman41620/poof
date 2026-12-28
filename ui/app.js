@@ -487,15 +487,17 @@ function renderLibrary(main) {
   // The first paint is the list arriving; every later one is the list scrolling. Rows that
   // animate in on every scroll repaint are what he saw as "it refreshes and jumps back".
   let painted = false;
+  let iconWaits = 0;   // a second wait, then the list is drawn: a row must never hold the list up
   const paint = () => {
     const top = rows.scrollTop;
     const height = rows.clientHeight || 600;
     const start = Math.max(0, Math.floor(top / ROW_H) - 4);
     const end = Math.min(items.length, Math.ceil((top + height) / ROW_H) + 4);
     const slice = items.slice(start, end);
-    if (slice.some((a) => !a.iconDone)) {
+    if (slice.some((a) => !a.iconDone) && iconWaits < 2) {
       // The rows in view are drawn once, when their icons are known, instead of being drawn and
       // then corrected.
+      iconWaits++;
       iconsReady(slice).then(paint, paint);
       return;
     }
