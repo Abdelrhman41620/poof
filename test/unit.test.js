@@ -489,12 +489,23 @@ test('zip: an entry can never land outside the folder it is unpacked into', () =
   assert.throws(() => zip.target(root, '/etc/passwd'), /unsafe path/);
 });
 
-test('update: a release with an app zip is an app update, without one it is the installer', () => {
+test('update: the installer is the only file the updater will take', () => {
+  const update = require('../core/update.js');
+  const withZip = update.pickAssets([
+    { name: 'POOF-Setup-4.8.3.exe', size: 81980098, browser_download_url: 'https://x/setup' },
+    { name: 'POOF-App-4.8.3.zip', size: 291433, browser_download_url: 'https://x/app' },
+    { name: 'SHA256SUMS.txt', size: 174, browser_download_url: 'https://x/sums' }
+  ]);
+  assert.equal(withZip.kind, 'installer');
+  assert.equal(withZip.name, 'POOF-Setup-4.8.3.exe');
+  assert.equal(withZip.size, 81980098);
+  assert.equal(withZip.appZip, undefined);
+  const noSetup = update.pickAssets([{ name: 'POOF-App-4.8.3.zip', size: 291433 }]);
+  assert.equal(noSetup.name, '');
+  assert.equal(noSetup.kind, 'installer');
   const src = fs.readFileSync(path.join(__dirname, '..', 'core', 'update.js'), 'utf8');
-  // The preference is the whole feature: the small asset is chosen when the release has it.
-  assert.match(src, /POOF-App-.*\\.zip/);
-  assert.ok(src.includes('const useApp = !!(st.appAssetUrl'));
-  assert.match(src, /downloadedKind: useApp \? 'app' : 'installer'/);
+  assert.ok(!/POOF-App-/.test(src), 'the updater still names the app zip');
+  assert.ok(!src.includes('st.appAssetUrl'), 'the updater still reads a stored app asset');
 });
 
 test('every string the app asks t() for has an Arabic entry', () => {
@@ -643,14 +654,14 @@ test('an update that passes its proof flips the pointer and keeps the version it
   assert.ok(fs.existsSync(path.join(base, 'versions', '4.8.0', 'package.json')), 'the version he was on is still on disk to fall back to');
 });
 
-test('pruning keeps the version that runs and the one it replaced', () => {
+test('pruning leaves exactly the version that runs, so there is no second copy', () => {
   const update = require('../core/update');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-prune-'));
   for (const v of ['4.6.0', '4.7.0', '4.8.0', '4.8.1']) fs.mkdirSync(path.join(dir, 'versions', v), { recursive: true });
   fs.writeFileSync(path.join(dir, 'current.json'), JSON.stringify({ version: '4.8.1', previous: '4.8.0' }));
   const out = update.pruneVersions(dir);
-  assert.deepEqual(fs.readdirSync(path.join(dir, 'versions')).sort(), ['4.8.0', '4.8.1']);
-  assert.deepEqual(out.removed.sort(), ['4.6.0', '4.7.0']);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'versions')).sort(), ['4.8.1']);
+  assert.deepEqual(out.removed.sort(), ['4.6.0', '4.7.0', '4.8.0']);
 });
 
 test('another drive only offers what is recognisably a leftover', () => {
@@ -776,18 +787,16 @@ test('every child_process call in the shipped code is actually imported', () => 
 
 /* ---------------- 4.6.1: the helper's arguments never travel on a command line ---------------- */
 
-test('the helper is started with no path on its command line', () => {
+test('the installer helper is started directly, and the request file is still read', () => {
   const update = fs.readFileSync(path.join(__dirname, '..', 'core', 'update.js'), 'utf8');
   const main = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.js'), 'utf8');
-  // PowerShell's Start-Process joins an argument list with plain spaces and quotes nothing, so
-  // a path with a space in it arrives in pieces. The request is a file; the line carries a flag.
-  assert.ok(update.includes("'-EncodedCommand'"), 'the launcher must not build a command string');
-  assert.ok(update.includes('update-request.json'), 'the request file must exist');
-  assert.ok(!/JSON\.stringify\(exe\)/.test(update), 'no JSON escaping in a PowerShell line');
-  assert.ok(main.includes('update.writeRequest('), 'the app must write the request');
-  assert.ok(main.includes("['--apply-app-update']"), 'the flag is the only argument');
-  assert.ok(!main.includes("'--apply-app-update', st.downloadedFile"), 'the path must not be on the line');
+  assert.ok(!main.includes('--apply-app-update'), 'the app-zip helper is still started');
+  assert.ok(!main.includes('update.installVersion('), 'the app still installs an unpacked version');
+  assert.ok(main.includes("['--apply-update', st.downloadedFile]"), 'the installer helper takes the verified file');
   assert.ok(main.includes('update.waitForExit('), 'the helper must wait for the old window to close');
+  assert.ok(update.includes('update-request.json'), 'the request file must exist');
+  assert.ok(main.includes('update.writeRequest('), 'the app must write the request');
+  assert.ok(!/JSON\.stringify\(exe\)/.test(update), 'no JSON escaping in a PowerShell line');
 });
 
 test('the request the helper works from keeps a path with a space whole', () => {
