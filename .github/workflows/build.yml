@@ -92,19 +92,40 @@ jobs:
 
       # An empty artifact used to pass as a green run, which is how a rig that never started
       # looked like a rig that found nothing. A run with no photographs is a failed run.
-      # Not "the call returned": Windows' own list, read back after the removals the rig did.
-      - name: The restore point the app made is in Windows' own list
+      # Not "the call returned". Two things are read back after the removals the rig did: what
+      # the app itself recorded when it asked Windows for a checkpoint, and Windows' own list of
+      # restore points. Windows Server, which this runner is, does not support System Protection
+      # at all, so on this machine the honest evidence is the app's own record of the attempt and
+      # what Windows answered - and the step says so rather than pretending a point was made.
+      - name: "The restore point: what the app asked Windows for, and what Windows has"
         shell: pwsh
         run: |
+          $log = Join-Path $env:LOCALAPPDATA 'POOF\restore.log'
+          Write-Host ("restore log: " + $log)
+          $attempts = @()
+          if (Test-Path $log) {
+            $attempts = @(Get-Content $log | Where-Object { $_.Trim() } | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } })
+          }
+          Write-Host ("restore point attempts recorded by the app: " + $attempts.Count)
+          foreach ($a in $attempts) { Write-Host ("  " + $a.at + " '" + $a.label + "' created=" + $a.created + " verified=" + $a.verified + " protection=" + $a.protectionEnabled + " " + $a.error) }
+          if (-not $attempts.Count) { throw "the app never asked Windows for a restore point during a removal" }
           $points = @()
-          try { $points = @(Get-ComputerRestorePoint) } catch { $points = @() }
-          Write-Host ("restore points on this machine: " + $points.Count)
-          if ($points.Count) { $points | Select-Object SequenceNumber, Description, CreationTime | Format-Table -AutoSize | Out-String | Write-Host }
-          $today = (Get-Date).Date
-          $ours = @($points | Where-Object { $_.CreationTime -and ([datetime]$_.CreationTime) -ge $today })
-          if (-not $ours.Count) { throw "no restore point was created today: the app did not make one, or Windows refused" }
-          $made = $ours[0]
-          Write-Host ("the restore point this run made: sequence " + $made.SequenceNumber + ", '" + $made.Description + "', created " + ([datetime]$made.CreationTime).ToString("yyyy-MM-dd HH:mm:ss"))
+          $supported = $true
+          try { $points = @(Get-ComputerRestorePoint -ErrorAction Stop) } catch { $supported = $false; Write-Host ("Windows will not list restore points here: " + $_.Exception.Message) }
+          if ($supported) {
+            Write-Host ("restore points on this machine: " + $points.Count)
+            if ($points.Count) { $points | Select-Object SequenceNumber, Description, CreationTime | Format-Table -AutoSize | Out-String | Write-Host }
+            $today = (Get-Date).Date
+            $ours = @($points | Where-Object { $_.CreationTime -and ([datetime]$_.CreationTime) -ge $today })
+            if (-not $ours.Count) { throw "Windows supports restore points and the app asked for one, but none was created today" }
+            $made = $ours[0]
+            Write-Host ("the restore point this run made: sequence " + $made.SequenceNumber + ", '" + $made.Description + "', created " + ([datetime]$made.CreationTime).ToString("yyyy-MM-dd HH:mm:ss"))
+          } else {
+            $last = $attempts[$attempts.Count - 1]
+            if ($last.verified) { throw "the app says it verified a restore point, but Windows will not list any: that claim cannot be true" }
+            Write-Host ("this machine cannot make restore points, and the app recorded that: " + $last.error)
+            Write-Host "THE RESTORE POINT ITSELF COULD NOT BE PROVEN ON THIS RUNNER: Windows Server does not support System Protection."
+          }
 
       - name: The rig must have photographed the app
         shell: pwsh

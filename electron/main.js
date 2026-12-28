@@ -658,13 +658,28 @@ async function deleteTargets(list) {
  * chose. It removes nothing: the app's own dialog lists what came back, with the whole name and
  * the whole path, and that dialog is the only thing that removes a file. */
 ipcMain.handle('files:pick', async () => {
-  if (!win) return { canceled: true, paths: [] };
-  const r = await dialog.showOpenDialog(win, {
-    title: 'Choose what to delete',
-    buttonLabel: 'Choose',
-    properties: ['openFile', 'openDirectory', 'multiSelections', 'dontAddToRecent']
-  });
-  return { canceled: !!r.canceled, paths: (r.filePaths || []).slice() };
+  const note = (what) => {
+    try {
+      paths.ensure();
+      require('fs').appendFileSync(path.join(path.dirname(paths.quarantine), 'pick.log'), JSON.stringify(Object.assign({ at: new Date().toISOString() }, what)) + '\n');
+    } catch (_) {}
+  };
+  if (!win) { note({ invoked: true, opened: false, why: 'no window' }); return { canceled: true, paths: [] }; }
+  note({ invoked: true, opened: true });
+  let r = null;
+  try {
+    r = await dialog.showOpenDialog(win, {
+      title: 'Choose what to delete',
+      buttonLabel: 'Choose',
+      properties: ['openFile', 'openDirectory', 'multiSelections', 'dontAddToRecent']
+    });
+  } catch (e) {
+    note({ invoked: true, opened: true, error: String((e && e.message) || e) });
+    return { canceled: true, paths: [], error: String((e && e.message) || e) };
+  }
+  const out = { canceled: !!r.canceled, paths: (r.filePaths || []).slice() };
+  note({ invoked: true, opened: true, canceled: out.canceled, paths: out.paths });
+  return out;
 });
 
 ipcMain.handle('files:measure', async (_e, list) => measureTargets(Array.isArray(list) ? list : []));

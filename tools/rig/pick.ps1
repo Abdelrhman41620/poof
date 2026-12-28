@@ -23,7 +23,9 @@ while (-not $dlg -and (Get-Date) -lt $deadline) {
   foreach ($w in $wins) {
     try {
       $p = Get-Process -Id $w.Current.ProcessId -ErrorAction Stop
-      if ($p.ProcessName -like 'POOF*') { $dlg = $w; break }
+      # The installed app runs as POOF.exe; the rig's own launch of the same code runs as
+      # electron.exe. Either is the app, and nothing else on the machine is.
+      if ($p.ProcessName -like 'POOF*' -or $p.ProcessName -like 'electron*') { $dlg = $w; break }
     } catch { }
   }
   if (-not $dlg) { Start-Sleep -Milliseconds 250 }

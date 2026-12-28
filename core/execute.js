@@ -156,6 +156,17 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}, result = newResu
       return result;
     }
     const rp = await restore.create('POOF - before removing ' + plan.app.name);
+    // The checkpoint is made without asking him and without telling him, so the only place its
+    // outcome can be read is here: one line per attempt, in the app's own folder.
+    try {
+      paths.ensure();
+      const line = JSON.stringify({
+        at: new Date().toISOString(), label: plan.app && plan.app.name,
+        created: !!rp.created, verified: !!rp.verified, error: rp.error || '',
+        protectionEnabled: !!rp.protectionEnabled, serviceState: rp.serviceState || ''
+      });
+      require('fs').appendFileSync(path.join(path.dirname(paths.quarantine), 'restore.log'), line + '\n');
+    } catch (_) {}
     result.restorePoint = rp;
     push({
       kind: 'restore-point',

@@ -1871,12 +1871,20 @@ async function main() {
         b.click();
         return true;
       });
-      say('browse pressed: ' + pressedBrowse);
+      const pickLog = () => {
+        try {
+          const f = path.join(process.env.LOCALAPPDATA || '', 'POOF', 'pick.log');
+          const lines = fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean);
+          return lines.slice(-4).join(' | ');
+        } catch (_) { return ''; }
+      };
+      say('browse pressed: ' + pressedBrowse + ' (picker log before: ' + pickLog() + ')');
       if (!pressedBrowse) report.failures.push({ step: '22b-browse', error: 'the Files page has no Browse button to press' });
       const picked = require('child_process').spawnSync('powershell.exe',
         ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'tools', 'rig', 'pick.ps1'), '-Path', target],
         { encoding: 'utf8', timeout: 120000, windowsHide: true });
       say('picker: ' + String((picked && picked.stdout) || '').replace(/\s+/g, ' ').trim() + ' | ' + String((picked && picked.stderr) || '').replace(/\s+/g, ' ').trim().slice(0, 200));
+      say('picker log after the press: ' + pickLog());
       let listed = null;
       for (let i = 0; i < 50; i++) {
         await page.waitForTimeout(400);
@@ -3337,7 +3345,17 @@ async function main() {
       if (!before.length) {
         report.notes.push('quarantine: nothing was in the store on this runner, so Restore and Delete forever were not pressed');
       } else {
-        const first = before[0];
+        // The row on screen and the entry in the list are matched by the label each one shows:
+        // pressing the first drawn row and then looking for the first entry in the list was how
+        // this step could report a working restore as a broken one.
+        const rowInfo = await page.evaluate(() => {
+          const row = document.querySelector('.tool-rows .trow');
+          if (!row) return null;
+          const label = ((row.querySelector('.txt b') || {}).textContent || '').trim();
+          const small = ((row.querySelector('.txt small') || {}).textContent || '').trim();
+          return { label, small };
+        });
+        const first = (before.find((b) => rowInfo && b.label === rowInfo.label)) || before[0];
         const restored = await page.evaluate(() => {
           const row = document.querySelector('.tool-rows .trow');
           const b = row ? Array.from(row.querySelectorAll('.btn')).find((x) => /restore|استرجاع|رجّع/i.test(x.textContent || '')) : null;
@@ -3368,13 +3386,14 @@ async function main() {
         if (!second) {
           report.notes.push('quarantine: only one entry existed, so Delete forever was not pressed');
         } else {
-          const pressed = await page.evaluate(() => {
-            const row = Array.from(document.querySelectorAll('.tool-rows .trow')).find((r) => /delete forever|امسح نهائي|حذف نهائي/i.test(r.textContent || ''));
+          const pressed = await page.evaluate((label) => {
+            const rows = Array.from(document.querySelectorAll('.tool-rows .trow'));
+            const row = rows.find((r) => ((r.querySelector('.txt b') || {}).textContent || '').trim() === label) || rows[0];
             const b = row ? Array.from(row.querySelectorAll('.btn')).find((x) => /delete forever|امسح نهائي|حذف نهائي/i.test(x.textContent || '')) : null;
             if (!b) return false;
             b.click();
             return true;
-          });
+          }, second.label);
           await page.waitForTimeout(3500);
           const left = await page.evaluate(async () => {
             const list = (window.api && api.quarantine && api.quarantine.list) ? await api.quarantine.list() : (S.tools.quarantine || []);
