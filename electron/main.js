@@ -596,15 +596,11 @@ ipcMain.handle('files:measure', async (_e, list) => measureTargets(Array.isArray
 // The delete tool's own browser: the disk, listed by POOF, with full names and long paths.
 ipcMain.handle('files:browse', async (_e, dir) => (isWin ? browse.entries(String(dir || '')) : { dir: '', parent: '', drives: ['/'], entries: [] }));
 
-ipcMain.handle('files:pick', async () => {
-  const opts = {
-    title: 'Choose files to delete',
-    properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
-    buttonLabel: 'Choose'
-  };
-  const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
-  return { canceled: !!r.canceled, paths: r.canceled ? [] : (r.filePaths || []) };
-});
+/* There is no native "choose a file" dialog in POOF, on purpose. Windows' own open dialog cannot
+ * name a file whose name it truncates: it fills its field with part of the name and then answers
+ * "File not found. Check the file name and try again" before POOF is ever given a path. That is
+ * the dialog he photographed, on a file he could see in Explorer. Picking is done in the app's own
+ * browser (files:browse), which lists the disk itself and carries the full path of what is ticked. */
 
 ipcMain.handle('files:delete', async (_e, payload = {}) => {
   const list = Array.isArray(payload.paths) ? payload.paths : [];

@@ -3530,12 +3530,21 @@ function deleteResult(res) {
   if (S.view === 'files') renderMain();
 }
 
+/* Bringing a file in is done in POOF's own browser, never in Windows' open dialog. That dialog
+ * cannot name a file whose name it truncates - it fills its field with part of the name and then
+ * says "File not found. Check the file name and try again" before POOF is given a path at all,
+ * which is exactly what he photographed. The browser on the Files page lists the disk itself and
+ * hands over the full path of whatever is ticked. */
 async function browseFiles() {
   if (!api || !api.files) { toast('This build cannot delete files'); return; }
-  const r = await api.files.pick();
-  if (!r || r.canceled) return;
-  const paths = (r.paths || []).filter(Boolean);
-  if (paths.length) deleteForever(paths);
+  closeModal();
+  if (S.view !== 'files') setView('files');
+  const card = document.querySelector('.browser');
+  if (card) {
+    card.scrollIntoView({ block: 'start' });
+    card.classList.add('browse-now');
+    setTimeout(() => card.classList.remove('browse-now'), 1400);
+  }
 }
 
 /* The Files page: the drop area, the Browse button, the Explorer entry, and the last thing that

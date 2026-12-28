@@ -16,7 +16,6 @@ contextBridge.exposeInMainWorld('poof', {
   },
   files: {
     measure: (paths) => ipcRenderer.invoke('files:measure', paths),
-    pick: () => ipcRenderer.invoke('files:pick'),
     browse: (dir) => ipcRenderer.invoke('files:browse', dir),
     remove: (paths) => ipcRenderer.invoke('files:delete', { paths })
   },

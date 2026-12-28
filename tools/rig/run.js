@@ -1635,6 +1635,11 @@ async function main() {
       const base = fs.mkdtempSync(path.join(require('os').tmpdir(), 'poof-awkward-'));
       const stub = path.join(base, 'Abdelrahman_Mohamed_Omar_Transfer_Homework');
       fs.writeFileSync(stub, '');
+      // A name longer than his, which is the case that matters: Windows' own open dialog truncated
+      // a name like this and refused it before POOF saw a path. Nothing in POOF may shorten it.
+      const longName = 'Abdelrahman_Mohamed_Omar_Transfer_Homework_and_a_far_longer_name_than_his_2026_edition.txt';
+      const longNameFile = path.join(base, longName);
+      fs.writeFileSync(longNameFile, 'long name');
       let deep = base;
       for (let i = 0; i < 12; i++) deep = path.join(deep, 'folder-with-a-long-name-' + i);
       fs.mkdirSync(deep, { recursive: true });
@@ -1647,7 +1652,7 @@ async function main() {
         "$f=[System.IO.File]::Open('" + locked.replace(/'/g, "''") + "','Open','ReadWrite','None'); Start-Sleep -Seconds 40; $f.Close()"],
         { stdio: 'ignore' });
       await page.waitForTimeout(1200);
-      const before = { stub: fs.existsSync(stub), long: fs.existsSync(longFile), locked: fs.existsSync(locked) };
+      const before = { stub: fs.existsSync(stub), long: fs.existsSync(longFile), longName: fs.existsSync(longNameFile), locked: fs.existsSync(locked) };
       say('awkward files made: ' + JSON.stringify({ before, longPathLength: longFile.length }));
 
       await view('files');
@@ -1704,8 +1709,16 @@ async function main() {
         }
         await page.evaluate(() => window.__rigClose && window.__rigClose()).catch(() => {});
         await page.waitForTimeout(400);
+        return shown;
       };
       await removeOne(stub, 'stub');
+      // The name longer than his, end to end: the dialog has to carry the whole name it is about
+      // to delete, and the file has to be gone afterwards. A shortened name here is the defect.
+      const longShown = await removeOne(longNameFile, 'long-name');
+      const wanted = 'Abdelrahman_Mohamed_Omar_Transfer_Homework_and_a_far_longer_name_than_his_2026_edition.txt';
+      const carried = !!(longShown && (longShown.rows || []).some((r) => r.indexOf(wanted) !== -1));
+      say('long name in the delete dialog: ' + JSON.stringify({ carried, rows: longShown && longShown.rows }));
+      if (!carried) report.failures.push({ step: '37-awkward-delete', error: 'the delete dialog did not carry the full long name: ' + JSON.stringify(longShown) });
       await removeOne(longFile, 'long-path');
       await removeOne(locked, 'locked');
       try { holder.kill(); } catch (_) {}

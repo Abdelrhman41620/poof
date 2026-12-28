@@ -951,6 +951,9 @@ html[dir="rtl"] .wctl { margin-left: 0; margin-right: 4px; }
 .br-path { flex: 1 1 auto; min-width: 0; font-size: 11.5px; color: var(--muted); direction: ltr; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace; }
 .br-count { font-size: 10px; color: var(--dim); white-space: nowrap; }
 .br-list { max-height: 320px; overflow: auto; }
+/* Where Browse sends him: the browser card itself, lit for a moment so it is obvious which part of
+   the page is the thing he was asked to pick in. */
+.browser.browse-now { box-shadow: 0 0 0 2px var(--peach-a), 0 22px 50px rgba(6, 4, 16, 0.38); }
 .br-row { display: grid; grid-template-columns: 22px 1fr 92px; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px solid rgba(255,255,255,0.04); cursor: default; }
 .br-row.dir { cursor: pointer; }
 .br-row:hover { background: rgba(255,255,255,0.03); }
