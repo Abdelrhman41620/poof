@@ -632,6 +632,9 @@ function appRow(app, i) {
   };
   if (app.iconUrl) {
     const img = el('img');
+    // A source that will not decode is the same as no source: the row shows its lettered tile
+    // rather than an image element that failed and left the square empty.
+    img.onerror = () => { try { img.remove(); } catch (_) {} if (!ic.childElementCount) plain(); };
     img.src = app.iconUrl;
     ic.appendChild(img);
   } else {
@@ -759,11 +762,18 @@ function renderDetail() {
     return;
   }
   const card = el('div', 'card');
-  // The program's own icon, bare: no plate, no rounded square, no letter badge. A program with
-  // no icon to give shows no icon here rather than a box with its initials in it.
+  // The program's own icon, bare: no plate and no rounded square. A program with no icon to give
+  // gets its own letter on a tile in its own colour, the same mark the row carries, and never an
+  // empty square: the two places have to agree or the card looks like a different program.
   const big = el('div', 'big');
   if (app.iconUrl) {
     const img = el('img');
+    img.onerror = () => {
+      try { img.remove(); } catch (_) {}
+      big.classList.add('plain');
+      big.textContent = initialsOf(app.name);
+      big.style.background = app.color || '#3d3a52';
+    };
     img.src = app.iconUrl;
     big.appendChild(img);
     card.appendChild(big);
@@ -3387,6 +3397,32 @@ function openModal(title, sub) {
   $('#mFoot').innerHTML = '';
   $('#scrim').classList.add('on');
 }
+/* Nothing the user is asked to judge is cut in silence. A dense list has to keep one line per row,
+ * so the name in it is elided with an ellipsis, and every elided string carries its whole text as
+ * its tooltip. The two places where he acts on the item - the detail panel and the delete dialog -
+ * wrap the full name and the full path instead of cutting either. */
+function titleize() {
+  const sel = '.row b, .row small, .del-row .nmx b, .del-row .nmx small, .sw-path, .sw-row .t, ' +
+    '.sw-row .t small, .br-name, .br-path, .clean-log .nm, .item .txt, .live .path, .admin span, ' +
+    '.live-chip span, .clean-top .clean-now, .trow small';
+  const list = document.querySelectorAll(sel);
+  for (let i = 0; i < list.length; i++) {
+    const full = String(list[i].textContent || '').trim();
+    if (full && list[i].title !== full) list[i].title = full;
+  }
+}
+let titleizeQueued = false;
+function queueTitleize() {
+  if (titleizeQueued) return;
+  titleizeQueued = true;
+  requestAnimationFrame(() => { titleizeQueued = false; titleize(); });
+}
+function watchTitles() {
+  try { new MutationObserver(queueTitleize).observe(document.body, { childList: true, subtree: true }); } catch (_) {}
+  titleize();
+}
+if (document.body) watchTitles(); else window.addEventListener('DOMContentLoaded', watchTitles);
+
 function closeModal() {
   if (S.running) return;
   deleteFlow++;   // whatever was in flight no longer owns the dialog

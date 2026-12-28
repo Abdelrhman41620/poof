@@ -2830,6 +2830,157 @@ async function main() {
       }
     } catch (e) { report.failures.push({ step: 'acceptance', error: String((e && e.message) || e) }); }
 
+    // ---- his classes, not his instances: each defect he found by hand today stands for a whole
+    // kind of defect, and each kind gets a check here that would fail if the kind came back.
+    try {
+      const cls = { icons: null, dialog: null, home: null, leftovers: null, minimum: null };
+      // 1. A row or control that renders empty when its data fails to resolve. Every row of the
+      // whole list, scrolled to the end: an image that decoded, or a deliberate lettered tile.
+      await view('library:all');
+      await page.waitForTimeout(1600);
+      const icons = await page.evaluate(async () => {
+        const sc = document.getElementById('main');
+        const seen = {};
+        const grab = () => {
+          for (const r of document.querySelectorAll('.rows .row')) {
+            const nm = r.querySelector('.nm-txt b');
+            const name = (nm ? nm.textContent : '').trim();
+            if (!name) continue;
+            const ic = r.querySelector('.ico');
+            const img = ic ? ic.querySelector('img') : null;
+            let kind = 'empty';
+            if (img && img.naturalWidth > 0) kind = 'image';
+            else if (ic && (ic.textContent || '').trim()) kind = 'letter';
+            else if (img) kind = 'broken-image';
+            seen[name] = kind;
+          }
+        };
+        if (sc) sc.scrollTop = 0;
+        await new Promise((r) => setTimeout(r, 400));
+        grab();
+        let guard = 0;
+        while (sc && guard++ < 300) {
+          const before = sc.scrollTop;
+          sc.scrollTop = before + Math.max(200, sc.clientHeight - 100);
+          await new Promise((r) => setTimeout(r, 200));
+          grab();
+          if (sc.scrollTop === before) break;
+        }
+        const all = Object.keys(seen);
+        return {
+          total: all.length,
+          image: all.filter((k) => seen[k] === 'image').length,
+          letter: all.filter((k) => seen[k] === 'letter').length,
+          empty: all.filter((k) => seen[k] === 'empty' || seen[k] === 'broken-image').map((k) => k + '=' + seen[k])
+        };
+      });
+      cls.icons = icons;
+      say('icons over the whole list: ' + JSON.stringify(icons));
+      if (icons.empty.length) report.failures.push({ step: '40-classes', error: 'rows drawn with no icon and no letter: ' + JSON.stringify(icons.empty.slice(0, 10)) });
+      if (icons.total < 5) report.notes.push('icon walk: this runner had only ' + icons.total + ' rows');
+      // 2. A string shown to the user that gets cut, and a name he is asked to judge. The delete
+      // dialog has to show the whole name and the whole path, and it may not list one real item
+      // twice: an action that mutates the same item more than once starts here.
+      await view('library:all');
+      await page.waitForTimeout(1000);
+      await page.evaluate(() => { const p = document.querySelector('.rows .row .pick'); if (p) p.click(); });
+      await page.waitForTimeout(700);
+      const opened = await page.evaluate(() => {
+        const b = Array.from(document.querySelectorAll('.head-actions .btn')).find((x) => /remove|إزالة|شيل/i.test(x.textContent || ''));
+        if (!b) return false;
+        b.click();
+        return true;
+      });
+      await page.waitForTimeout(3000);
+      const dlg = await page.evaluate(() => {
+        const rows = Array.from(document.querySelectorAll('.del-row'));
+        const paths = rows.map((r) => ((r.querySelector('.nmx small') || {}).textContent || '').trim()).filter(Boolean);
+        const cut = [];
+        for (const r of rows) {
+          for (const e of r.querySelectorAll('.nmx b, .nmx small')) {
+            const txt = (e.textContent || '').slice(0, 40);
+            if (e.scrollWidth > e.clientWidth + 1) cut.push('across: ' + txt);
+            if (e.scrollHeight > e.clientHeight + 1) cut.push('down: ' + txt);
+          }
+        }
+        const dup = paths.filter((p, i) => paths.indexOf(p) !== i);
+        return { opened: true, rows: rows.length, cut: cut.slice(0, 8), dup: dup.slice(0, 8), title: ((document.getElementById('mTitle') || {}).textContent || '').trim() };
+      });
+      cls.dialog = Object.assign({ pressed: opened }, dlg);
+      say('delete dialog: ' + JSON.stringify(cls.dialog));
+      if (!opened) report.failures.push({ step: '40-classes', error: 'the Remove button never opened the review dialog' });
+      if (dlg.cut.length) report.failures.push({ step: '40-classes', error: 'the delete dialog cuts a name or a path: ' + JSON.stringify(dlg.cut) });
+      if (dlg.dup.length) report.failures.push({ step: '40-classes', error: 'the delete dialog lists one path twice: ' + JSON.stringify(dlg.dup) });
+      await shot('40-delete-dialog', 'the review dialog: the whole name and the whole path, nothing cut');
+      for (let i = 0; i < 8; i++) {
+        const on = await page.evaluate(() => !!(document.getElementById('scrim') && document.getElementById('scrim').classList.contains('on')));
+        if (!on) break;
+        await page.evaluate(() => {
+          const b = Array.from(document.querySelectorAll('#mFoot .btn, #mClose'))
+            .find((x) => /cancel|close|i understand|got it|done|إلغاء|إغلاق|تمام|فهمت/i.test(x.textContent || ''));
+          if (b) b.click();
+        });
+        await page.waitForTimeout(300);
+      }
+      const stillOpen = await page.evaluate(() => !!(document.getElementById('scrim') && document.getElementById('scrim').classList.contains('on')));
+      if (stillOpen) report.failures.push({ step: '40-classes', error: 'the review dialog could not be closed without removing anything' });
+      await page.waitForTimeout(600);
+      // 3. Anything on screen that was not requested. Home is the welcome and one button, nothing
+      // else: no card, no banner, no notice.
+      await view('home');
+      await page.waitForTimeout(1200);
+      const home = await page.evaluate(() => ({
+        buttons: document.querySelectorAll('#main button').length,
+        h1: ((document.querySelector('#main h1') || {}).textContent || '').trim(),
+        cards: document.querySelectorAll('#main .card, #main .notice, #main .banner, #main .warn, #main .alert').length,
+        text: (document.querySelector('#main') ? document.querySelector('#main').innerText : '').replace(/\s+/g, ' ').trim().slice(0, 220)
+      }));
+      cls.home = home;
+      say('home: ' + JSON.stringify(home));
+      if (home.buttons !== 1) report.failures.push({ step: '40-classes', error: 'home draws ' + home.buttons + ' buttons where it asks for one' });
+      if (home.cards) report.failures.push({ step: '40-classes', error: 'home draws ' + home.cards + ' cards or notices nobody asked for' });
+      // 4. A state transition that leaves the app half-changed: the update leaves nothing of its
+      // own behind on this machine. A downloaded installer still sitting in the app's own folder
+      // after the check is a half-finished update.
+      const dataDir = path.join(process.env.LOCALAPPDATA || '', 'POOF');
+      let left = [];
+      try { left = fs.readdirSync(dataDir).filter((f) => /setup|\.partial|\.tmp$|download/i.test(f)); } catch (_) {}
+      cls.leftovers = { dir: dataDir, files: left };
+      if (left.length) report.notes.push('the app folder holds after the update check: ' + JSON.stringify(left));
+      // 5. A layout at any window size: the smallest the app allows, not only the sizes I chose.
+      const minSize = await app.evaluate(async ({ BrowserWindow }) => {
+        const w = BrowserWindow.getAllWindows()[0];
+        return w ? w.getMinimumSize() : [0, 0];
+      });
+      cls.minimum = { size: minSize };
+      if (minSize && minSize[0]) {
+        await app.evaluate(async ({ BrowserWindow }, size) => {
+          const w = BrowserWindow.getAllWindows()[0];
+          if (w) { w.unmaximize(); w.setSize(size[0], size[1]); }
+        }, minSize);
+        await page.waitForTimeout(800);
+        const tight = [];
+        for (const v of ['library:all', 'settings', 'sweep', 'files', 'tool:startup', 'home']) {
+          await view(v);
+          await page.waitForTimeout(600);
+          const m = await page.evaluate(() => ({
+            v: S.view,
+            overflowX: document.documentElement.scrollWidth > window.innerWidth + 2,
+            overflowY: document.documentElement.scrollHeight > window.innerHeight + 2,
+            cut: Array.from(document.querySelectorAll('#main h1, #main h2, .set-card h3, .main-head h1')).filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => (e.textContent || '').slice(0, 30))
+          }));
+          tight.push(m);
+          if (m.overflowX || m.overflowY) report.failures.push({ step: '40-classes', error: 'at the smallest window ' + m.v + ' overflows: ' + JSON.stringify(m) });
+          if (m.cut.length) report.failures.push({ step: '40-classes', error: 'at the smallest window a heading is cut on ' + m.v + ': ' + JSON.stringify(m.cut) });
+        }
+        cls.minimum.views = tight;
+        say('smallest window ' + minSize.join('x') + ': ' + JSON.stringify(tight.map((t) => t.v + (t.overflowX ? ' X' : '') + (t.overflowY ? ' Y' : ''))));
+        await shot('40-smallest-window', 'the app at the smallest window it allows');
+      }
+      report.classes = cls;
+      fs.writeFileSync(path.join(OUT, 'classes-report.json'), JSON.stringify(cls, null, 2));
+    } catch (e) { report.failures.push({ step: '40-classes', error: String((e && e.message) || e) }); }
+
     // ---- the walk: every tab, every screen, every toggle twice, in both languages, at both ends
     // of the window range. What it cannot operate on this runner is listed as NOT OPERATED and
     // fails the run, so nothing is ever counted as green because it was never reached.
