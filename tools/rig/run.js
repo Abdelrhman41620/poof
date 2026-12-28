@@ -338,11 +338,48 @@ async function main() {
         await page.waitForTimeout(1500);
         const restored = ps("(Get-ItemProperty 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run' -Name '" + pick.name.replace(/'/g, "''") + "' -ErrorAction SilentlyContinue).'" + pick.name.replace(/'/g, "''") + "'");
         const dupes = ps("(Get-Item 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run').GetValueNames() | Where-Object { $_ -eq '" + pick.name.replace(/'/g, "''") + "' } | Measure-Object | Select-Object -ExpandProperty Count");
-        say('startup put back: ' + JSON.stringify({ back, restored, copies: dupes }));
-        if (!restored) report.failures.push({ step: '04b-startup-persists', error: 'turning it back on did not put the value back in the Run key: ' + JSON.stringify({ back, restored }) });
+        const said = await page.evaluate(() => ((document.getElementById('toast') || {}).textContent || '').trim());
+        say('startup put back: ' + JSON.stringify({ back, restored, copies: dupes, appSaid: said }));
+        if (!restored) report.failures.push({ step: '04b-startup-persists', error: 'turning it back on did not put the value back in the Run key: ' + JSON.stringify({ back, restored, appSaid: said }) });
         if (String(dupes).trim() !== '1') report.failures.push({ step: '04b-startup-persists', error: 'turning it back on left ' + dupes + ' copies of the value instead of one' });
       }
     } catch (e) { report.failures.push({ step: '04b-startup-persists', error: String((e && e.message) || e) }); }
+
+    // The switch end to end with the app out of the picture: the script itself has to take a real
+    // Run value away and put the same value back. When the app path fails, this says whether the
+    // script is wrong or the plumbing that calls it is.
+    try {
+      const cp2 = require('child_process');
+      const script = require('path').join(__dirname, '..', '..', 'ps', 'startup-toggle.ps1');
+      const RUN = 'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run';
+      const RUNPS = 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run';
+      const PROBE = 'POOFStartupProbe';
+      const VALUE = 'C:\\Windows\\System32\\notepad.exe';
+      const ps = (cmd) => {
+        try { return cp2.execFileSync('powershell.exe', ['-NoProfile', '-Command', cmd], { encoding: 'utf8', timeout: 30000 }).trim(); }
+        catch (e) { return 'ERR ' + String((e && e.message) || e); }
+      };
+      const runScript = (args) => {
+        try { return cp2.execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script].concat(args), { encoding: 'utf8', timeout: 45000 }).trim(); }
+        catch (e) { return 'ERR ' + String((e && e.message) || e); }
+      };
+      ps("New-Item -Path '" + RUNPS + "' -Force | Out-Null; Set-ItemProperty -Path '" + RUNPS + "' -Name '" + PROBE + "' -Value '" + VALUE + "'");
+      const seeded = ps("(Get-ItemProperty '" + RUNPS + "' -Name '" + PROBE + "').'" + PROBE + "'");
+      const offRes = runScript(['-Kind', 'run-key', '-Key', RUN, '-Name', PROBE, '-Command', VALUE]);
+      const goneVal = ps("(Get-ItemProperty '" + RUNPS + "' -Name '" + PROBE + "').'" + PROBE + "'");
+      const recId = ps("$r = Get-ChildItem 'HKCU:\\Software\\POOF\\DisabledStartup' -ErrorAction SilentlyContinue | Where-Object { (Get-ItemProperty $_.PSPath).Name -eq '" + PROBE + "' } | Select-Object -First 1; if ($r) { $r.PSChildName }");
+      const onRes = recId && !/^ERR/.test(recId) ? runScript(['-Kind', 'run-key', '-Key', RUN, '-Name', PROBE, '-Command', VALUE, '-Id', recId, '-Enable']) : 'no store record to enable';
+      const backVal = ps("(Get-ItemProperty '" + RUNPS + "' -Name '" + PROBE + "').'" + PROBE + "'");
+      const storeLeft = ps("(Get-ChildItem 'HKCU:\\Software\\POOF\\DisabledStartup' -ErrorAction SilentlyContinue | Where-Object { (Get-ItemProperty $_.PSPath).Name -eq '" + PROBE + "' } | Measure-Object).Count");
+      ps("Remove-ItemProperty -Path '" + RUNPS + "' -Name '" + PROBE + "' -ErrorAction SilentlyContinue");
+      say('startup script on its own: ' + JSON.stringify({ seeded, offRes, goneVal, recId, onRes, backVal, storeLeft }));
+      if (seeded !== VALUE) report.failures.push({ step: '04c-startup-script', error: 'the probe value could not be written to the Run key, so the script was never exercised: ' + JSON.stringify(seeded) });
+      else {
+        if (goneVal) report.failures.push({ step: '04c-startup-script', error: 'the script said it turned it off and the value is still there: ' + JSON.stringify({ offRes, goneVal }) });
+        if (backVal !== VALUE) report.failures.push({ step: '04c-startup-script', error: 'the script could not put the value back: ' + JSON.stringify({ recId, onRes, backVal }) });
+        if (String(storeLeft).trim() !== '0') report.failures.push({ step: '04c-startup-script', error: 'the store still holds the record after it was put back: ' + JSON.stringify(storeLeft) });
+      }
+    } catch (e) { report.failures.push({ step: '04c-startup-script', error: String((e && e.message) || e) }); }
 
     for (const [id, name] of [['tool:startup', '04-startup'], ['tool:services', '05-services'], ['tool:tasks', '06-scheduled-tasks'], ['tool:pending', '07-pending-reboot'], ['quarantine', '08-quarantine'], ['reports', '09-reports']]) {
       try {
@@ -1543,20 +1580,58 @@ async function main() {
         ]);
       });
       await page.waitForTimeout(600);
-      const said = await page.evaluate(() => {
-        // The program a leftover belongs to sits under its name now, not in a chip.
-        const chips = Array.from(document.querySelectorAll('.sweep-list .sw-row .t small[data-owner]')).map((e) => e.dataset.owner || '');
-        const rows = Array.from(document.querySelectorAll('.sweep-list .sw-row'));
-        const paths = Array.from(document.querySelectorAll('.sweep-list .sw-path')).map((e) => e.textContent || '');
-        return { chips, rows: rows.length, paths };
+      // The list is virtualised: only the rows in view exist in the DOM, so counting what is on
+      // screen measures the window, not the list. This walks the list the way a person does.
+      const said = await page.evaluate(async () => {
+        const list = document.querySelector('.sweep-list');
+        if (!list) return { chips: [], rows: 0, paths: [], bands: [], why: 'no list' };
+        const seen = new Map();
+        const bands = new Map();
+        const read = () => {
+          Array.from(list.querySelectorAll('.sw-row')).forEach((r) => {
+            const p = r.querySelector('.sw-path');
+            const o = r.querySelector('.t small[data-owner]');
+            const key = (p ? p.textContent : '') || '';
+            if (key) seen.set(key, { path: key, owner: o ? o.dataset.owner : '', top: parseFloat(r.style.top || '0') });
+          });
+          Array.from(list.querySelectorAll('.sw-group')).forEach((b) => {
+            const n = (b.querySelector('.g-name') || {}).textContent || '';
+            if (n) bands.set(n, parseFloat(b.style.top || '0'));
+          });
+        };
+        read();
+        const step = Math.max(120, (list.clientHeight || 400) - 40);
+        for (let y = 0; y <= list.scrollHeight + step; y += step) {
+          list.scrollTop = y;
+          await new Promise((r) => setTimeout(r, 120));
+          read();
+        }
+        list.scrollTop = 0;
+        await new Promise((r) => setTimeout(r, 120));
+        const rows = Array.from(seen.values()).sort((a, b) => a.top - b.top);
+        return {
+          chips: rows.map((r) => r.owner),
+          rows: rows.length,
+          paths: rows.map((r) => r.path),
+          bands: Array.from(bands.entries()).sort((a, b) => a[1] - b[1]).map((x) => x[0])
+        };
       });
       if (!seeded) report.failures.push({ step: '30-sweep-owners', error: 'the sweep list door did not seed anything' });
-      if (!said.chips.length) report.failures.push({ step: '30-sweep-owners', error: 'no leftover says which program it belongs to: ' + JSON.stringify(said) });
+      say('sweep list walk: ' + JSON.stringify(said));
+      const wanted = [
+        'C:\\Program Files\\Google\\Chrome\\User Data\\Default\\Cache',
+        'C:\\Program Files\\Google\\Chrome\\Application\\old',
+        'C:\\Program Files (x86)\\Inno Setup 6\\tmp',
+        'C:\\Users\\RUNNER~1\\Downloads\\setup-6.6.0.exe',
+        'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Gone'
+      ];
+      const missing = wanted.filter((w) => said.paths.indexOf(w) === -1);
+      if (missing.length) report.failures.push({ step: '30-sweep-owners', error: 'these rows never showed their path while walking the list: ' + JSON.stringify({ missing, got: said.paths }) });
       if (said.chips.length && said.chips[0] !== 'Google') report.failures.push({ step: '30-sweep-owners', error: 'the list is not grouped by program: ' + JSON.stringify(said.chips) });
       if (said.chips.indexOf('') !== -1 && said.chips.indexOf('') < said.chips.length - 1) {
         report.failures.push({ step: '30-sweep-owners', error: 'the row with no owner is not last: ' + JSON.stringify(said.chips) });
       }
-      if (said.paths.length < 4) report.failures.push({ step: '30-sweep-owners', error: 'the rows do not carry their paths: ' + JSON.stringify(said.paths) });
+      if (!said.bands.length) report.failures.push({ step: '30-sweep-owners', error: 'the list has no headings saying what kind of leftover each group is: ' + JSON.stringify(said.bands) });
       await shot('30-sweep-owners', 'the sweep list grouped by the program each leftover belongs to, with its path on the row');
       await page.evaluate(() => window.__rigClose && window.__rigClose());
     } catch (e) { report.failures.push({ step: '30-sweep-owners', error: String((e && e.message) || e) }); }
