@@ -1119,3 +1119,36 @@ test('identity: the same record always resolves the same way, and two programs n
   assert.equal(snap.name, 'Screenbox');
   assert.equal(snap.keyPath, a.keyPath);
 });
+
+test('the welcome plays once, and an update is not a first launch', () => {
+  // His rule: the welcome is the first launch after install, every launch after that goes
+  // straight to the home screen, and a new version does not bring it back.
+  const paths = require('../core/paths');
+  const file = path.join(paths.base, 'settings.json');
+  const kept = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+  const fresh = () => {
+    delete require.cache[require.resolve('../core/settings')];
+    return require('../core/settings');
+  };
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  try {
+    fs.mkdirSync(paths.base, { recursive: true });
+
+    // First launch: the flag is off, so the opening plays.
+    fs.writeFileSync(file, JSON.stringify({ lastVersion: '4.8.2' }), 'utf8');
+    assert.equal(fresh().get().welcomed, false, 'a fresh install must welcome');
+
+    // He sees it, so it is stored, and it is still stored when the app starts again.
+    fresh().set({ welcomed: true });
+    assert.equal(read().welcomed, true, 'the flag has to survive a restart');
+    assert.equal(fresh().get().welcomed, true, 'a second start must not welcome again');
+
+    // A new version arrives. The flag is not keyed to a version, so the welcome stays seen.
+    fresh().set({ lastVersion: '4.8.3' });
+    assert.equal(read().welcomed, true, 'an update must not replay the welcome');
+    assert.equal(read().lastVersion, '4.8.3', 'and the version still moves, for the notice');
+  } finally {
+    if (kept === null) { try { fs.unlinkSync(file); } catch (_) {} } else { fs.writeFileSync(file, kept, 'utf8'); }
+    delete require.cache[require.resolve('../core/settings')];
+  }
+});

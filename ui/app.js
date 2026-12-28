@@ -37,7 +37,7 @@ const S = {
   // while the answer is still coming is the first thing he would read, and it would be a lie.
   adminKnown: false,
   skipRestorePoint: false,
-  settings: { language: 'en', animations: true, sound: true, deleteMode: 'quarantine7', restorePoint: true, registryBackup: true, confirmRisky: true, startWithWindows: false, tray: true, quarantineDir: '' },
+  settings: { language: 'en', animations: true, sound: true, welcomed: false, deleteMode: 'quarantine7', restorePoint: true, registryBackup: true, confirmRisky: true, startWithWindows: false, tray: true, quarantineDir: '' },
   tools: { startup: null, services: null, tasks: null, quarantine: null },
   sweep: {
     state: 'idle', items: [], sel: new Set(), result: null, refs: null, shown: { bytes: 0, items: 0 },
@@ -321,6 +321,7 @@ function syncSearchRow() {
  * screen half drawn: the content is built first, the movement is decoration on top of it. */
 const MOTION_QUERY = (typeof matchMedia === 'function') ? matchMedia('(prefers-reduced-motion: reduce)') : null;
 let motionOff = false;
+let firstPaint = true;   // the screen drawn at boot is already there; it did not arrive
 
 function motionEnabled() {
   return !motionOff && !!(S.settings && S.settings.animations) && !(MOTION_QUERY && MOTION_QUERY.matches);
@@ -410,7 +411,7 @@ function renderMain() {
     if (S.view === 'files') return renderFiles(main);
     if (S.view === 'settings') return renderSettings(main);
   })();
-  enterView(main);
+  if (!firstPaint) enterView(main);
   return drawn;
 }
 
@@ -3993,10 +3994,20 @@ async function boot() {
       if (hit && !hit.disabled) sfx.click();
     }, true);
   }
+  // The opening is a first-launch event, not a startup animation: it plays once, right after
+  // install, and every launch after that goes straight to the home screen with nothing moving.
+  // The flag is stored with the rest of the settings and is not keyed to a version, so an
+  // update does not bring the welcome back.
+  const firstRun = S.settings.welcomed !== true;
+  if (firstRun) {
+    S.settings.welcomed = true;
+    if (api.settings) api.settings.set(S.settings).catch(() => {});
+  }
   renderRail();
   renderMain();
   renderDetail();
-  if (S.view === 'home') bootMotion();
+  firstPaint = false;
+  if (firstRun && S.view === 'home') bootMotion();
   await loadApps();
   if (window.__mock) {
     S.selected = S.apps[0];
