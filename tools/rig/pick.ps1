@@ -31,6 +31,31 @@ while (-not $dlg -and (Get-Date) -lt $deadline) {
   if (-not $dlg) { Start-Sleep -Milliseconds 250 }
 }
 
+# Second door: if UI Automation cannot see the dialog, drive it the way a person with a keyboard
+# does - bring the window forward by its title and type the path into it.
+if (-not $dlg) {
+  Write-Output 'NO-UIA-DIALOG, trying the keyboard'
+  $wsh = New-Object -ComObject WScript.Shell
+  $titles = @()
+  try {
+    foreach ($p2 in Get-Process) {
+      if ($p2.MainWindowTitle -and ($p2.ProcessName -like 'POOF*' -or $p2.ProcessName -like 'electron*')) { $titles += $p2.MainWindowTitle }
+    }
+  } catch { }
+  foreach ($t2 in $titles) {
+    Write-Output ('trying window: ' + $t2)
+    if ($wsh.AppActivate($t2)) {
+      Start-Sleep -Milliseconds 600
+      $wsh.SendKeys($Path)
+      Start-Sleep -Milliseconds 500
+      $wsh.SendKeys('{ENTER}')
+      Start-Sleep -Milliseconds 1200
+      Write-Output 'PICKED-BY-KEYBOARD'
+      exit 0
+    }
+  }
+}
+
 if (-not $dlg) {
   Write-Output 'NO-DIALOG'
   # What was on the desktop instead: without this a miss is unreadable, and a dialog that is
