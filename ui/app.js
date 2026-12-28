@@ -1236,19 +1236,27 @@ function renderSweep(main) {
   hero.appendChild(act);
 
   // Before he presses, not after: what the second net is, and the two choices, on the page.
+  // It is a card in the app's own language - surface, hairline border, the app's buttons - not an
+  // amber bar bolted across the page.
   if (S.restoreStatus && S.restoreStatus.protectionEnabled === false) {
-    const strip = el('div', 'protect-strip');
-    strip.dataset.protection = 'off';
-    const why = el('div', 'txt');
-    why.appendChild(el('b', '', t('System Protection is off on this PC, so no restore point can be made before a sweep.')));
-    why.appendChild(el('span', '', S.skipRestorePoint
+    const card = el('div', 'decide-card');
+    card.dataset.protection = 'off';
+    const head = el('div', 'dc-head');
+    head.appendChild(el('span', 'dc-mark'));
+    head.appendChild(el('b', '', t('System Protection is off')));
+    card.appendChild(head);
+    card.appendChild(el('p', 'dc-why', S.skipRestorePoint
       ? t('This sweep will run with Quarantine only: what it takes sits in Quarantine for 7 days and can be put back.')
       : t('POOF will not delete anything until you choose: turn protection on, or run with Quarantine only.')));
-    strip.appendChild(why);
-    const choices = el('div');
-    choices.style.cssText = 'display:flex;gap:8px';
+    const choices = el('div', 'dc-actions');
+    const only = el('button', 'btn');
+    only.appendChild(el('span', '', t('Quarantine only')));
+    only.dataset.choice = 'quarantine';
+    only.onclick = () => { S.skipRestorePoint = true; renderMain(); renderDetail(); };
+    choices.appendChild(only);
     const on = el('button', 'btn primary');
     on.appendChild(el('span', '', t('Turn it on and sweep')));
+    on.dataset.choice = 'enable';
     on.onclick = async () => {
       on.disabled = true;
       const r = await api.restore.enable();
@@ -1262,12 +1270,8 @@ function renderSweep(main) {
       }
     };
     choices.appendChild(on);
-    const only = el('button', 'btn');
-    only.appendChild(el('span', '', t('Quarantine only')));
-    only.onclick = () => { S.skipRestorePoint = true; renderMain(); renderDetail(); };
-    choices.appendChild(only);
-    strip.appendChild(choices);
-    wrap.appendChild(strip);
+    card.appendChild(choices);
+    wrap.appendChild(card);
   }
   wrap.appendChild(hero);
 
@@ -3336,12 +3340,13 @@ async function loadApps(force) {
  * the title bar: full width of its column, wraps in both languages, never over the window
  * controls. The title bar only ever holds short labels. */
 function renderBanner() {
+  renderGuardLine();
   const box = document.getElementById('banner');
   if (!box) return;
   box.innerHTML = '';
-  // The anti-cheat state comes first: it is the one that decides what the next press will do,
-  // and finding out from a dialog after the click is what went wrong.
-  const guardLine = (S.guard && (S.guard.active || S.guard.loaded)) ? guardSentence(S.guard) : '';
+  // The anti-cheat state is not an alarm: it is a status, and it is drawn as one line in the
+  // app's own card language (renderGuardLine), not as an amber bar across the window.
+  const guardLine = '';
   // A restart POOF is the reason for: files it had to leave for Windows to delete. The control
   // lives where the reason is, not two screens away on a page he would have to know about.
   const restartCount = Number(S.restartCount || 0);
@@ -3402,6 +3407,22 @@ function guardSentence(g) {
   }
   if (g.loaded) return t('Vanguard is installed on this machine, but the game is not open, so POOF is not standing down.');
   return '';
+}
+
+/* The anti-cheat state, said quietly: one line, the app's own surface, a small dot that says
+ * something is being held, and no colour that reads as an alarm. It is a status, not a warning. */
+function renderGuardLine() {
+  const box = document.getElementById('guardline');
+  if (!box) return;
+  const g = S.guard || {};
+  const line = (g.active || g.loaded) ? guardSentence(g) : '';
+  if (!line) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  box.innerHTML = '';
+  const dot = el('span', 'dot');
+  dot.dataset.state = g.active ? 'holding' : 'idle';
+  box.appendChild(dot);
+  box.appendChild(el('span', 'txt', line));
 }
 
 /* Read the guard once at start, and again when the view changes, so the banner is the truth of

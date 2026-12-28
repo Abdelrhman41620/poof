@@ -231,6 +231,15 @@ window.addEventListener('load', () => {
         if (n) n.click();
         setTimeout(() => { const go = document.querySelector('.hero .btn.primary'); if (go) go.click(); }, 400);
       }
+    } else if (demo === 'guard' || demo === 'ar-guard') {
+      // Both quiet pieces on the page they belong to: the anti-cheat status line at the top of
+      // the window, and the protection card above the sweep tiles.
+      if (demo === 'ar-guard') { S.settings.language = 'ar'; applyDirection(); }
+      S.guard = { active: true, loaded: true, running: true };
+      S.restoreStatus = { protectionEnabled: false };
+      S.view = 'sweep';
+      renderRail(); renderMain(); renderDetail();
+      setTimeout(() => { const go = document.querySelector('.hero .btn.primary'); if (go) go.click(); }, 400);
     } else if (demo === 'pending') {
       const navs = Array.from(document.querySelectorAll('.rail .nav'));
       const n = navs.find((x) => x.textContent.trim().startsWith('Pending'));

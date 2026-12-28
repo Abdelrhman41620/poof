@@ -1777,7 +1777,7 @@ async function main() {
   } finally {
     // Demo states get their own instance. Navigating the real window away from the app can end
     // the app, and that must not cost us the real screenshots.
-    for (const [demo, name] of [['noadmin', '90-demo-no-admin'], ['review', '91-demo-review'], ['running', '92-demo-running'], ['ar-running', '95-demo-arabic-running'], ['stopped', '96-demo-stopped'], ['pending', '93-demo-pending'], ['ar-sweep', '94-demo-arabic-sweep']]) {
+    for (const [demo, name] of [['noadmin', '90-demo-no-admin'], ['review', '91-demo-review'], ['running', '92-demo-running'], ['ar-running', '95-demo-arabic-running'], ['stopped', '96-demo-stopped'], ['pending', '93-demo-pending'], ['ar-sweep', '94-demo-arabic-sweep'], ['guard', '97-demo-quiet-guard'], ['ar-guard', '98-demo-arabic-quiet-guard']]) {
       let ok = false;
       for (let attempt = 0; attempt < 2 && !ok; attempt++) {
         let demoApp = null;

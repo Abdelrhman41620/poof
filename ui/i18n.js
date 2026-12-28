@@ -501,6 +501,7 @@ window.POOF_AR = {
   'POOF {v}': 'بوف {v}',
   'This build runs with the administrator rights it needs. That is what was missing: removing a program, deleting a file and the restart all need them.': 'النسخة دي بقت بتشتغل بصلاحيات المسؤول، ودي الحاجة اللي كانت ناقصة: إزالة البرامج ومسح الملفات والريستارت كلهم محتاجينها.',
   'Got it': 'تمام',
+  'System Protection is off': 'حماية النظام مقفولة',
   'System Protection is off on this PC, so no restore point can be made before a sweep.': 'حماية النظام مقفولة على الجهاز ده، فمفيش نقطة استعادة تتعمل قبل البحث.',
   'This sweep will run with Quarantine only: what it takes sits in Quarantine for 7 days and can be put back.': 'البحث ده هيمشي بالحجر بس: اللي هياخده هيفضل في الحجر 7 أيام وتقدر ترجعه.',
   'POOF will not delete anything until you choose: turn protection on, or run with Quarantine only.': 'بوف مش هيمسح حاجة غير لما تختار: يا تشغل الحماية، يا تمشي بالحجر بس.',
