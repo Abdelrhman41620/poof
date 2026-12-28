@@ -250,14 +250,27 @@ function iconCandidates(req, opts = {}) {
     });
     return exes.slice(0, limit).map((f) => path.join(dir, f));
   };
+  // A folder that holds the program often holds it one level down: bin for a toolchain,
+  // Application for a Chromium app, current for a versioned install. Only a folder the machine
+  // already named is searched, and only its own subfolders, so this widens the search without
+  // guessing where anything lives.
+  const exesUnder = (dir, limit) => {
+    let found = exesIn(dir, limit);
+    if (found.length) return found;
+    for (const sub of ['bin', 'Application', 'app', 'current']) {
+      found = exesIn(path.join(dir, sub), 2);
+      if (found.length) return found;
+    }
+    return [];
+  };
   const loc = String(req.location || '').trim();
-  if (loc) exesIn(loc, 3).forEach(add);
+  if (loc) exesUnder(loc, 3).forEach(add);
   if (opts.legacy) return out;
   // The uninstaller itself, then the folder it was installed from.
   add(exeFromCommand(req.uninstall));
   add(exeFromCommand(req.quiet));
   const src = String(req.source || '').trim().replace(/^"|"$/g, '').replace(/\\+$/, '');
-  if (src) exesIn(src, 2).forEach(add);
+  if (src) exesUnder(src, 2).forEach(add);
   return out;
 }
 

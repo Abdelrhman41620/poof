@@ -34,6 +34,25 @@ function Get-ExeFromCommand($cmd) {
     return ''
 }
 
+# An MSI keeps a second record of the same product under Installer\UserData, and that record
+# often carries the icon and the install folder that the uninstall key does not. It is the
+# same product's own data, read once, so nothing here is a guess about where a program lives.
+$msiIndex = $null
+function Get-MsiRecord($name) {
+    if ($null -eq $script:msiIndex) {
+        $script:msiIndex = @{}
+        $base = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18\Products'
+        if (Test-Path $base) {
+            foreach ($p in (Get-ChildItem $base -ErrorAction SilentlyContinue)) {
+                $ip = Join-Path $p.PSPath 'InstallProperties'
+                try { $pr = Get-ItemProperty -LiteralPath $ip -ErrorAction Stop } catch { continue }
+                if ($pr.DisplayName) { $script:msiIndex[([string]$pr.DisplayName).Trim().ToLower()] = $pr }
+            }
+        }
+    }
+    return $script:msiIndex[([string]$name).Trim().ToLower()]
+}
+
 $apps = New-Object System.Collections.ArrayList
 $seen = @{}
 
@@ -87,6 +106,22 @@ foreach ($root in $roots) {
                 $from = ''
             }
         }
+        $iconOut = [string]$props.DisplayIcon
+        if (-not $iconOut) {
+            $rec = Get-MsiRecord $name
+            if ($rec) {
+                if ($rec.DisplayIcon) { $iconOut = ([string]$rec.DisplayIcon).Trim() }
+                if (-not $loc) {
+                    $ml = ([string]$rec.InstallLocation).Trim().Trim('"').TrimEnd('\')
+                    if (Test-RealFolder $ml) {
+                        if (-not ($env:SystemRoot -and $ml.ToLower().StartsWith($env:SystemRoot.ToLower()))) {
+                            $loc = $ml
+                            $from = 'msi'
+                        }
+                    }
+                }
+            }
+        }
         $exists = [bool]$loc
         [void]$apps.Add([ordered]@{
             id            = $keyPath
@@ -99,7 +134,7 @@ foreach ($root in $roots) {
             uninstallString = [string]$props.UninstallString
             quietUninstallString = [string]$props.QuietUninstallString
             modifyPath    = [string]$props.ModifyPath
-            icon          = [string]$props.DisplayIcon
+            icon          = $iconOut
             sizeKB        = [int]($props.EstimatedSize)
             installDate   = [string]$props.InstallDate
             scope         = $root.scope
