@@ -3054,7 +3054,9 @@ async function main() {
         if (v.indexOf('tool:') === 0) {
           const kind = v.split(':')[1];
           const items = (S.tools && S.tools[kind]) || [];
-          return dup(items, (i) => i.key || i.id || ((i.name || '') + '|' + (i.command || i.path || ''))).map((k) => 'listed twice: ' + k);
+          // The identity the app itself uses for one entry: two values under the same Run key are
+          // two entries, and only the same value in the same key twice is a duplicate.
+          return dup(items, (i) => [i.kind || '', i.key || '', i.name || '', i.command || i.path || ''].join('|').toLowerCase()).map((k) => 'listed twice: ' + k);
         }
         return [];
       });
