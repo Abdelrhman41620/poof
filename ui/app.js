@@ -1316,16 +1316,35 @@ function renderSweep(main) {
 
   const headRow = el('div', 'sw-sect');
   const visible = st.filter ? st.items.filter((i) => i.kind === st.filter) : st.items;
-  headRow.appendChild(el('span', '', st.state === 'done' ? t('Everything found') : t('Found so far')));
+  // Tick the whole list in one press: cleaning nine rows should not be nine clicks.
+  const all = el('div', 'box sw-all' + (visible.length && visible.every((i) => st.sel.has(i.id)) ? ' on' : ''));
+  all.id = 'sweepAll';
+  all.dataset.state = visible.length && visible.every((i) => st.sel.has(i.id)) ? 'all' : 'some';
+  all.onclick = () => {
+    const every = visible.length && visible.every((i) => st.sel.has(i.id));
+    for (const i of visible) { if (every) st.sel.delete(i.id); else st.sel.add(i.id); }
+    renderMain();
+    renderDetail();
+  };
+  headRow.appendChild(all);
+  const headTxt = el('span', '', st.state === 'done' ? t('Everything found') : t('Found so far'));
+  headRow.appendChild(headTxt);
   if (st.filter) {
     const only = el('button', 'chip on', t((SWEEP_KINDS.find((k) => k.kind === st.filter) || {}).label || st.filter));
     only.onclick = () => { st.filter = ''; renderMain(); };
     headRow.appendChild(only);
   }
-  const listCount = el('span', '', visible.length ? count(visible.length, 'items') : '');
+  const sel = visible.filter((i) => st.sel.has(i.id));
+  const listCount = el('span', 'sw-picked', sel.length
+    ? t('{n} ticked', { n: sel.length.toLocaleString() }) + ' · ' + fmtBytes(sumBytes(sel))
+    : '');
   // What the list says it holds, as a number, for the same reason.
   listCount.dataset.count = String(visible.length);
+  listCount.dataset.picked = String(sel.length);
+  listCount.dataset.pickedBytes = String(sumBytes(sel));
   headRow.appendChild(listCount);
+  const total0 = el('span', 'sw-totalcount', visible.length ? count(visible.length, 'items') : '');
+  headRow.appendChild(total0);
   wrap.appendChild(headRow);
 
   const list = el('div', 'sweep-list');
@@ -1366,7 +1385,23 @@ function paintSweepList() {
       if (ao && !bo) return -1;
       return ao < bo ? -1 : ao > bo ? 1 : 0;
     });
-  const total = rows.length * SWEEP_ROW_H;
+  // The list is grouped by what the leftover is - unused programs, old installers, dead registry
+  // keys - because that is how he reads it: what am I looking at, and how much of it is there.
+  const layout = [];
+  let lastKind = null;
+  for (const it of rows) {
+    if (!st.filter && it.kind !== lastKind) {
+      const label = (SWEEP_KINDS.find((k) => k.kind === it.kind) || {}).label || it.kind;
+      const group = rows.filter((r) => r.kind === it.kind);
+      layout.push({ head: t(label), kind: it.kind, count: group.length, bytes: sumBytes(group), h: 30 });
+      lastKind = it.kind;
+    }
+    layout.push({ it, h: SWEEP_ROW_H });
+  }
+  let acc = 0;
+  for (const e of layout) { e.top = acc; acc += e.h; }
+  const total = acc;
+
   let spacer = list.querySelector('.sw-spacer');
   if (!spacer) {
     list.innerHTML = '';
@@ -1377,32 +1412,29 @@ function paintSweepList() {
   spacer.style.height = total + 'px';
   const top = list.scrollTop;
   const height = list.clientHeight || 520;
-  const start = Math.max(0, Math.floor(top / SWEEP_ROW_H) - 3);
-  const end = Math.min(rows.length, Math.ceil((top + height) / SWEEP_ROW_H) + 3);
   spacer.innerHTML = '';
-  for (let i = start; i < end; i++) {
-    const it = rows[i];
-    const row = sweepRow(it);
+  for (const e of layout) {
+    if (e.top + e.h < top - 3 * SWEEP_ROW_H) continue;
+    if (e.top > top + height + 3 * SWEEP_ROW_H) break;
+    if (e.head) {
+      const band = el('div', 'sw-group');
+      band.dataset.kind = e.kind || '';
+      band.style.position = 'absolute';
+      band.style.left = '0';
+      band.style.right = '0';
+      band.style.top = e.top + 'px';
+      band.style.height = (e.h - 4) + 'px';
+      band.appendChild(el('span', 'g-name', e.head));
+      band.appendChild(el('span', 'g-meta', count(e.count, 'items') + ' · ' + fmtBytes(e.bytes)));
+      spacer.appendChild(band);
+      continue;
+    }
+    const row = sweepRow(e.it);
     row.style.position = 'absolute';
     row.style.left = '0';
     row.style.right = '0';
-    row.style.top = (i * SWEEP_ROW_H) + 'px';
-    row.style.height = (SWEEP_ROW_H - 2) + 'px';
-    // Grouped by the program the leftover belongs to, which is the question he asked and the
-    // sweep could not answer: a row with no owner says so instead of pretending to belong.
-    const owner = it.owner || '';
-    const prevOwner = i === 0 ? null : (rows[i - 1].owner || '');
-    if (i === 0 || owner !== prevOwner) {
-      const head = el('span', 'sw-owner', owner || t('No single program'));
-      // The owner itself on the element, so a check reads the name, not the translation.
-      head.dataset.owner = owner;
-      row.insertBefore(head, row.firstChild);
-    }
-    if (i === 0 || rows[i - 1].kind !== it.kind) {
-      const label = (SWEEP_KINDS.find((k) => k.kind === it.kind) || {}).label || it.kind;
-      const tag = el('span', 'sw-kind', t(label));
-      row.insertBefore(tag, row.firstChild);
-    }
+    row.style.top = e.top + 'px';
+    row.style.height = (e.h - 2) + 'px';
     spacer.appendChild(row);
   }
 }
@@ -1539,53 +1571,51 @@ function sweepRow(it) {
     renderDetail();
   };
   row.appendChild(box);
+
+  // Column one: what it is. The name, and under it the program it belongs to.
   const title = el('div', 't', it.name || it.path || it.key || '');
-  // The reason he needs to weigh is on the row itself, on the same line as the evidence,
-  // so a row never grows and the list stays one height.
-  const why = riskText(it);
-  // The confidence line: how sure POOF is, and on what. The level leads the reason, so a row
-  // says "likely - the folder this key records is gone" rather than leaving him to guess why it
-  // is on the list. The codes behind the level are on the row's tooltip, translated.
+  if (it.owner) {
+    const owner = el('small', '', it.owner);
+    owner.dataset.owner = it.owner;
+    title.appendChild(owner);
+  }
+  row.appendChild(title);
+
+  // Column two: why it is on the list, as a phrase. The sentence behind it is the tooltip and
+  // the review dialog, never the row.
   const conf = it.confidence;
-  const confText = conf && conf.level ? t('confidence.' + conf.level) + ' - ' : '';
-  const small = el('small', '', confText + sweepReason(it) + why);
+  const confText = conf && conf.level ? t('confidence.' + conf.level) : '';
+  const full = (confText ? confText + ' - ' : '') + sweepReason(it) + riskText(it);
+  const why = el('div', 'sw-why', (confText ? confText + ' · ' : '') + shortReason(it));
+  why.title = full;
   if (conf && conf.level) {
     row.dataset.confidence = conf.level;
-    small.dataset.confidence = conf.level;
+    why.dataset.confidence = conf.level;
     const codes = (conf.codes || []).map((c) => t('conf.' + c)).filter(Boolean);
     if (codes.length) row.title = t('why this is on the list: ') + codes.join(' - ');
   }
-  if (why) small.dataset.marker = '1';
-  title.appendChild(small);
-  // A row has to end where its sentence ends. If the reason and the marker together do not fit,
-  // the marker goes first: the reason is the part he needs to weigh, and the full warning is in
-  // the review dialog either way.
-  requestAnimationFrame(() => {
-    if (!small.isConnected) return;
-    // The confidence level stays in front however tight the row gets: it is the shortest part
-    // of the sentence and the part that says how much weight the rest deserves.
-    if (small.dataset.marker && small.scrollWidth > small.clientWidth + 1) small.textContent = confText + sweepReason(it);
-    if (small.scrollWidth > small.clientWidth + 1) small.textContent = confText + sweepReason(it, true);
-  });
-  row.appendChild(title);
-  if (it.path) {
-    // The path itself, on the row: he asked which leftovers belong to which program, and a path
-    // is the evidence for the answer.
-    const p = el('div', 'sw-path', it.path);
-    p.title = it.path;
-    row.appendChild(p);
-  }
+  row.appendChild(why);
+
+  // Column three: where it is. Column four: how big. Both at the same x on every row.
+  const p = el('div', 'sw-path', it.path || it.key || '');
+  p.title = it.path || it.key || '';
+  row.appendChild(p);
+  row.appendChild(el('div', 'v', it.path ? fmtSize(it.bytes) : (it.bytes ? fmtBytes(it.bytes) : '—')));
+
+  // Column five: the one action a row can offer.
+  const act = el('div', 'sw-act');
   if (it.action === 'uninstall') {
     const open = el('button', 'btn');
-    open.style.padding = '4px 9px';
     open.appendChild(el('span', '', t('Open')));
     open.onclick = () => {
       const app = S.apps.find((a) => a.name === it.name) || null;
       if (app) { S.selected = app; S.view = 'library:all'; setView('library:all'); }
       else toast('Open it from the library list');
     };
-    row.appendChild(open);
+    act.appendChild(open);
   }
+  row.appendChild(act);
+
   withCopyPath(row, it.path || it.key || '');
   const state = st.clean[cleanKey(it)];
   if (state) {
@@ -1593,12 +1623,6 @@ function sweepRow(it) {
     row.classList.add('doing', 'is-' + state);
     row.appendChild(el('span', 'sw-state ' + state, t(state)));
   }
-  // A cache with files whose bytes measure to zero says "0 B": that is what was measured, and a
-  // dash beside "2 files" reads as a number that failed rather than a number that is zero.
-  // Anything with a path has a size, even when it is zero: an empty folder is 0 B, and a dash
-  // beside "2 files" reads as a number that failed rather than a number that is zero. Only an
-  // item with nothing on disk to measure (a registry key, a startup entry) has no size at all.
-  row.appendChild(el('div', 'v', it.path ? fmtSize(it.bytes) : (it.bytes ? fmtBytes(it.bytes) : '—')));
   return row;
 }
 
