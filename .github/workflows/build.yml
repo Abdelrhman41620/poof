@@ -24,6 +24,23 @@ jobs:
       - name: Install
         run: npm ci --ignore-scripts
 
+      # A syntax error in a script is not a test failure, it is a dead feature: the app calls these
+      # and reads their JSON. Parsing them takes a second and fails before the rig spends minutes.
+      - name: Every PowerShell script parses
+        shell: pwsh
+        run: |
+          $bad = 0
+          Get-ChildItem ps -Filter *.ps1 | ForEach-Object {
+            $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errs)
+            if ($errs -and $errs.Count) {
+              $bad++
+              $errs | ForEach-Object { Write-Host ("  " + $_.Extent.File + ":" + $_.Extent.StartLineNumber + " " + $_.Message) }
+            }
+          }
+          if ($bad) { throw "$bad PowerShell scripts do not parse" }
+          Write-Host "ps scripts parse: $((Get-ChildItem ps -Filter *.ps1).Count)"
+
       - name: Unit tests (pure core, no app, no admin)
         run: npm test
 

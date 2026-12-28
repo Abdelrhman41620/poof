@@ -37,14 +37,16 @@ if ($Enable) {
         if (-not $ps) { $out.error = 'the record has no key to restore into'; $out | ConvertTo-Json -Compress; exit 0 }
         if (-not (Test-Path $ps)) { New-Item -Path $ps -Force -ErrorAction SilentlyContinue | Out-Null }
         if (-not [string]$rec.Command) { $out.error = 'the record has no value to restore'; $out | ConvertTo-Json -Compress; exit 0 }
-        Set-ItemProperty -Path $ps -Name $rec.Name -Value $rec.Command -ErrorAction SilentlyContinue
+        # -ErrorAction Stop so the catch below sees the real refusal instead of a silent failure.
+        $why = ''
+        try { Set-ItemProperty -Path $ps -Name $rec.Name -Value $rec.Command -ErrorAction Stop }
+        catch { $why = [string]$_.Exception.Message }
         # Read it back. A switch that says "enabled" while the value is not there is the exact
         # failure he found, so the answer comes from Windows, not from the absence of an error.
         $back = (Get-ItemProperty -Path $ps -Name $rec.Name -ErrorAction SilentlyContinue).$($rec.Name)
         $restored = ($null -ne $back -and [string]$back -ne '')
         if (-not $restored) {
-            $why = ''
-            try { $why = [string]$Error[0].Exception.Message } catch (_) {}
+            if (-not $why) { $why = 'the value is not there after writing it' }
             $out.error = 'Windows did not take the value back into ' + $ps + ' (' + $why + ')'
         }
     }
