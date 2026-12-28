@@ -429,8 +429,8 @@ function filtered() {
   });
 }
 
-function renderLibrary(main) {
-  const items = filtered();
+/* The header's buttons, built in one place so a tick can replace just them. */
+function libActions() {
   const actions = [];
   if (S.checked.size) {
     const b = el('button', 'btn primary');
@@ -444,6 +444,20 @@ function renderLibrary(main) {
   rescan.appendChild(el('span', '', t('Rescan')));
   rescan.onclick = () => loadApps(true);
   actions.push(rescan);
+  return actions;
+}
+
+/* Replace the header's buttons where they are, so the title, the count and the rows stay put. */
+function updateLibActions() {
+  const box = document.querySelector('.main-head .head-actions');
+  if (!box) return;
+  box.textContent = '';
+  libActions().forEach((b) => box.appendChild(b));
+}
+
+function renderLibrary(main) {
+  const items = filtered();
+  const actions = libActions();
 
   // One name for each thing, the same one in the rail, the chip and the heading.
   const catLabel = { all: 'All programs', apps: 'Default apps', system: 'Windows', store: 'App Store' }[S.cat] || 'All programs';
@@ -486,7 +500,10 @@ function renderLibrary(main) {
   // Only the rows in view exist in the DOM. 300 programs, ~15 nodes.
   // The first paint is the list arriving; every later one is the list scrolling. Rows that
   // animate in on every scroll repaint are what he saw as "it refreshes and jumps back".
-  let painted = false;
+  // A rescan that found the same programs in the same order repaints the rows where they are
+  // instead of replaying the list arriving.
+  let painted = !!S.listStable;
+  S.listStable = false;
   let iconWaits = 0;   // a second wait, then the list is drawn: a row must never hold the list up
   const paint = () => {
     const top = rows.scrollTop;
@@ -574,10 +591,13 @@ function appRow(app, i) {
   row.style.animationDelay = Math.min(i * 8, 120) + 'ms';
 
   const pick = el('div', 'pick');
+  // Ticking a program changes that row and the count in the header, and nothing else: rebuilding
+  // the list for a tick is what made the whole page blink under the cursor.
   pick.onclick = (e) => {
     e.stopPropagation();
     if (S.checked.has(app.id)) S.checked.delete(app.id); else S.checked.add(app.id);
-    renderMain();
+    row.classList.toggle('checked', S.checked.has(app.id));
+    updateLibActions();
   };
   const nm = el('div', 'nm');
   nm.appendChild(pick);
@@ -3852,7 +3872,10 @@ async function loadApps(force) {
   // A new list means the old plans are about a machine that no longer exists: keeping them
   // would show a number for a program that has just been removed.
   PLAN_CACHE.clear();
+  const wasIds = (S.apps || []).map((a) => a.id).join('|');
   S.apps = (res.apps || []).map((a, i) => Object.assign({}, a, { color: tile(i) }));
+  // The same list coming back is an update, not an arrival: the rows stay where they are.
+  S.listStable = !!wasIds && wasIds === S.apps.map((a) => a.id).join('|');
   S.checked.clear();
   if (!S.selected && S.apps.length) S.selected = S.apps[0];
   // Icons start resolving as soon as the list exists, in list order, so the rows at the top are

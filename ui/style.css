@@ -141,7 +141,9 @@ body.no-anim *, body.no-anim *::before, body.no-anim *::after {
 .admin:active { transform: scale(0.97); }
 .admin.limited { border-color: rgba(242, 194, 123, 0.28); background: rgba(242, 194, 123, 0.1); color: var(--warn); }
 .admin i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; box-shadow: 0 0 10px currentColor; }
-.admin.limited i { animation: pulse 1.8s infinite; }
+/* The dot is steady. It used to pulse for as long as the app was open without administrator
+   rights, which is a light blinking in the corner of his eye the whole time he is reading. */
+.admin.limited i { opacity: 1; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
 /* ---------- shell ---------- */
