@@ -759,6 +759,43 @@ async function main() {
         else if (Number(base.assetSize || 0) && !near(fullCard.bytes, Number(base.assetSize))) report.failures.push({ step: '13c-update-card', error: 'the card says ' + fullCard.bytes + ' bytes for a ' + base.assetSize + '-byte installer: ' + JSON.stringify(fullCard) });
         await shot('13c-card-full-installer', 'the update card saying the full installer and its size',
           () => /full installer/i.test((document.querySelector('.set-card.upd-row') || {}).textContent || ''));
+
+        // And the way out: a patch that will not download must say so and offer the installer,
+        // never quietly pull 78 MB. The state points at an asset that does not exist, so the
+        // download fails the way a broken patch fails and nothing large is fetched.
+        write(Object.assign({}, newer, {
+          appAssetName: 'POOF-App-0.0.0.zip',
+          appAssetUrl: 'https://github.com/Abdelrhman41620/poof/releases/download/v0.0.0/POOF-App-0.0.0.zip',
+          appAssetSize: 297539
+        }));
+        await page.evaluate(() => (window.__rigUpdateRefresh ? window.__rigUpdateRefresh() : false));
+        await page.waitForTimeout(900);
+        await view('settings');
+        const pressed = await page.evaluate(() => {
+          const card = document.querySelector('.set-card.upd-row');
+          const btn = card ? Array.from(card.querySelectorAll('button')).find((b) => /install/i.test(b.textContent || '')) : null;
+          if (!btn) return false;
+          btn.click();
+          return true;
+        });
+        await page.waitForTimeout(8000);
+        const offer = await page.evaluate(() => {
+          const w = document.getElementById('dlWin');
+          return w ? { text: (w.textContent || '').replace(/\s+/g, ' ').trim(), buttons: Array.from(w.querySelectorAll('button')).map((b) => (b.textContent || '').trim()) } : null;
+        });
+        say('update card, patch that will not download: ' + JSON.stringify({ pressed, offer }));
+        if (!pressed) report.failures.push({ step: '13d-update-offer', error: 'the update card had no install button to press' });
+        else if (!offer) report.failures.push({ step: '13d-update-offer', error: 'the download window closed instead of saying the patch failed' });
+        else if (!/did not download/i.test(offer.text)) report.failures.push({ step: '13d-update-offer', error: 'the window does not say the small update failed: ' + JSON.stringify(offer) });
+        else if (!offer.buttons.some((b) => /full installer/i.test(b))) report.failures.push({ step: '13d-update-offer', error: 'the window does not offer the full installer: ' + JSON.stringify(offer) });
+        await shot('13d-card-installer-offer', 'the update window after a failed patch: what failed, and the installer as the way out',
+          () => /did not download/i.test((document.getElementById('dlWin') || {}).textContent || ''));
+        await page.evaluate(() => {
+          const w = document.getElementById('dlWin');
+          const b = w && Array.from(w.querySelectorAll('button')).find((x) => /cancel/i.test(x.textContent || ''));
+          if (b) b.click();
+        });
+        await page.waitForTimeout(600);
       } catch (e) {
         report.failures.push({ step: '13b-update-card', error: String((e && e.message) || e) });
       } finally {
