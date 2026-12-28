@@ -410,7 +410,18 @@ function appRow(app, i) {
     plain();
     if (!app.iconTried) {
       app.iconTried = true;
-      const ask = { path: app.icon || '', location: app.installLocation || '', name: app.name || '' };
+      // The uninstaller and the install source are where an icon lives when the install folder
+      // holds no program: a vendor's uninstaller carries the same icon, and a program installed
+      // from a folder still has that folder.
+      const ask = {
+        path: app.icon || '',
+        location: app.installLocation || '',
+        name: app.name || '',
+        uninstall: app.uninstallString || '',
+        quiet: app.quietUninstallString || '',
+        source: app.installSource || '',
+        legacy: !!S.rigIconsLegacy
+      };
       const p = (api && api.apps && api.apps.icon) ? api.apps.icon(ask) : Promise.resolve(null);
       p.then((url) => {
         if (!url) return;
@@ -3099,6 +3110,24 @@ function line(cls, text) {
   return d;
 }
 
+/* The four numbers at the top of the finished screen and the rows under them are the same
+ * evidence: the verification list, one line per item POOF checked. The number under "removed"
+ * used to add only files and folders, so a run that removed four folders, three registry keys
+ * and a startup entry said 4 over a list of eight - on the screen a person reads to decide
+ * whether to trust the app. Counted from the list itself now. */
+function removedTotals(results) {
+  const all = Array.isArray(results) ? results : [];
+  const list = all.reduce((a, r) => a.concat((r && r.verification) || []), []);
+  const byState = (s) => list.filter((v) => v && v.state === s).length;
+  if (list.length) {
+    return { removed: byState('removed'), pending: byState('after restart'), left: byState('still present'), rows: list.length };
+  }
+  // Nothing was verified, so there is no list to agree with: fall back to what the executor
+  // counted, which is what the report and the run log already use.
+  const sum = (k) => all.reduce((a, r) => a + (((r && r.counts) || {})[k] || 0), 0);
+  return { removed: sum('deleted') + sum('quarantined'), pending: sum('pending'), left: sum('failed') + sum('refused'), rows: 0 };
+}
+
 function renderResult(results, opts) {
   // A stopped run is not a finished one. The executor says so, and the screen has to say it too:
   // "Finished, every item checked" over a run he stopped is a lie about what happened.
@@ -3111,10 +3140,11 @@ function renderResult(results, opts) {
   body.innerHTML = '';
 
   const bytes = results.reduce((a, r) => a + (r.bytesFreed || 0), 0);
-  const removed = results.reduce((a, r) => a + r.counts.deleted + r.counts.quarantined, 0);
-  const pending = results.reduce((a, r) => a + r.counts.pending, 0);
+  const totals = removedTotals(results);
+  const removed = totals.removed;
+  const pending = totals.pending;
   if (pending) { S.restartCount = pending; renderBanner(); }
-  const left = results.reduce((a, r) => a + r.counts.failed + r.counts.refused, 0);
+  const left = totals.left;
 
   const tot = el('div', 'tot');
   [[fmtBytes(bytes), 'reclaimed'], [String(removed), 'removed'], [String(pending), 'after restart'], [String(left), 'left behind']].forEach(([v, l]) => {
@@ -3551,6 +3581,19 @@ function showLiveChip(latest, stored) {
 
 // The rig drives the same dialog a drop opens, with a real path on the runner.
 window.deleteForever = deleteForever;
+window.POOF_TOTALS = removedTotals;
+
+/* The rig measures the list twice: once as the app finds icons now, and once with only the two
+ * sources it used before, so the before and after are the same list on the same machine. Rig and
+ * demo only, like the other doors. */
+if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
+  window.__rigIconsLegacy = (on) => {
+    S.rigIconsLegacy = !!on;
+    (S.apps || []).forEach((a) => { a.iconTried = false; a.iconUrl = null; });
+    renderMain();
+    return true;
+  };
+}
 
 /* The rig's door to the update card: it writes the app's own state file and asks the card to
  * re-read it. A page reload would do the same and throw away the sweep results the later steps

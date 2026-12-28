@@ -499,6 +499,36 @@ test('update: a release with an app zip is an app update, without one it is the 
   assert.match(src, /downloadedKind: useApp \? 'app' : 'installer'/);
 });
 
+test('the finished screen counts the rows it shows, not just the files among them', () => {
+  // The screen in his ad: four folders removed, three registry keys and a startup entry beside
+  // them, eight rows all marked removed, and a card over them that said 4.
+  const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
+  const m = /\nfunction removedTotals\(results\) \{[\s\S]*?\n\}\n/.exec(src);
+  assert.ok(m, 'removedTotals is not in the window source');
+  const totals = new Function(m[0] + '; return removedTotals;')();
+
+  const rows = (n, state) => Array.from({ length: n }, (_, i) => ({ target: 'row-' + i, state }));
+  const mixed = {
+    counts: { deleted: 4, quarantined: 0, pending: 0, failed: 0, refused: 0, keys: 3, startup: 1 },
+    verification: [].concat(rows(4, 'removed'), rows(3, 'removed'), rows(1, 'removed'))
+  };
+  const t1 = totals([mixed]);
+  assert.strictEqual(t1.removed, 8, 'eight rows are marked removed, so the card says 8');
+  assert.strictEqual(t1.rows, 8);
+  assert.notStrictEqual(t1.removed, mixed.counts.deleted, 'the count is not just the folders');
+
+  const t2 = totals([{ counts: { pending: 2 }, verification: rows(2, 'after restart') }]);
+  assert.strictEqual(t2.pending, 2);
+
+  const t3 = totals([{ counts: { failed: 1 }, verification: rows(1, 'still present') }]);
+  assert.strictEqual(t3.left, 1);
+
+  // No verification to read: the executor's own numbers, which the report and run log use.
+  const t4 = totals([{ counts: { deleted: 2, quarantined: 1, pending: 0, failed: 1, refused: 0 }, verification: [] }]);
+  assert.strictEqual(t4.removed, 3);
+  assert.strictEqual(t4.left, 1);
+});
+
 test('every string the app asks t() for has an Arabic entry', () => {
   const i18n = fs.readFileSync(path.join(__dirname, '..', 'ui', 'i18n.js'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');

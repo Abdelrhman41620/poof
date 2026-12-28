@@ -199,32 +199,67 @@ ipcMain.handle('win:toggle-max', async () => {
 ipcMain.handle('win:close', async () => { if (win) win.close(); return { ok: !!win }; });
 ipcMain.handle('win:state', async () => ({ maximized: !!(win && win.isMaximized()) }));
 
-async function iconFor(input) {
-  const req = typeof input === 'string' ? { path: input } : (input || {});
+/* The program an uninstall command line runs: "C:\Program Files\App\uninst.exe" /S. */
+function exeFromCommand(cmd) {
+  const raw = String(cmd || '').trim();
+  if (!raw) return '';
+  const quoted = /^"([^"]+\.exe)"/i.exec(raw);
+  if (quoted) return quoted[1];
+  const bare = /^([^\s]+\.exe)/i.exec(raw);
+  return bare ? bare[1] : '';
+}
+
+/* Where a program's icon can come from, in the order it is worth asking. The first two were the
+ * whole list, which left a row with no icon whenever the uninstall entry named none and the
+ * install folder held no exe - a vendor's uninstaller usually carries the same icon and lives
+ * one level down, and a program installed from a folder still has that folder. Windows' own
+ * folder is never a candidate: every MSI would then show the same msiexec icon, which is a
+ * wrong logo rather than a missing one. */
+function iconCandidates(req, opts = {}) {
+  const out = [];
+  const seen = new Set();
+  const add = (p) => {
+    const v = String(p || '').trim();
+    if (!v || seen.has(v.toLowerCase())) return;
+    const root = String(process.env.SystemRoot || 'C:\\Windows').toLowerCase();
+    if (v.toLowerCase().startsWith(root)) return;
+    try { if (!fs.existsSync(v)) return; } catch (_) { return; }
+    seen.add(v.toLowerCase());
+    out.push(v);
+  };
   const clean = String(req.path || '').replace(/^"|"$/g, '').replace(/,\s*-?\d+\s*$/, '').trim();
-  const key = clean || (String(req.location || '') + '|' + String(req.name || ''));
-  if (!key) return null;
-  if (iconCache.has(key)) return iconCache.get(key);
-  // Where to look, in order: the icon the uninstall entry names, then a program inside the
-  // install folder - preferring the one whose name looks like the program's. A record that
-  // points at an icon path that no longer exists is common, and a letter tile is not the answer.
-  const candidates = [];
-  if (clean && fs.existsSync(clean)) candidates.push(clean);
-  const loc = String(req.location || '').trim();
-  if (loc && fs.existsSync(loc)) {
-    const norm = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const want = norm(req.name).slice(0, 6);
+  add(clean);
+  const norm = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const want = norm(req.name).slice(0, 6);
+  const exesIn = (dir, limit) => {
     let exes = [];
-    try { exes = fs.readdirSync(loc).filter((f) => /\.exe$/i.test(f)); } catch (_) { exes = []; }
+    try { exes = fs.readdirSync(dir).filter((f) => /\.exe$/i.test(f)); } catch (_) { return []; }
     exes.sort((a, b) => {
       const sa = want && norm(a).includes(want) ? 0 : 1;
       const sb = want && norm(b).includes(want) ? 0 : 1;
       return sa - sb;
     });
-    for (const f of exes.slice(0, 3)) candidates.push(path.join(loc, f));
-  }
+    return exes.slice(0, limit).map((f) => path.join(dir, f));
+  };
+  const loc = String(req.location || '').trim();
+  if (loc) exesIn(loc, 3).forEach(add);
+  if (opts.legacy) return out;
+  // The uninstaller itself, then the folder it was installed from.
+  add(exeFromCommand(req.uninstall));
+  add(exeFromCommand(req.quiet));
+  const src = String(req.source || '').trim().replace(/^"|"$/g, '').replace(/\\+$/, '');
+  if (src) exesIn(src, 2).forEach(add);
+  return out;
+}
+
+async function iconFor(input, opts = {}) {
+  const req = typeof input === 'string' ? { path: input } : (input || {});
+  const clean = String(req.path || '').replace(/^"|"$/g, '').replace(/,\s*-?\d+\s*$/, '').trim();
+  const key = (clean || (String(req.location || '') + '|' + String(req.name || ''))) + (opts.legacy ? '|legacy' : '');
+  if (!key) return null;
+  if (iconCache.has(key)) return iconCache.get(key);
   let url = null;
-  for (const c of candidates) {
+  for (const c of iconCandidates(req, opts)) {
     try {
       const img = await app.getFileIcon(c, { size: 'large' });
       if (img && !img.isEmpty()) { url = img.toDataURL(); break; }
@@ -799,7 +834,7 @@ ipcMain.handle('update:install', async () => {
   return { ok: true, kind: 'installer' };
 });
 
-ipcMain.handle('apps:icon', async (_e, p) => iconFor(p));
+ipcMain.handle('apps:icon', async (_e, p) => iconFor(p, { legacy: !!(p && p.legacy) }));
 
 ipcMain.handle('plan:build', async (_e, payload = {}) => {
   if (!isWin) throw new Error('not windows');

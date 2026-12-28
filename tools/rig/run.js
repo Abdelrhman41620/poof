@@ -255,6 +255,39 @@ async function main() {
     await shot('01-library', 'the real scanner list on this machine: ' + rows + ' programs, with size, install date and category',
       () => document.querySelectorAll('.row').length > 0 && !document.getElementById('scrim').classList.contains('on'));
 
+    // Icons: the same list twice on the same machine, once with only the two places the app used
+    // to look and once with the places it looks now. That is the only honest way to say how many
+    // rows were empty before and how many are empty after.
+    try {
+      const iconStats = () => page.evaluate(() => {
+        const rows = Array.from(document.querySelectorAll('.row'));
+        const out = { rows: rows.length, plain: 0, withIcon: 0, empty: [] };
+        rows.forEach((r) => {
+          const ico = r.querySelector('.ico');
+          if (!ico) return;
+          if (ico.querySelector('img')) out.withIcon++;
+          else {
+            out.plain++;
+            const n = r.querySelector('.nm-txt b') || r.querySelector('.nm-txt');
+            out.empty.push(((n && n.textContent) || '').trim().slice(0, 40));
+          }
+        });
+        return out;
+      });
+      await page.waitForTimeout(2500);
+      const iconsAfter = await iconStats();
+      const couldFlip = await page.evaluate(() => (window.__rigIconsLegacy ? window.__rigIconsLegacy(true) : false));
+      await page.waitForTimeout(2500);
+      const iconsBefore = couldFlip ? await iconStats() : { rows: 0, plain: 0, withIcon: 0, empty: [] };
+      await page.evaluate(() => (window.__rigIconsLegacy ? window.__rigIconsLegacy(false) : false));
+      await page.waitForTimeout(2000);
+      say('icons: before ' + JSON.stringify(iconsBefore) + ' after ' + JSON.stringify(iconsAfter));
+      if (!couldFlip) report.failures.push({ step: '01b-icons', error: 'the app has no way to render the list with the old icon sources, so before and after cannot be compared' });
+      else if (iconsAfter.plain > iconsBefore.plain) report.failures.push({ step: '01b-icons', error: 'more rows have no icon after the change than before: ' + JSON.stringify({ before: iconsBefore, after: iconsAfter }) });
+      await shot('01b-icons', 'the library list with the icons as they are now: ' + iconsAfter.withIcon + ' of ' + iconsAfter.rows + ' rows carry one',
+        () => document.querySelectorAll('.row').length > 0);
+    } catch (e) { report.failures.push({ step: '01b-icons', error: String((e && e.message) || e) }); }
+
     try {
       await page.evaluate(() => { const r = document.querySelector('.row'); if (r) r.click(); });
       await page.waitForTimeout(1200);
@@ -1377,6 +1410,24 @@ async function main() {
         if (!done) report.failures.push({ step: '19-real-clean', error: 'the removal never reported an end' });
         if (left.length) report.failures.push({ step: '19-real-clean', error: 'the dialog finished but ' + left.length + ' of the folders are still on disk: ' + JSON.stringify(left.map((l) => l.path)) });
         await shot('19b-real-clean-done', 'the same removal finished: what it says it removed', () => !!document.querySelector('#scrim.on'));
+
+        // The number under "removed" and the rows under it must be the same thing: the screen
+        // said 4 over a list of 8 in his ad, because the count added only files and folders.
+        try {
+          const numbers = await page.evaluate(() => {
+            const tot = document.querySelector('#mBody .tot');
+            const cards = tot ? Array.from(tot.children).map((d) => ({
+              v: ((d.querySelector('b') || {}).textContent || '').trim(),
+              l: ((d.querySelector('span') || {}).textContent || '').trim()
+            })) : [];
+            const states = Array.from(document.querySelectorAll('#mBody .item .state')).map((x) => (x.textContent || '').trim());
+            return { cards, removedRows: states.filter((s) => /^removed$/i.test(s)).length, rows: states.length };
+          });
+          const card = numbers.cards.find((c) => /removed/i.test(c.l));
+          say('finished screen: ' + JSON.stringify(numbers));
+          if (!card) report.failures.push({ step: '19c-finished-numbers', error: 'the finished screen has no removed card: ' + JSON.stringify(numbers) });
+          else if (Number(card.v) !== numbers.removedRows) report.failures.push({ step: '19c-finished-numbers', error: 'the card says ' + card.v + ' removed and ' + numbers.removedRows + ' rows are marked removed: ' + JSON.stringify(numbers) });
+        } catch (e) { report.failures.push({ step: '19c-finished-numbers', error: String((e && e.message) || e) }); }
 
         // ---- the stopped run: stop it after the first item and check what it claims ----
         const reportsDir = path.join(process.env.LOCALAPPDATA || path.join(require('os').tmpdir(), 'POOF'), 'POOF', 'Reports');
