@@ -31,7 +31,21 @@ while (-not $dlg -and (Get-Date) -lt $deadline) {
   if (-not $dlg) { Start-Sleep -Milliseconds 250 }
 }
 
-if (-not $dlg) { Write-Output 'NO-DIALOG'; exit 1 }
+if (-not $dlg) {
+  Write-Output 'NO-DIALOG'
+  # What was on the desktop instead: without this a miss is unreadable, and a dialog that is
+  # there under another class or another owner would look like an app that never opened one.
+  try {
+    Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { Write-Output ('window: ' + $_.ProcessName + ' #' + $_.Id + ' "' + $_.MainWindowTitle + '"') }
+  } catch { }
+  try {
+    $all = $root.FindAll($TS::Children, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($w in $all) {
+      try { Write-Output ('uia: class=' + $w.Current.ClassName + ' pid=' + $w.Current.ProcessId + ' name="' + $w.Current.Name + '"') } catch { }
+    }
+  } catch { }
+  exit 1
+}
 Write-Output ('dialog: ' + $dlg.Current.Name)
 
 $editCond = New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, '1148')

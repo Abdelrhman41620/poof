@@ -132,6 +132,22 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}, result = newResu
     return result;
   }
 
+  // Every restore-point decision is written down here, in the app's own folder, because the
+  // checkpoint is made without asking him and without telling him: this is the only place the
+  // outcome can be read afterwards.
+  const noteRestore = (what, rp) => {
+    try {
+      paths.ensure();
+      const line = JSON.stringify({
+        at: new Date().toISOString(), app: (plan.app && plan.app.name) || '',
+        what, created: !!rp.created, verified: !!rp.verified,
+        protectionEnabled: !!rp.protectionEnabled, serviceState: rp.serviceState || '',
+        why: rp.why || '', error: rp.error || ''
+      });
+      require('fs').appendFileSync(path.join(paths.reports, 'restore.log'), line + '\n');
+    } catch (_) {}
+  };
+
   if (plan.options.restorePoint && !plan.options.skipRestorePoint) {
     onEvent({ kind: 'phase', phase: 'restore-point' });
     const st = await restore.status();
@@ -149,6 +165,7 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}, result = newResu
         error: st.error || 'System Protection is off for the system drive.',
         needsEnable: why !== 'policy'
       };
+      noteRestore('protection-off', result.restorePoint);
       push({ kind: 'restore-point', ok: false, message: result.restorePoint.error });
       result.blocked = 'restore-point';
       result.finishedAt = new Date().toISOString();
@@ -156,17 +173,7 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}, result = newResu
       return result;
     }
     const rp = await restore.create('POOF - before removing ' + plan.app.name);
-    // The checkpoint is made without asking him and without telling him, so the only place its
-    // outcome can be read is here: one line per attempt, in the app's own folder.
-    try {
-      paths.ensure();
-      const line = JSON.stringify({
-        at: new Date().toISOString(), label: plan.app && plan.app.name,
-        created: !!rp.created, verified: !!rp.verified, error: rp.error || '',
-        protectionEnabled: !!rp.protectionEnabled, serviceState: rp.serviceState || ''
-      });
-      require('fs').appendFileSync(path.join(path.dirname(paths.quarantine), 'restore.log'), line + '\n');
-    } catch (_) {}
+    noteRestore('attempted', rp);
     result.restorePoint = rp;
     push({
       kind: 'restore-point',

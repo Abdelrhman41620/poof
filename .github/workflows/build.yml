@@ -100,7 +100,8 @@ jobs:
       - name: "The restore point: what the app asked Windows for, and what Windows has"
         shell: pwsh
         run: |
-          $log = Join-Path $env:LOCALAPPDATA 'POOF\restore.log'
+          $log = Join-Path $env:LOCALAPPDATA 'POOF\Reports\restore.log'
+          if (-not (Test-Path $log)) { $alt = Get-ChildItem -Path $env:LOCALAPPDATA -Filter restore.log -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1; if ($alt) { $log = $alt.FullName } }
           Write-Host ("restore log: " + $log)
           $attempts = @()
           if (Test-Path $log) {
