@@ -359,7 +359,9 @@ async function main() {
         await page.waitForTimeout(1500);
         const nowIn = holders(pick.name);
         const restored = home.length > 0 && home.every((k) => nowIn.includes(k));
-        const dupes = ps(RUN_KEYS.map((k) => "(Get-Item '" + k + "' -ErrorAction SilentlyContinue).GetValueNames()").join(' + ') + " | Where-Object { $_ -eq '" + q(pick.name) + "' } | Measure-Object | Select-Object -ExpandProperty Count");
+        // Counted with a loop, not by adding five method calls: a Run key that does not exist on
+        // this machine makes the chain a null expression, and a check that throws proves nothing.
+        const dupes = ps("$n='" + q(pick.name) + "'; $c=0; foreach ($k in @(" + RUN_KEYS.map((k) => "'" + k + "'").join(',') + ")) { $i=Get-Item $k -ErrorAction SilentlyContinue; if ($i) { $c += @($i.GetValueNames() | Where-Object { $_ -eq $n }).Count } }; $c");
         const said = await page.evaluate(() => ((document.getElementById('toast') || {}).textContent || '').trim());
         say('startup put back: ' + JSON.stringify({ back, home, nowIn, copies: dupes, appSaid: said }));
         // Restored means back in the key it came out of. A value that reappears in a different

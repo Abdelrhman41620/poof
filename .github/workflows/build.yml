@@ -248,9 +248,11 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          # The installer is the only thing a release offers now. The app zip it used to carry is
+          # retired, so listing it here with fail_on_unmatched_files would fail every tagged build
+          # and, if a stray zip appeared, put the retired file back in front of people.
           files: |
             build/POOF-Setup-*.exe
-            build/POOF-App-*.zip
             build/SHA256SUMS.txt
           generate_release_notes: true
           fail_on_unmatched_files: true
