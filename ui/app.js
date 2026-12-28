@@ -2486,19 +2486,29 @@ function renderSettings(main) {
   } else {
     updCard.appendChild(row(t('You are on the latest version'), upd.lastCheckedAt ? t('last checked ') + new Date(upd.lastCheckedAt).toLocaleTimeString() : t('not checked yet'), checkBtn));
   }
+  /* Two lines on this page describe when POOF goes to the network: the footnote under the update
+   * row and the Live update block below it. They used to disagree - the footnote said it checked
+   * once at open and only on request, while the block below said every two minutes - so both are
+   * read off the same switch now and neither can describe the other's state. */
+  const liveOn = !!(S.settings && S.settings.liveUpdate);
+  const every = S.settings.liveMinutes || 2;
+  const checksLine = liveOn
+    ? t('POOF checks every {n} minutes while it is open, and never while it is closed.', { n: every })
+    : t('POOF checks only when you press Check for updates.');
   const updLine = el('div', 'upd-line');
   updLine.appendChild(icon(hasUpdate ? 'i-download' : 'i-check'));
-  updLine.appendChild(el('span', '', hasUpdate
-    ? (dot === 'red' ? t('This has been waiting more than a week.') : t('POOF checks once when it opens, and only when you ask.'))
-    : 'POOF is offline. It reaches the network to check, and to download, and nothing else.'));
+  updLine.appendChild(el('span', '', (hasUpdate && dot === 'red')
+    ? t('This has been waiting more than a week.') + ' ' + checksLine
+    : checksLine));
   updCard.appendChild(updLine);
   wrap.appendChild(updCard);
 
   /* Live update: the one switch that lets POOF touch the network on its own. With it off, the
    * app makes no request at all until he presses the button above. */
   const live = S.update.live || null;
-  const every = S.settings.liveMinutes || 2;
-  const liveSub = t('A few hundred bytes to the release page every {n} minutes while POOF is open, and the small update downloads itself the moment one is out. Nothing runs while the window is closed.', { n: every })
+  const liveSub = (liveOn
+    ? t('On. POOF reads the release page every {n} minutes while the window is open, and the small update downloads itself the moment one is out. Nothing runs while the window is closed.', { n: every })
+    : t('Off. POOF makes no request at all until you press Check for updates.'))
     + (live && live.at ? ' · ' + t('last checked ') + new Date(live.at).toLocaleTimeString() : '');
   section(t('Live update'), [
     row(t('Live update'), liveSub, sw('liveUpdate')),

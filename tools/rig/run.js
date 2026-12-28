@@ -807,6 +807,45 @@ async function main() {
           }
         } catch (_) {}
       }
+
+      // The update row's footnote and the Live update block both describe when POOF goes to the
+      // network. They disagreed once, so both states of the switch are read and compared: the
+      // footnote must match the switch, and the block must say which state it is in.
+      try {
+        await view('settings');
+        const readTwo = () => page.evaluate(() => {
+          const foot = document.querySelector('.set-card.upd-row .upd-line');
+          const cards = Array.from(document.querySelectorAll('.set-card'));
+          const live = cards.map((c) => (c.textContent || '').replace(/\s+/g, ' ').trim()).find((t) => /^Live update/i.test(t)) || '';
+          return { foot: foot ? (foot.textContent || '').replace(/\s+/g, ' ').trim() : '', live };
+        });
+        const liveSwitch = () => page.evaluate(() => {
+          const cards = Array.from(document.querySelectorAll('.set-card'));
+          const card = cards.find((c) => /^Live update/i.test((c.textContent || '').trim()));
+          const sw = card && card.querySelector('button.switch');
+          if (!sw) return null;
+          sw.click();
+          return true;
+        });
+        const off = await readTwo();
+        const clickedOn = await liveSwitch();
+        await page.waitForTimeout(1500);
+        const on = await readTwo();
+        say('update lines, live off: ' + JSON.stringify(off));
+        say('update lines, live on: ' + JSON.stringify(on));
+        if (!clickedOn) report.failures.push({ step: '13e-live-lines', error: 'the live update switch could not be pressed' });
+        if (!/only when you press/i.test(off.foot)) report.failures.push({ step: '13e-live-lines', error: 'with live update off the footnote does not say it checks only when asked: ' + JSON.stringify(off.foot) });
+        if (!/^Off\./.test(off.live)) report.failures.push({ step: '13e-live-lines', error: 'with live update off the block does not say Off: ' + JSON.stringify(off.live) });
+        if (!/every \d+ minutes/i.test(on.foot)) report.failures.push({ step: '13e-live-lines', error: 'with live update on the footnote does not say how often it checks: ' + JSON.stringify(on.foot) });
+        if (!/^On\./.test(on.live)) report.failures.push({ step: '13e-live-lines', error: 'with live update on the block does not say On: ' + JSON.stringify(on.live) });
+        if (/once when it opens/i.test(on.foot) || /once when it opens/i.test(off.foot)) report.failures.push({ step: '13e-live-lines', error: 'a footnote still claims POOF checks once when it opens, which it does not do: ' + JSON.stringify({ off: off.foot, on: on.foot }) });
+        await shot('13e-live-lines', 'the update footnote and the live update block agreeing, live update on',
+          () => /every \d+ minutes/i.test((document.querySelector('.set-card.upd-row .upd-line') || {}).textContent || ''));
+        // Put the switch back the way the run found it.
+        const clickedOff = await liveSwitch();
+        await page.waitForTimeout(1200);
+        if (!clickedOff) report.failures.push({ step: '13e-live-lines', error: 'the live update switch could not be turned back off' });
+      } catch (e) { report.failures.push({ step: '13e-live-lines', error: String((e && e.message) || e) }); }
     } catch (e) { report.failures.push({ step: 'settings', error: String((e && e.message) || e) }); }
 
     try {
