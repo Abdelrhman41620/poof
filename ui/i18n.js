@@ -353,7 +353,7 @@ window.POOF_AR = {
   'Downloading the new version. POOF closes and comes back on its own.': 'جارٍ تنزيل الإصدار الجديد. سيُغلق POOF ويعود من تلقاء نفسه.',
   'small update': 'تحديث صغير',
   'full installer': 'السطّاب الكامل',
-  'The small update did not download: {why}. The full installer is {size} and it works.': 'التحديث الصغير مانزلش: {why}. السطّاب الكامل {size} وبيشتغل عادي.',
+  'The small update did not download: {why}. The full installer is {size}: the complete download.': 'التحديث الصغير مانزلش: {why}. السطّاب الكامل {size}، وده التنزيل الكامل.',
   'Download the full installer': 'نزّل السطّاب الكامل',
   'Downloading the changed files only. POOF closes and comes back on its own.': 'جارٍ تنزيل الملفات المتغيرة فقط. سيُغلق POOF ويعود من تلقاء نفسه.',
   'Behaviour': 'السلوك',

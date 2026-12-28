@@ -1142,7 +1142,7 @@ function offerInstaller(why) {
   if (!refs) return;
   const state = S.update.state || {};
   const size = Number(state.assetSize || (state.asset && state.asset.size) || 0);
-  refs.line.textContent = t('The small update did not download: {why}. The full installer is {size} and it works.', { why: why || '', size: size ? fmtBytes(size) : '' });
+  refs.line.textContent = t('The small update did not download: {why}. The full installer is {size}: the complete download.', { why: why || '', size: size ? fmtBytes(size) : '' });
   refs.pb.style.display = 'none';
   refs.meta.style.display = 'none';
   refs.go.textContent = t('Download the full installer');

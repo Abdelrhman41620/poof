@@ -426,7 +426,10 @@ async function download(currentVersion, onProgress = () => {}, shouldAbort = () 
         handle(res);
       });
       function handle(res) {
-        if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode + ' for the installer')); }
+        // Name the file that failed. This said "for the installer" whatever it was fetching, so a
+        // patch that 404'd told the person the installer had failed, right above a line offering
+        // them the installer.
+        if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode + ' for ' + chosen.name)); }
         const total = Number(res.headers['content-length'] || chosen.size || 0);
         const out = fs.createWriteStream(tmp);
         res.on('data', (c) => {

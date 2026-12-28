@@ -788,6 +788,9 @@ async function main() {
         else if (!offer) report.failures.push({ step: '13d-update-offer', error: 'the download window closed instead of saying the patch failed' });
         else if (!/did not download/i.test(offer.text)) report.failures.push({ step: '13d-update-offer', error: 'the window does not say the small update failed: ' + JSON.stringify(offer) });
         else if (!offer.buttons.some((b) => /full installer/i.test(b))) report.failures.push({ step: '13d-update-offer', error: 'the window does not offer the full installer: ' + JSON.stringify(offer) });
+        else if (!/POOF-App-0\.0\.0\.zip/.test(offer.text)) report.failures.push({ step: '13d-update-offer', error: 'the window does not name the file that failed: ' + JSON.stringify(offer) });
+        else if (/for the installer/i.test(offer.text)) report.failures.push({ step: '13d-update-offer', error: 'a failed patch blames the installer, and the next sentence offers the installer: ' + JSON.stringify(offer) });
+        else if (/and it works/i.test(offer.text)) report.failures.push({ step: '13d-update-offer', error: 'the window promises the installer works on their machine: ' + JSON.stringify(offer) });
         await shot('13d-card-installer-offer', 'the update window after a failed patch: what failed, and the installer as the way out',
           () => /did not download/i.test((document.getElementById('dlWin') || {}).textContent || ''));
         await page.evaluate(() => {
