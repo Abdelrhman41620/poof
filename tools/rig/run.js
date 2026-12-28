@@ -737,8 +737,10 @@ async function main() {
         const newer = Object.assign({}, base, { latestVersion: '9.9.9', firstSeenAt: new Date().toISOString(), lastCheckedAt: new Date().toISOString() });
 
         write(newer);
-        await page.reload({ waitUntil: 'load' });
-        await page.waitForTimeout(1600);
+        // Re-read the state through the app's own door: a reload would drop the sweep results the
+        // steps after this one photograph.
+        await page.evaluate(() => (window.__rigUpdateRefresh ? window.__rigUpdateRefresh() : false));
+        await page.waitForTimeout(900);
         await view('settings');
         const patchCard = await readCard();
         say('update card, patch available: ' + JSON.stringify(patchCard));
@@ -748,8 +750,8 @@ async function main() {
           () => /small update/i.test((document.querySelector('.set-card.upd-row') || {}).textContent || ''));
 
         write(Object.assign({}, newer, { appAssetName: '', appAssetUrl: '', appAssetSize: 0 }));
-        await page.reload({ waitUntil: 'load' });
-        await page.waitForTimeout(1600);
+        await page.evaluate(() => (window.__rigUpdateRefresh ? window.__rigUpdateRefresh() : false));
+        await page.waitForTimeout(900);
         await view('settings');
         const fullCard = await readCard();
         say('update card, installer only: ' + JSON.stringify(fullCard));
@@ -763,8 +765,8 @@ async function main() {
         try {
           if (realState !== null) {
             fs.writeFileSync(path.join(process.env.LOCALAPPDATA || '', 'POOF', 'update-state.json'), realState, 'utf8');
-            await page.reload({ waitUntil: 'load' });
-            await page.waitForTimeout(1200);
+            await page.evaluate(() => (window.__rigUpdateRefresh ? window.__rigUpdateRefresh() : false));
+            await page.waitForTimeout(600);
           }
         } catch (_) {}
       }

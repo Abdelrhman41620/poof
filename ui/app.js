@@ -3536,6 +3536,13 @@ function showLiveChip(latest, stored) {
 // The rig drives the same dialog a drop opens, with a real path on the runner.
 window.deleteForever = deleteForever;
 
+/* The rig's door to the update card: it writes the app's own state file and asks the card to
+ * re-read it. A page reload would do the same and throw away the sweep results the later steps
+ * photograph, which is how a reload here broke an unrelated check. Rig and demo only. */
+if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
+  window.__rigUpdateRefresh = async () => { await initUpdate(); if (S.view === 'settings') renderMain(); return true; };
+}
+
 /* ---------------- boot ---------------- */
 async function loadApps(force) {
   let res;
