@@ -1,8 +1,8 @@
 'use strict';
 /**
  * Which file an update will download. This is the rule the screen, the download and the rig all
- * read, so it is tested where it cannot lie: a release that carries the app zip must be updated
- * from the zip, and a release that carries only the installer must say so.
+ * read, so it is tested where it cannot lie: the update is the installer, always - the same file
+ * a first install runs - and a release that carries an app zip beside it changes nothing.
  */
 const test = require('node:test');
 const assert = require('node:assert');
@@ -13,14 +13,15 @@ const SETUP = { name: 'POOF-Setup-4.4.5.exe', size: 83273600 };
 const APP = { name: 'POOF-App-4.4.5.zip', size: 186602 };
 const SUMS = { name: 'SHA256SUMS.txt', size: 512 };
 
-test('a release with the app zip downloads the zip, not the installer', () => {
+test('a release with an app zip beside it still updates from the installer', () => {
   const picked = update.pickAssets([SETUP, APP, SUMS]);
-  assert.strictEqual(picked.kind, 'app');
-  assert.strictEqual(picked.name, 'POOF-App-4.4.5.zip');
-  assert.strictEqual(picked.size, APP.size);
-  // The point of the small update: the download is the app, measured in hundreds of KB, not
-  // the eighty-megabyte installer beside it.
-  assert.ok(picked.size < 5 * 1024 * 1024, 'the app zip should be far smaller than the installer');
+  // 4.8.3 shipped an in-app update that replaced the running app files from this zip, and the
+  // install would not start afterwards. The update is the installer now: the one file that puts
+  // a version on disk the way Windows, the shortcuts and the uninstaller expect, with a window
+  // he can see and stop.
+  assert.strictEqual(picked.kind, 'installer');
+  assert.strictEqual(picked.name, 'POOF-Setup-4.4.5.exe');
+  assert.strictEqual(picked.size, SETUP.size);
 });
 
 test('a release with only the installer says it is the installer, and the size it reports is the installer size', () => {
@@ -41,6 +42,6 @@ test('a release with nothing attached picks nothing and downloads nothing', () =
 
 test('the names are matched however the release spells them', () => {
   const picked = update.pickAssets([{ name: 'poof-app-4.4.5.ZIP', size: 200000 }, { name: 'poof-setup-4.4.5.EXE', size: 80000000 }]);
-  assert.strictEqual(picked.kind, 'app');
-  assert.strictEqual(picked.size, 200000);
+  assert.strictEqual(picked.kind, 'installer');
+  assert.strictEqual(picked.size, 80000000);
 });

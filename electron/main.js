@@ -809,51 +809,17 @@ ipcMain.handle('update:install', async () => {
   try { hash = await update.hashFile(st.downloadedFile); } catch (e) { return { ok: false, error: 'the update could not be read' }; }
   if (!st.downloadedSha256 || hash !== st.downloadedSha256) return { ok: false, error: 'the update changed on disk after it was verified' };
 
-  // resources\app: the launcher, the pointer and the versions. An install from before this layout
-  // has the app itself there, and the updater refuses it rather than moving files that are running.
-  const appDir = app.getAppPath();
-  update.writeState({ currentVersion: app.getVersion() });
-  if (st.downloadedKind === 'app') {
-    // The app files only: no installer, no runtime download. A per-machine install cannot
-    // write into Program Files from here, so that case goes through the elevated helper.
-    //
-    // What the helper needs goes in a file, never on the command line. PowerShell's
-    // Start-Process joins an argument list with plain spaces and quotes nothing, so a path
-    // like "C:\Program Files\POOF\resources\app" arrives as two arguments - the helper used
-    // to read "C:\Program" and fail with "the app folder could not be moved aside".
-    update.writeRequest({ file: st.downloadedFile, appDir, sha256: st.downloadedSha256, pid: process.pid });
-    const writable = update.canWrite(appDir);
-    if (!writable) {
-      const r = await update.spawnElevated(process.execPath, ['--apply-app-update']);
-      if (!r.ok) {
-        update.clearRequest();
-        return { ok: false, error: r.error || 'the elevated helper could not start' };
-      }
-    } else {
-      try {
-        spawn(process.execPath, ['--apply-app-update'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-      } catch (e) {
-        update.clearRequest();
-        return { ok: false, error: String((e && e.message) || e) };
-      }
-    }
-    pushUpdate({ type: 'installing' });
-    // Quitting here is part of the update: the helper waits for this process to be gone before
-    // it moves the app folder, so the old build is never reading files that are being replaced.
-    setTimeout(() => app.exit(0), 300);
-    return { ok: true, kind: 'app', elevated: !writable };
-  }
-
-  // POOF holds its own exe open. It quits first, a helper runs the installer to completion,
-  // and only then does the helper start POOF again.
-  try {
-    spawn(process.execPath, ['--apply-update', st.downloadedFile], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-  } catch (e) {
-    return { ok: false, error: String((e && e.message) || e) };
-  }
+  // One way to install an update, and it is the installer's own window: the same Next / Update /
+  // Finish a first install runs, ending with Run, which starts the new version. The silent swap
+  // of the app files is gone - it is what left 4.8.3 unable to start - and so is the helper that
+  // ran the installer with /S.
+  const r = await update.install(st.downloadedFile);
+  if (!r || !r.ok) return { ok: false, error: (r && r.error) || 'the installer did not start' };
   pushUpdate({ type: 'installing' });
-  setTimeout(() => app.exit(0), 300);
-  return { ok: true, kind: 'installer' };
+  // POOF holds its own exe open, and the wizard is about to replace it: the window closes now so
+  // the installer is not waiting on a running copy.
+  setTimeout(() => app.exit(0), 500);
+  return { ok: true, kind: 'installer', ui: true, file: st.downloadedFile };
 });
 
 ipcMain.handle('apps:icon', async (_e, p) => iconFor(p, { legacy: !!(p && p.legacy) }));
@@ -1472,44 +1438,13 @@ const cli = require('./cli');
 
 if (cli.maybeRun(process.argv)) {
   // Headless: no window, no tray, no window event wiring. The CLI runs the same engine.
-} else if (process.argv.includes('--apply-update')) {
-  const idx = process.argv.indexOf('--apply-update');
-  const file = process.argv[idx + 1];
-  app.whenReady().then(async () => {
-    const r = await update.install(file);
-    // Only start the new build when it actually replaced the old one. Restarting after a
-    // failed install put the old version back on screen with nothing said.
-    if (r && r.ok) {
-      // The version that was just installed is the only download worth keeping; the older
-      // ones are deleted, and nothing else in that folder is touched.
-      downloads.pruneExcept(file);
-      try { spawn(process.execPath, [], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (_) {}
-    }
-    app.exit(r && r.ok ? 0 : 1);
-  });
-} else if (process.argv.includes('--apply-app-update')) {
-  const idx = process.argv.indexOf('--apply-app-update');
-  // The request file is the source of truth. The two argv values are still read for a build
-  // that was already on a machine before this one, whose app cannot write a request.
-  const req = update.readRequest();
-  const file = req.file || process.argv[idx + 1];
-  const dir = req.appDir || process.argv[idx + 2] || app.getAppPath();
-  app.whenReady().then(async () => {
-    // The window that asked for this quits as part of pressing Install. Wait for it, so the old
-    // build is never reading the files being replaced, and never waits forever if it is stuck.
-    const gone = await update.waitForExit(req.pid, 20000);
-    const r = await update.installVersion(file, dir);
-    update.clearRequest();
-    // Either way POOF comes back: on success it is the new build, on failure it is the old
-    // one, with a note waiting for him that says why in its own words.
-    if (!r || !r.ok) {
-      update.noteFailure(((r && r.error) || 'the update did not complete') +
-        (gone.ok ? '' : ' (the old POOF did not close, so its files were still in use)'));
-    } else {
-      downloads.pruneExcept(file);
-    }
-    try { spawn(process.execPath, [], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (_) {}
-    app.exit(r && r.ok ? 0 : 1);
+} else if (process.argv.includes('--apply-update') || process.argv.includes('--apply-app-update')) {
+  // Nothing starts these any more. They are kept only so a build already on a machine that is
+  // told to run one of them says what happened instead of opening a window with no app in it:
+  // the updater runs the installer's own window now, and there is no silent path left.
+  app.whenReady().then(() => {
+    update.noteFailure('This build no longer installs updates silently. Open POOF and press Install, and the installer window will do it.');
+    app.exit(0);
   });
 } else if (process.argv.includes('--selftest')) {
   app.whenReady().then(async () => {

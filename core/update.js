@@ -300,7 +300,6 @@ async function check(currentVersion) {
   const assets = Array.isArray(release.assets) ? release.assets : [];
   const picked = pickAssets(assets);
   const setup = picked.setup;
-  const appZip = picked.appZip;
   const sums = picked.sums;
   const newer = isNewer(tag, current);
 
@@ -316,9 +315,11 @@ async function check(currentVersion) {
     assetName: setup ? setup.name : '',
     assetUrl: setup ? setup.browser_download_url : '',
     assetSize: setup ? setup.size : 0,
-    appAssetName: appZip ? appZip.name : '',
-    appAssetUrl: appZip ? appZip.browser_download_url : '',
-    appAssetSize: appZip ? appZip.size : 0,
+    // Kept as empty strings so a state file written by an older build cannot send this one
+    // looking for an app zip that the updater no longer uses.
+    appAssetName: '',
+    appAssetUrl: '',
+    appAssetSize: 0,
     sumsUrl: sums ? sums.browser_download_url : ''
   };
   // firstSeenAt is when he first saw this version offered, and it is what turns the dot red.
@@ -329,7 +330,7 @@ async function check(currentVersion) {
   // Is this exact version already on disk? Only an answer when the file is there and its
   // hash still matches the sums published beside it: a file that changed, or a release that
   // was rebuilt under the same tag, is deleted and fetched again rather than trusted.
-  const downloaded = await storedUpdate(patch.latestVersion, appZip ? appZip.name : (setup ? setup.name : ''), patch.sumsUrl);
+  const downloaded = await storedUpdate(patch.latestVersion, setup ? setup.name : '', patch.sumsUrl);
 
   return {
     ok: true,
@@ -338,15 +339,15 @@ async function check(currentVersion) {
     newer,
     firstSeenAt: st.firstSeenAt || '',
     asset: setup ? { name: setup.name, url: setup.browser_download_url, size: setup.size } : null,
-    app: appZip ? { name: appZip.name, url: appZip.browser_download_url, size: appZip.size } : null,
-    // What will actually be downloaded: the small app zip when the release has one.
+    app: null,
+    // What will actually be downloaded: the installer.
     kind: picked.kind,
     size: picked.size,
     sums: sums ? { name: sums.name, url: sums.browser_download_url } : null,
     notes: patch.releaseNotes,
     releaseUrl: patch.releaseUrl,
     downloaded,
-    error: newer && !setup && !appZip ? 'the release has no files attached' : ''
+    error: newer && !setup ? 'the release has no files attached' : ''
   };
 }
 
@@ -361,15 +362,17 @@ async function check(currentVersion) {
 function pickAssets(assets) {
   const list = Array.isArray(assets) ? assets : [];
   const setup = list.find((a) => /^POOF-Setup-.*\.exe$/i.test(String((a && a.name) || ''))) || null;
-  const appZip = list.find((a) => /^POOF-App-.*\.zip$/i.test(String((a && a.name) || ''))) || null;
   const sums = list.find((a) => /^SHA256SUMS\.txt$/i.test(String((a && a.name) || ''))) || null;
+  // The update is the installer: the same file a first install runs. It is the only thing that
+  // puts a version on disk the way Windows, the shortcuts and the uninstaller expect, and it
+  // installs over the copy that is there with its own window - Next, Update, Finish, Run.
+  // An app zip swapped in place of the running files is what left 4.8.3 unable to start.
   return {
     setup,
-    appZip,
     sums,
-    kind: appZip ? 'app' : 'installer',
-    size: appZip ? Number(appZip.size) || 0 : (setup ? Number(setup.size) || 0 : 0),
-    name: appZip ? appZip.name : (setup ? setup.name : '')
+    kind: 'installer',
+    size: setup ? Number(setup.size) || 0 : 0,
+    name: setup ? setup.name : ''
   };
 }
 
@@ -387,21 +390,16 @@ function dot(currentVersion) {
  */
 async function download(currentVersion, onProgress = () => {}, shouldAbort = () => false, opts = {}) {
   const st = readState();
-  // The app zip first: the Electron runtime is already on disk and never needs downloading
-  // again. The installer stays as the fallback for a release that has no app zip, and it is
-  // also the way out when the small update will not download: opts.installer asks for it
-  // explicitly instead of quietly falling back, so the screen can say which one it is doing.
-  const useApp = !opts.installer && !!(st.appAssetUrl && st.appAssetName);
-  const chosen = useApp
-    ? { name: st.appAssetName, url: st.appAssetUrl, size: Number(st.appAssetSize || 0) }
-    : { name: st.assetName, url: st.assetUrl, size: Number(st.assetSize || 0) };
+  // One file, the installer. opts.installer is still accepted so an older caller does not break,
+  // but there is nothing else to choose now.
+  const chosen = { name: st.assetName, url: st.assetUrl, size: Number(st.assetSize || 0) };
   if (!chosen.url || !chosen.name) return { ok: false, error: 'no file to download' };
 
   // This version is already on disk and still matches its published hash: say so instead of
   // spending the bandwidth again. The caller shows it as ready to install.
   const stored = await storedUpdate(st.latestVersion, chosen.name, st.sumsUrl);
   if (stored) {
-    return { ok: true, reused: true, file: stored.path, bytes: stored.size, sha256: stored.sha256, version: stored.version, kind: useApp ? 'app' : 'installer' };
+    return { ok: true, reused: true, file: stored.path, bytes: stored.size, sha256: stored.sha256, version: stored.version, kind: 'installer' };
   }
 
   const dir = path.join(paths.base, 'Updates');
@@ -481,7 +479,7 @@ async function download(currentVersion, onProgress = () => {}, shouldAbort = () 
     return { ok: false, error: 'the downloaded file does not match its published hash', expected, actual };
   }
   try { fs.renameSync(tmp, dest); } catch (e) { return { ok: false, error: 'could not keep the download: ' + e.message }; }
-  writeState({ downloadedAt: new Date().toISOString(), downloadedFile: dest, downloadedSha256: actual, downloadedKind: useApp ? 'app' : 'installer' });
+  writeState({ downloadedAt: new Date().toISOString(), downloadedFile: dest, downloadedSha256: actual, downloadedKind: 'installer' });
   // Kept, and remembered: the version, the file, its size, its hash and when it came down.
   downloads.record({
     version: st.latestVersion,
@@ -491,7 +489,7 @@ async function download(currentVersion, onProgress = () => {}, shouldAbort = () 
     at: new Date().toISOString(),
     path: dest
   });
-  return { ok: true, file: dest, bytes: received, sha256: actual, version: st.latestVersion, kind: useApp ? 'app' : 'installer' };
+  return { ok: true, file: dest, bytes: received, sha256: actual, version: st.latestVersion, kind: 'installer' };
 }
 
 /**
@@ -510,8 +508,9 @@ function hashFile(file) {
 }
 
 /**
- * Run the installer and WAIT for it. The caller is a small helper process, not the app:
- * the running POOF holds its own exe open, and the installer has to replace it.
+ * Start the installer with its own window - the same Next / Update / Finish a first install runs,
+ * ending with Run - and return at once. The caller quits POOF so the installer can replace the
+ * files that are running; the wizard's own Finish page starts the new version.
  */
 async function install(file) {
   const st = readState();
@@ -520,17 +519,20 @@ async function install(file) {
   let hash;
   try { hash = await hashFile(file); } catch (e) { return { ok: false, error: 'the installer could not be read: ' + ((e && e.message) || e) }; }
   if (hash !== st.downloadedSha256) return { ok: false, error: 'the installer changed on disk after it was verified' };
+  // No arguments: the installer's own window, exactly as a first install. No /S anywhere, so
+  // there is no path left that replaces the app without a window he can see and stop.
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(file, ['/S'], { detached: false, stdio: 'ignore', windowsHide: true });
+      child = spawn(file, [], { detached: true, stdio: 'ignore', windowsHide: false });
     } catch (e) {
       return resolve({ ok: false, error: String((e && e.message) || e) });
     }
-    // No timer that calls a slow install a success: the exit code is the answer, however long
-    // it takes, and the helper only starts POOF again after that.
     child.on('error', (e) => resolve({ ok: false, error: String((e && e.message) || e) }));
-    child.on('close', (code) => resolve({ ok: code === 0, code, error: code === 0 ? '' : 'the installer exited with ' + code }));
+    try { child.unref(); } catch (_) {}
+    // Started is what this can honestly report: the wizard owns the rest, and the version it
+    // installs is proved by the app that starts from its Finish page.
+    resolve({ ok: true, ui: true, pid: child.pid || 0, file });
   });
 }
 

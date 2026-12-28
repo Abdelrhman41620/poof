@@ -747,9 +747,9 @@ async function main() {
         () => { const t = document.body.textContent || ''; return /Updates/.test(t) && /Behaviour|Behavior/.test(t); });
       await clickText(/check for updates/);
       await page.waitForTimeout(7000);
-      // The frame has to be evidence, not a screenshot of words: the size on screen has to be
-      // the app zip's size, which is what a small update means. A release carrying only the
-      // Setup exe fails this, and test/update-assets.test.js proves that case on its own.
+      // The frame has to be evidence, not a screenshot of words: the size on screen has to be the
+      // installer's size, which is what the update downloads now. A release that carries an app
+      // zip beside it changes nothing, and test/update-assets.test.js proves that on its own.
       const upd = await page.evaluate(async () => {
         const api = window.poof || window.__mock;
         if (!api || !api.update || !api.update.check) return { error: 'the window has no update check' };
@@ -764,7 +764,7 @@ async function main() {
         const row = card ? (card.textContent || '').replace(/\s+/g, ' ').trim() : '';
         // The card has to name what it is about to download, not only its size: a small patch and
         // the full installer are 285 KB and 78 MB, and a person chooses differently.
-        const kind = /small update/i.test(row) ? 'small update' : (/full installer/i.test(row) ? 'full installer' : '');
+        const kind = /small update/i.test(row) ? 'small update' : (/installer/i.test(row) ? 'installer' : '');
         const m = /(?:downloads|already downloaded)[^0-9]{0,8}([\d.,]+)\s*(B|KB|MB|GB)/i.exec(row);
         if (!m) return { row, kind, text: '', bytes: 0 };
         const n = parseFloat(m[1].replace(/,/g, ''));
@@ -780,21 +780,19 @@ async function main() {
       } else if (!upd.newer) {
         report.notes.push('13-update-check: this build is the latest release, so there was no download size to check');
       } else {
-        if (upd.kind !== 'app') report.failures.push({ step: '13-update-check', error: 'the release has no app zip, so POOF would download the ' + upd.size + '-byte installer: ' + (upd.app || 'no app asset') });
-        else if (!(upd.size > 0) || upd.size > 5 * 1024 * 1024) report.failures.push({ step: '13-update-check', error: 'the app zip it would download is ' + upd.size + ' bytes, which is not the small update' });
+        if (upd.kind !== 'installer') report.failures.push({ step: '13-update-check', error: 'the update is not the installer any more: ' + JSON.stringify(upd) });
+        else if (!(upd.size > 1024 * 1024)) report.failures.push({ step: '13-update-check', error: 'the installer it would download is only ' + upd.size + ' bytes' });
         if (!shownSize || !shownSize.text) report.failures.push({ step: '13-update-check', error: 'the screen does not say what it would download' });
-        else if (Math.abs(shownSize.bytes - upd.size) > Math.max(2048, upd.size * 0.02)) report.failures.push({ step: '13-update-check', error: 'the screen says ' + shownSize.text + ' but the app zip is ' + upd.size + ' bytes' });
-        if (shownSize && upd.kind === 'app' && shownSize.kind !== 'small update') report.failures.push({ step: '13-update-check', error: 'the update is the app zip and the card does not call it a small update: ' + JSON.stringify(shownSize.row) });
-        if (shownSize && upd.kind !== 'app' && shownSize.kind !== 'full installer') report.failures.push({ step: '13-update-check', error: 'the update is the full installer and the card does not say so: ' + JSON.stringify(shownSize.row) });
+        else if (Math.abs(shownSize.bytes - upd.size) > Math.max(2048, upd.size * 0.02)) report.failures.push({ step: '13-update-check', error: 'the screen says ' + shownSize.text + ' but the installer is ' + upd.size + ' bytes' });
+        if (shownSize && shownSize.kind !== 'installer') report.failures.push({ step: '13-update-check', error: 'the card does not call the update what it is (the installer): ' + JSON.stringify(shownSize.row) });
       }
       await shot('13-update-check', 'the update check against the real release feed, with the size it would download',
         () => /latest version|is available|downloads/.test(document.body.textContent || ''));
 
       // This build is usually the newest release, so the check above has nothing newer to show and
-      // the card is never seen in its two real shapes. The card renders from the app's own state
-      // file, so both shapes are written there and read back off the screen: a release that
-      // carries the patch, and a release that carries only the installer. The real file is put
-      // back afterwards, whatever happens.
+      // the card is never seen at all. The card renders from the app's own state file, so a newer
+      // version is written there and read back off the screen. The real file is put back
+      // afterwards, whatever happens.
       let realState = null;
       try {
         const statePath = path.join(process.env.LOCALAPPDATA || '', 'POOF', 'update-state.json');
@@ -804,7 +802,7 @@ async function main() {
         const readCard = () => page.evaluate(() => {
           const card = document.querySelector('.set-card.upd-row');
           const text = card ? (card.textContent || '').replace(/\s+/g, ' ').trim() : '';
-          const kind = /small update/i.test(text) ? 'small update' : (/full installer/i.test(text) ? 'full installer' : '');
+          const kind = /small update/i.test(text) ? 'small update' : (/installer/i.test(text) ? 'installer' : '');
           const m = /(?:downloads|already downloaded)[^0-9]{0,8}([\d.,]+)\s*(B|KB|MB|GB)/i.exec(text);
           let bytes = 0;
           if (m) {
@@ -812,7 +810,8 @@ async function main() {
             const u = m[2].toUpperCase();
             bytes = Math.round(n * (u === 'GB' ? 1073741824 : u === 'MB' ? 1048576 : u === 'KB' ? 1024 : 1));
           }
-          return { text, kind, bytes };
+          const btn = card ? Array.from(card.querySelectorAll('button')).find((b) => /install|ثبّت/i.test(b.textContent || '')) : null;
+          return { text, kind, bytes, button: btn ? (btn.textContent || '').trim() : '' };
         });
         const near = (a, b) => Math.abs(a - b) <= Math.max(2048, b * 0.02);
         const newer = Object.assign({}, base, { latestVersion: '9.9.9', firstSeenAt: new Date().toISOString(), lastCheckedAt: new Date().toISOString() });
@@ -823,63 +822,17 @@ async function main() {
         await page.evaluate(() => (window.__rigUpdateRefresh ? window.__rigUpdateRefresh() : false));
         await page.waitForTimeout(900);
         await view('settings');
-        const patchCard = await readCard();
-        say('update card, patch available: ' + JSON.stringify(patchCard));
-        if (patchCard.kind !== 'small update') report.failures.push({ step: '13b-update-card', error: 'a release that carries the app zip is not called a small update on the card: ' + JSON.stringify(patchCard) });
-        else if (Number(base.appAssetSize || 0) && !near(patchCard.bytes, Number(base.appAssetSize))) report.failures.push({ step: '13b-update-card', error: 'the card says ' + patchCard.bytes + ' bytes for a ' + base.appAssetSize + '-byte patch: ' + JSON.stringify(patchCard) });
-        await shot('13b-card-small-update', 'the update card naming the small patch and its size',
-          () => /small update/i.test((document.querySelector('.set-card.upd-row') || {}).textContent || ''));
-
-        write(Object.assign({}, newer, { appAssetName: '', appAssetUrl: '', appAssetSize: 0 }));
-        await page.evaluate(() => (window.__rigUpdateRefresh ? window.__rigUpdateRefresh() : false));
-        await page.waitForTimeout(900);
-        await view('settings');
-        const fullCard = await readCard();
-        say('update card, installer only: ' + JSON.stringify(fullCard));
-        if (fullCard.kind !== 'full installer') report.failures.push({ step: '13c-update-card', error: 'a release with no app zip does not say full installer on the card: ' + JSON.stringify(fullCard) });
-        else if (Number(base.assetSize || 0) && !near(fullCard.bytes, Number(base.assetSize))) report.failures.push({ step: '13c-update-card', error: 'the card says ' + fullCard.bytes + ' bytes for a ' + base.assetSize + '-byte installer: ' + JSON.stringify(fullCard) });
-        await shot('13c-card-full-installer', 'the update card saying the full installer and its size',
-          () => /full installer/i.test((document.querySelector('.set-card.upd-row') || {}).textContent || ''));
-
-        // And the way out: a patch that will not download must say so and offer the installer,
-        // never quietly pull 78 MB. The state points at an asset that does not exist, so the
-        // download fails the way a broken patch fails and nothing large is fetched.
-        write(Object.assign({}, newer, {
-          appAssetName: 'POOF-App-0.0.0.zip',
-          appAssetUrl: 'https://github.com/Abdelrhman41620/poof/releases/download/v0.0.0/POOF-App-0.0.0.zip',
-          appAssetSize: 297539
-        }));
-        await page.evaluate(() => (window.__rigUpdateRefresh ? window.__rigUpdateRefresh() : false));
-        await page.waitForTimeout(900);
-        await view('settings');
-        const pressed = await page.evaluate(() => {
-          const card = document.querySelector('.set-card.upd-row');
-          const btn = card ? Array.from(card.querySelectorAll('button')).find((b) => /install/i.test(b.textContent || '')) : null;
-          if (!btn) return false;
-          btn.click();
-          return true;
-        });
-        await page.waitForTimeout(8000);
-        const offer = await page.evaluate(() => {
-          const w = document.getElementById('dlWin');
-          return w ? { text: (w.textContent || '').replace(/\s+/g, ' ').trim(), buttons: Array.from(w.querySelectorAll('button')).map((b) => (b.textContent || '').trim()) } : null;
-        });
-        say('update card, patch that will not download: ' + JSON.stringify({ pressed, offer }));
-        if (!pressed) report.failures.push({ step: '13d-update-offer', error: 'the update card had no install button to press' });
-        else if (!offer) report.failures.push({ step: '13d-update-offer', error: 'the download window closed instead of saying the patch failed' });
-        else if (!/did not download/i.test(offer.text)) report.failures.push({ step: '13d-update-offer', error: 'the window does not say the small update failed: ' + JSON.stringify(offer) });
-        else if (!offer.buttons.some((b) => /full installer/i.test(b))) report.failures.push({ step: '13d-update-offer', error: 'the window does not offer the full installer: ' + JSON.stringify(offer) });
-        else if (!/POOF-App-0\.0\.0\.zip/.test(offer.text)) report.failures.push({ step: '13d-update-offer', error: 'the window does not name the file that failed: ' + JSON.stringify(offer) });
-        else if (/for the installer/i.test(offer.text)) report.failures.push({ step: '13d-update-offer', error: 'a failed patch blames the installer, and the next sentence offers the installer: ' + JSON.stringify(offer) });
-        else if (/and it works/i.test(offer.text)) report.failures.push({ step: '13d-update-offer', error: 'the window promises the installer works on their machine: ' + JSON.stringify(offer) });
-        await shot('13d-card-installer-offer', 'the update window after a failed patch: what failed, and the installer as the way out',
-          () => /did not download/i.test((document.getElementById('dlWin') || {}).textContent || ''));
-        await page.evaluate(() => {
-          const w = document.getElementById('dlWin');
-          const b = w && Array.from(w.querySelectorAll('button')).find((x) => /cancel/i.test(x.textContent || ''));
-          if (b) b.click();
-        });
-        await page.waitForTimeout(600);
+        const card = await readCard();
+        say('update card: ' + JSON.stringify(card));
+        // The update is the installer now - the same file a first install runs - so the card has
+        // to name it, measure it, and offer a button that says Install: pressing it opens the
+        // installer's own window, and the app does not restart itself any more.
+        if (card.kind !== 'installer') report.failures.push({ step: '13b-update-card', error: 'the card does not call the update what it is (the installer): ' + JSON.stringify(card) });
+        else if (Number(base.assetSize || 0) && !near(card.bytes, Number(base.assetSize))) report.failures.push({ step: '13b-update-card', error: 'the card says ' + card.bytes + ' bytes for a ' + base.assetSize + '-byte installer: ' + JSON.stringify(card) });
+        if (!card.button) report.failures.push({ step: '13b-update-card', error: 'the card has no Install button: ' + JSON.stringify(card) });
+        else if (/restart|إعادة التشغيل/i.test(card.button)) report.failures.push({ step: '13b-update-card', error: 'the button promises a restart the app does not do: ' + JSON.stringify(card.button) });
+        await shot('13b-card-installer', 'the update card naming the installer, its size, and a button that says Install',
+          () => /installer/i.test((document.querySelector('.set-card.upd-row') || {}).textContent || ''));
       } catch (e) {
         report.failures.push({ step: '13b-update-card', error: String((e && e.message) || e) });
       } finally {

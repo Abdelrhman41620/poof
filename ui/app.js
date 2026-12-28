@@ -1191,7 +1191,7 @@ async function initUpdate() {
         if (S.view === 'settings') renderMain();
       }
       if (e.type === 'live-ready') {
-        // The small update is already on disk: the chip installs it without another download.
+        // The installer is already on disk: the chip installs it without another download.
         showLiveChip(e.latest, e.stored);
         toast('POOF {v} is ready', { v: e.latest });
         renderRail();
@@ -1242,7 +1242,7 @@ function downloadWindow() {
   h.appendChild(box);
   w.appendChild(h);
   const bd = el('div', 'bd');
-  const line = el('div', 'line', t('Downloading the new version. POOF closes and comes back on its own.'));
+  const line = el('div', 'line', t('Downloading the installer. Then its own window opens: Next, Update, Finish, and it starts the new version.'));
   bd.appendChild(line);
   const pb = el('div', 'pb');
   const fill = el('i');
@@ -1258,7 +1258,7 @@ function downloadWindow() {
   const ft = el('div', 'ft');
   const cancel = el('button', 'btn', t('Cancel'));
   cancel.onclick = async () => { if (api && api.update) await api.update.cancel(); closeDownload(); };
-  const go = el('button', 'btn primary', t('Install and restart'));
+  const go = el('button', 'btn primary', t('Install'));
   go.disabled = true;
   go.onclick = async () => {
     go.disabled = true;
@@ -1306,7 +1306,7 @@ async function installStored() {
       toast((r && r.error) || 'the installer did not start');
       return;
     }
-    toast('Installing. POOF closes and comes back on its own.');
+    toast('The installer window is opening. POOF closes so it can replace its files.');
   } catch (e) {
     toast('The update failed: {why}', { why: (e && e.message) || e });
   }
@@ -1316,23 +1316,22 @@ async function updateInstall() {
   if (!api || !api.update) return;
   const known = S.update.state || {};
   if (known.downloaded && String(known.downloaded.version) === String(known.latestVersion)) return installStored();
-  const patchSize = Number(known.appAssetSize || (known.app && known.app.size) || 0);
   S.update.progress = { received: 0, total: 0 };
   downloadWindow();
-  await runDownload(false, patchSize > 0);
+  await runDownload(false, false);
 }
 
-/* The small update failed. Say so in the window that is already open, and offer the installer
- * as the way out: a silent fallback to 78 MB is what hid a broken patch for a day. */
+/* A download that fails says why in the window that is already open, and offers the installer
+ * again rather than closing on a toast. */
 function offerInstaller(why) {
   const refs = S.update.refs;
   if (!refs) return;
   const state = S.update.state || {};
   const size = Number(state.assetSize || (state.asset && state.asset.size) || 0);
-  refs.line.textContent = t('The small update did not download: {why}. The full installer is {size}: the complete download.', { why: why || '', size: size ? fmtBytes(size) : '' });
+  refs.line.textContent = t('The installer did not download: {why}. It is {size}.', { why: why || '', size: size ? fmtBytes(size) : '' });
   refs.pb.style.display = 'none';
   refs.meta.style.display = 'none';
-  refs.go.textContent = t('Download the full installer');
+  refs.go.textContent = t('Try the download again');
   refs.go.disabled = false;
   refs.go.onclick = async () => {
     refs.go.disabled = true;
@@ -2664,15 +2663,13 @@ function renderSettings(main) {
     const stored = upd.downloaded && String(upd.downloaded.version) === String(upd.latestVersion) ? upd.downloaded : null;
     const install = el('button', 'btn primary');
     install.appendChild(icon(stored ? 'i-check' : 'i-download'));
-    install.appendChild(el('span', '', t(stored ? 'Install now' : 'Install and restart')));
+    install.appendChild(el('span', '', t('Install')));
     install.onclick = updateInstall;
-    // What the button will actually download, named and measured. A release that carries the
-    // app zip updates from that small patch; a release that carries only the installer is the
-    // full thing, and saying so before it starts is the difference between choosing and being
-    // surprised by 78 MB. appAssetSize is the patch, assetSize is the installer.
-    const patchSize = Number(upd.appAssetSize || (upd.app && upd.app.size) || 0);
-    const size = stored ? stored.size : (patchSize || upd.size || upd.assetSize || 0);
-    const what = patchSize ? t('small update') : t('full installer');
+    // What the button will actually download, named and measured: the installer, the same file a
+    // first install runs. Saying the size before it starts is the difference between choosing and
+    // being surprised by 82 MB.
+    const size = stored ? stored.size : (upd.assetSize || upd.size || 0);
+    const what = t('installer');
     updCard.appendChild(row(t('POOF ') + (upd.latestVersion || '') + ' ' + t('is available'),
       t('you have ') + (S.version || '') + ' · ' + what + (size ? ' · ' + (stored ? t('already downloaded') : t('downloads ') + fmtBytes(size)) : ''), install));
   } else {
@@ -2699,7 +2696,7 @@ function renderSettings(main) {
    * app makes no request at all until he presses the button above. */
   const live = S.update.live || null;
   const liveSub = (liveOn
-    ? t('On. POOF reads the release page every {n} minutes while the window is open, and the small update downloads itself the moment one is out. Nothing runs while the window is closed.', { n: every })
+    ? t('On. POOF reads the release page every {n} minutes while the window is open, and the installer downloads itself the moment one is out. Nothing runs while the window is closed.', { n: every })
     : t('Off. POOF makes no request at all until you press Check for updates.'))
     + (live && live.at ? ' · ' + t('last checked ') + new Date(live.at).toLocaleTimeString() : '');
   section(t('Live update'), [
@@ -4015,7 +4012,7 @@ function showWhatsNew(version) {
   box.hidden = false;
   const txt = el('div', 'txt');
   txt.appendChild(el('b', '', t('POOF {v}', { v: version })));
-  txt.appendChild(el('span', '', t('POOF opens on a new home screen, and the whole app moves now: screens arrive instead of snapping, the selection in the rail travels between items, and there is a quiet click on a press with a chime when a scan or a clean finishes. The Finished screen counts the rows under it, icons come from more places on the machine, and a failed small update names the file and offers the full installer.')));
+  txt.appendChild(el('span', '', t('Updates install through the installer\'s own window now: Next, Update, Finish, and it starts the new version itself. The update that could leave POOF unable to start is gone. The window still opens on the welcome screen the first time it runs, screens still arrive instead of snapping, and the Finished screen counts the rows under it.')));;
   box.appendChild(txt);
   const ok = el('button', 'btn primary');
   ok.id = 'whatsnewOk';

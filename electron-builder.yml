@@ -24,6 +24,9 @@ win:
   artifactName: POOF-Setup-${version}.exe
 nsis:
   oneClick: false
+  # The wizard's last page starts POOF when he presses Finish: that is how the new version comes
+  # back after an update, instead of the app trying to restart itself.
+  runAfterFinish: true
   perMachine: true
   allowElevation: true
   allowToChangeInstallationDirectory: true

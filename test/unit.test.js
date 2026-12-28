@@ -489,14 +489,16 @@ test('zip: an entry can never land outside the folder it is unpacked into', () =
   assert.throws(() => zip.target(root, '/etc/passwd'), /unsafe path/);
 });
 
-test('update: a release with an app zip is an app update, without one it is the installer', () => {
+test('update: the installer is the only file an update downloads or runs', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'core', 'update.js'), 'utf8');
-  // The preference is the whole feature: the small asset is chosen when the release has it, and
-  // the installer is what a release without one gets, or what the screen asks for by name when
-  // the small update will not download.
-  assert.match(src, /POOF-App-.*\\.zip/);
-  assert.ok(src.includes('const useApp = !opts.installer && !!(st.appAssetUrl && st.appAssetName)'));
-  assert.match(src, /downloadedKind: useApp \? 'app' : 'installer'/);
+  // What broke 4.8.3: an in-app update that swapped the running app's files from a zip. The
+  // update is the installer now, started with no arguments so its own window runs.
+  assert.ok(!src.includes('appAssetUrl && st.appAssetName'), 'nothing may choose an app zip any more');
+  assert.ok(!/POOF-App-.*\\.zip/.test(src), 'the updater must not look for an app zip');
+  assert.ok(src.includes("spawn(file, [], { detached: true, stdio: 'ignore', windowsHide: false })"),
+    'the installer runs with no arguments: its own window, not a silent switch');
+  assert.ok(!src.includes("'/S'"), 'no silent switch may be left in the updater');
+  assert.ok(src.includes("downloadedKind: 'installer'"));
 });
 
 test('the finished screen counts the rows it shows, not just the files among them', () => {
@@ -810,18 +812,18 @@ test('every child_process call in the shipped code is actually imported', () => 
 
 /* ---------------- 4.6.1: the helper's arguments never travel on a command line ---------------- */
 
-test('the helper is started with no path on its command line', () => {
-  const update = fs.readFileSync(path.join(__dirname, '..', 'core', 'update.js'), 'utf8');
+test('pressing Install starts the installer window and closes POOF, with nothing silent in between', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.js'), 'utf8');
-  // PowerShell's Start-Process joins an argument list with plain spaces and quotes nothing, so
-  // a path with a space in it arrives in pieces. The request is a file; the line carries a flag.
-  assert.ok(update.includes("'-EncodedCommand'"), 'the launcher must not build a command string');
-  assert.ok(update.includes('update-request.json'), 'the request file must exist');
-  assert.ok(!/JSON\.stringify\(exe\)/.test(update), 'no JSON escaping in a PowerShell line');
-  assert.ok(main.includes('update.writeRequest('), 'the app must write the request');
-  assert.ok(main.includes("['--apply-app-update']"), 'the flag is the only argument');
-  assert.ok(!main.includes("'--apply-app-update', st.downloadedFile"), 'the path must not be on the line');
-  assert.ok(main.includes('update.waitForExit('), 'the helper must wait for the old window to close');
+  const update = fs.readFileSync(path.join(__dirname, '..', 'core', 'update.js'), 'utf8');
+  // The handler the Install button reaches: run the installer's own window, then quit so it can
+  // replace the files that are running. No helper, no app-zip branch, no /S.
+  assert.ok(main.includes('await update.install(st.downloadedFile)'), 'the handler must run the installer');
+  assert.ok(main.includes('return { ok: true, kind: \'installer\', ui: true'), 'it must report the window, not a silent install');
+  assert.ok(main.includes('app.exit(0)'), 'POOF has to close for the installer to replace its files');
+  assert.ok(!main.includes("downloadedKind === 'app'"), 'the app-zip branch must be gone');
+  assert.ok(!main.includes("['--apply-app-update']"), 'nothing starts the silent helper any more');
+  assert.ok(!main.includes("['--apply-update', st.downloadedFile]"), 'nothing starts the silent installer any more');
+  assert.ok(update.includes("spawn(file, [],"), 'no arguments: the wizard, not /S');
 });
 
 test('the request the helper works from keeps a path with a space whole', () => {
