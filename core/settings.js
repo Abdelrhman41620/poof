@@ -9,6 +9,7 @@ const DEFAULTS = {
   // Arabic Windows opens in Arabic instead of in the English nobody asked for.
   languageChosen: false,
   animations: true,
+  sound: true,
   deleteMode: 'quarantine7',
   restorePoint: true,
   registryBackup: true,

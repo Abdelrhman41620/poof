@@ -10,6 +10,8 @@
 window.POOF_AR = {
   /* ---- rail, titlebar ---- */
   'Programs': 'البرامج',
+  'Sound': 'الصوت',
+  'A quiet click on a press, two notes on a switch, and a chime when a scan or a clean finishes': 'تكة هادية عند أي ضغطة، نغمتين عند تشغيل أو إطفاء أي حاجة، ونغمة لما الفحص أو التنضيف يخلص.',
   'Home': 'الرئيسية',
   'Welcome.': 'أهلاً.',
   'Choose a program': 'اختار برنامج',
@@ -507,7 +509,7 @@ window.POOF_AR = {
   'nothing found yet': 'لسه مفيش حاجة',
   'System Protection is on: a restore point is made before anything is removed.': 'حماية النظام شغالة: نقطة استعادة بتتعمل قبل أي إزالة.',
   'POOF {v}': 'بوف {v}',
-  'The Finished screen counts the rows under it, so the number and the list agree. Icons come from more places on the machine, and a program with none shows one plain mark instead of a letter. If the small update fails, the card names the file that failed and offers the full installer.': 'شاشة الخلاص بقت بتعدّ الصفوف اللي تحتها، فالرقم والقايمة بقوا متطابقين. الأيقونات بقت بتتجاب من أماكن أكتر في الجهاز، والبرنامج اللي ملوش أيقونة بيظهرله علامة واحدة بسيطة بدل الحرف. ولو التحديث الصغير فشل، الكارت بيقول اسم الملف اللي فشل وبيعرض الإنستولر الكامل.',
+  'POOF opens on a new home screen, and the whole app moves now: screens arrive instead of snapping, the selection in the rail travels between items, and there is a quiet click on a press with a chime when a scan or a clean finishes. The Finished screen counts the rows under it, icons come from more places on the machine, and a failed small update names the file and offers the full installer.': 'POOF بقى بيفتح على شاشة رئيسية جديدة، والتطبيق كله بيتحرك: الشاشات بتدخل بدل ما تظهر فجأة، واختيارك في القايمة الجانبية بيتحرك بين العناصر، وفيه تكة هادية مع أي ضغطة ونغمة لما الفحص أو التنضيف يخلص. شاشة الخلاص بقت بتعدّ الصفوف اللي تحتها، والأيقونات بقت بتتجاب من أماكن أكتر، ولو التحديث الصغير فشل الكارت بيقول اسم الملف وبيعرض الإنستولر الكامل.',
   'Got it': 'تمام',
   'cache': 'كاش',
   'installer': 'مثبّت',

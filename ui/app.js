@@ -37,7 +37,7 @@ const S = {
   // while the answer is still coming is the first thing he would read, and it would be a lie.
   adminKnown: false,
   skipRestorePoint: false,
-  settings: { language: 'en', animations: true, deleteMode: 'quarantine7', restorePoint: true, registryBackup: true, confirmRisky: true, startWithWindows: false, tray: true, quarantineDir: '' },
+  settings: { language: 'en', animations: true, sound: true, deleteMode: 'quarantine7', restorePoint: true, registryBackup: true, confirmRisky: true, startWithWindows: false, tray: true, quarantineDir: '' },
   tools: { startup: null, services: null, tasks: null, quarantine: null },
   sweep: {
     state: 'idle', items: [], sel: new Set(), result: null, refs: null, shown: { bytes: 0, items: 0 },
@@ -2031,6 +2031,7 @@ async function startSweep() {
     st.progress.items = st.items.length;
     st.progress.pct = 100;
     st.state = res && res.state === 'stopped' ? 'stopped' : 'done';
+    if (st.state === 'done' && window.sfx) sfx.done();
     if (res && res.errors && res.errors.length) toast(res.errors[0]);
   } catch (e) {
     st.state = 'idle';
@@ -2728,6 +2729,8 @@ function renderSettings(main) {
   section(t('Behaviour'), [
     row(t('Language'), t('Interface language'), seg('language', [['en', 'English'], ['ar', 'العربية']])),
     row(t('Animations'), t('Motion on lists, panels and progress'), sw('animations', (on) => document.body.classList.toggle('no-anim', !on))),
+    row(t('Sound'), t('A quiet click on a press, two notes on a switch, and a chime when a scan or a clean finishes'),
+      sw('sound', (on) => { if (window.sfx) sfx.setEnabled(on); })),
     row(t('Start with Windows'), t('Open POOF minimised to the tray'), sw('startWithWindows')),
     row(t('Tray icon'), t('Keep running in the notification area'), sw('tray'))
   ]);
@@ -3255,6 +3258,7 @@ function removedTotals(results) {
 }
 
 function renderResult(results, opts) {
+  if (window.sfx && !(opts && opts.dryRun)) sfx.done();
   // A stopped run is not a finished one. The executor says so, and the screen has to say it too:
   // "Finished, every item checked" over a run he stopped is a lie about what happened.
   const stopped = results.some((r) => r && r.aborted === true);
@@ -3931,7 +3935,7 @@ function showWhatsNew(version) {
   box.hidden = false;
   const txt = el('div', 'txt');
   txt.appendChild(el('b', '', t('POOF {v}', { v: version })));
-  txt.appendChild(el('span', '', t('The Finished screen counts the rows under it, so the number and the list agree. Icons come from more places on the machine, and a program with none shows one plain mark instead of a letter. If the small update fails, the card names the file that failed and offers the full installer.')));
+  txt.appendChild(el('span', '', t('POOF opens on a new home screen, and the whole app moves now: screens arrive instead of snapping, the selection in the rail travels between items, and there is a quiet click on a press with a chime when a scan or a clean finishes. The Finished screen counts the rows under it, icons come from more places on the machine, and a failed small update names the file and offers the full installer.')));
   box.appendChild(txt);
   const ok = el('button', 'btn primary');
   ok.id = 'whatsnewOk';
@@ -3979,6 +3983,16 @@ async function boot() {
   watchScrolling();
   $('#mClose').onclick = closeModal;
   $('#scrim').onclick = (e) => { if (e.target.id === 'scrim') closeModal(); };
+  if (window.sfx) {
+    sfx.setEnabled(S.settings.sound !== false);
+    // One listener for the whole app: a press anywhere on something that does something makes
+    // the same quiet tick, so no call site has to remember it. Hover, scroll and typing are
+    // deliberately not in here.
+    document.addEventListener('pointerdown', (e) => {
+      const hit = e.target && e.target.closest ? e.target.closest('button, .nav, .row, .chip, input[type=checkbox], input[type=radio], select') : null;
+      if (hit && !hit.disabled) sfx.click();
+    }, true);
+  }
   renderRail();
   renderMain();
   renderDetail();
