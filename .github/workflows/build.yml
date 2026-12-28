@@ -202,7 +202,14 @@ jobs:
           $old = $rel.assets | Where-Object { $_.name -like 'POOF-Setup-*.exe' } | Select-Object -First 1
           if (-not $old) { throw "the last release carries no installer to update from" }
           $oldVer = $rel.tag_name.TrimStart('v')
-          if ($oldVer -eq $v) { throw "the last release is already ${v}: there is nothing to update from" }
+          # A run of a version that is already the latest release (a re-run after publishing, or a
+          # dispatch on a tagged commit) has no older release to update from. The update path is
+          # proven by the run that publishes a version, which always runs before the release
+          # exists, so this run says so and carries on instead of failing on a missing subject.
+          if ($oldVer -eq $v) {
+            Write-Host "the last release is already ${v}: this run has no older release to update from, so the update test is skipped"
+            exit 0
+          }
           $oldFile = Join-Path $env:RUNNER_TEMP $old.name
           Invoke-WebRequest -Uri $old.browser_download_url -OutFile $oldFile
           Start-Process -FilePath $oldFile -ArgumentList @('/S') -Wait | Out-Null
