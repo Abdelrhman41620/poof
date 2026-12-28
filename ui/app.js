@@ -3316,8 +3316,8 @@ function renderFileBrowser(main) {
   const where = el('div', 'br-path', '');
   where.dir = 'ltr';
   bar.appendChild(where);
-  const count = el('span', 'br-count', '');
-  bar.appendChild(count);
+  const countEl = el('span', 'br-count', '');
+  bar.appendChild(countEl);
   card.appendChild(bar);
   const list = el('div', 'br-list');
   card.appendChild(list);
@@ -3381,7 +3381,7 @@ function renderFileBrowser(main) {
       }
       if (!rows.length) list.appendChild(el('div', 'empty', t('This folder is empty.')));
     }
-    count.textContent = r && r.dir ? count2(rows.length) : '';
+    countEl.textContent = r && r.dir ? count2(rows.length) : '';
     paint();
   };
   const count2 = (n) => count(n, 'items');
