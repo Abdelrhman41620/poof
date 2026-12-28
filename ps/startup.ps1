@@ -41,7 +41,7 @@ if (Test-Path $store) {
             kind = [string]$v.Kind; name = [string]$v.Name; command = [string]$v.Command
             scope = $(if ([string]$v.Key -like 'HKLM*') { 'machine' } else { 'user' })
             key = [string]$v.Key; view = 0; state = 'off'; disabledByPoof = $true
-            disabledAt = [string]$v.DisabledAt
+            disabledAt = [string]$v.DisabledAt; disabledId = [string]$rec.PSChildName
         }
     }
 }

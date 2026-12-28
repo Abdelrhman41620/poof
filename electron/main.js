@@ -966,6 +966,7 @@ ipcMain.handle('tools:set-startup', async (_e, payload = {}) => {
   if (!isWin) return { ok: false };
   const it = payload.item || {};
   const args = ['-Kind', it.kind || 'run-key', '-Key', it.key || '', '-Name', it.name || '', '-Command', it.command || '', '-Scope', it.scope || 'machine'];
+  if (it.disabledId) { args.push('-Id', String(it.disabledId)); }
   if (payload.on) args.push('-Enable');
   return runJson('startup-toggle.ps1', args, { timeout: 45000 });
 });

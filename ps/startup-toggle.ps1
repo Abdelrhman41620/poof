@@ -4,6 +4,7 @@ param(
     [string]$Name = '',
     [string]$Command = '',
     [string]$Scope = 'machine',
+    [string]$Id = '',
     [switch]$Enable
 )
 $ErrorActionPreference = 'SilentlyContinue'
@@ -18,7 +19,10 @@ function Get-Id([string]$s) {
 
 if (-not (Test-Path $store)) { New-Item -Path $store -Force | Out-Null }
 
-$id = Get-Id ($Kind + '|' + $Key + '|' + $Name + '|' + $Command)
+# A row POOF itself turned off carries the store's own key name: recomputing it from the fields
+# is how the switch ended up saying "not disabled" for something the app had disabled.
+$id = $Id
+if (-not $id -or -not (Test-Path (Join-Path $store $id))) { $id = Get-Id ($Kind + '|' + $Key + '|' + $Name + '|' + $Command) }
 
 if ($Enable) {
     if (-not (Test-Path (Join-Path $store $id))) { $out.error = 'not disabled'; $out | ConvertTo-Json -Compress; exit 0 }

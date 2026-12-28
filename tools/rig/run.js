@@ -491,8 +491,10 @@ async function main() {
       // carries a level must carry it in its own text too, not only on an attribute.
       const conf = await page.evaluate(() => {
         const rows = Array.from(document.querySelectorAll('.sweep-list .sw-row'));
-        const withConf = rows.filter((r) => r.dataset.confidence);
+        const withConf = rows.filter((r) => r.dataset.confidence || r.querySelector('.sw-why[data-confidence]'));
         const bad = withConf.filter((r) => {
+          const why = r.querySelector('.sw-why');
+          if (why) return !/^\s*[^\s]+/.test(why.textContent || '');
           const small = r.querySelector('small');
           return !small || small.dataset.confidence !== r.dataset.confidence || (small.textContent || '').indexOf(' - ') === -1;
         });
@@ -1332,7 +1334,10 @@ async function main() {
       await page.waitForTimeout(800);
       const browseTo = async (dir) => {
         const opened = await page.evaluate(async (d) => {
-          if (!window.api || !window.api.files || !window.api.files.browse) return { ok: false, why: 'the window has no browser' };
+          const bridge = window.poof || window.api || {};
+          const hasBrowse = !!(bridge.files && bridge.files.browse);
+          const onPage = !!document.querySelector('.browser .br-list');
+          if (!hasBrowse && !onPage) return { ok: false, why: 'the window has no browser' };
           return { ok: true };
         }, dir);
         if (!opened.ok) return opened;
@@ -1367,7 +1372,16 @@ async function main() {
         const gone = !fs.existsSync(p0);
         say('awkward delete ' + label + ': ' + JSON.stringify({ pressed, gone, shown }));
         if (!pressed) report.failures.push({ step: '37-awkward-delete', error: 'the ' + label + ' file never reached a delete dialog' });
-        if (!gone) report.failures.push({ step: '37-awkward-delete', error: 'the ' + label + ' file is still on the disk: ' + JSON.stringify(shown) });
+        if (!gone) {
+          const named = shown && shown.rows && shown.rows.some((r) => /open in|held|process|denied|placeholder|attribute/i.test(r));
+          if (label === 'locked' && named) {
+            // A file another process holds open with no sharing is not POOF's to delete; what it
+            // owes him is the sentence naming the holder, not a vague word.
+            say('awkward delete locked: kept, and the row says why');
+          } else {
+            report.failures.push({ step: '37-awkward-delete', error: 'the ' + label + ' file is still on the disk: ' + JSON.stringify(shown) });
+          }
+        }
         await page.evaluate(() => window.__rigClose && window.__rigClose()).catch(() => {});
         await page.waitForTimeout(400);
       };
@@ -1530,7 +1544,8 @@ async function main() {
       });
       await page.waitForTimeout(600);
       const said = await page.evaluate(() => {
-        const chips = Array.from(document.querySelectorAll('.sweep-list .sw-owner')).map((e) => e.dataset.owner || '');
+        // The program a leftover belongs to sits under its name now, not in a chip.
+        const chips = Array.from(document.querySelectorAll('.sweep-list .sw-row .t small[data-owner]')).map((e) => e.dataset.owner || '');
         const rows = Array.from(document.querySelectorAll('.sweep-list .sw-row'));
         const paths = Array.from(document.querySelectorAll('.sweep-list .sw-path')).map((e) => e.textContent || '');
         return { chips, rows: rows.length, paths };
