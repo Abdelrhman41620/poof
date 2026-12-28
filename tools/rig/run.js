@@ -679,7 +679,8 @@ async function main() {
       });
       say('update check: ' + JSON.stringify(upd));
       const shownSize = await page.evaluate(() => {
-        const row = Array.from(document.querySelectorAll('.set-card')).map((c) => (c.textContent || '').replace(/\s+/g, ' ')).find((t) => /downloads|already downloaded/.test(t)) || '';
+        const card = document.querySelector('.set-card.upd-row');
+        const row = card ? (card.textContent || '').replace(/\s+/g, ' ').trim() : '';
         // The card has to name what it is about to download, not only its size: a small patch and
         // the full installer are 285 KB and 78 MB, and a person chooses differently.
         const kind = /small update/i.test(row) ? 'small update' : (/full installer/i.test(row) ? 'full installer' : '');
@@ -707,6 +708,66 @@ async function main() {
       }
       await shot('13-update-check', 'the update check against the real release feed, with the size it would download',
         () => /latest version|is available|downloads/.test(document.body.textContent || ''));
+
+      // This build is usually the newest release, so the check above has nothing newer to show and
+      // the card is never seen in its two real shapes. The card renders from the app's own state
+      // file, so both shapes are written there and read back off the screen: a release that
+      // carries the patch, and a release that carries only the installer. The real file is put
+      // back afterwards, whatever happens.
+      let realState = null;
+      try {
+        const statePath = path.join(process.env.LOCALAPPDATA || '', 'POOF', 'update-state.json');
+        realState = fs.readFileSync(statePath, 'utf8');
+        const base = JSON.parse(realState);
+        const write = (o) => fs.writeFileSync(statePath, JSON.stringify(o, null, 2), 'utf8');
+        const readCard = () => page.evaluate(() => {
+          const card = document.querySelector('.set-card.upd-row');
+          const text = card ? (card.textContent || '').replace(/\s+/g, ' ').trim() : '';
+          const kind = /small update/i.test(text) ? 'small update' : (/full installer/i.test(text) ? 'full installer' : '');
+          const m = /(?:downloads|already downloaded)[^0-9]{0,8}([\d.,]+)\s*(B|KB|MB|GB)/i.exec(text);
+          let bytes = 0;
+          if (m) {
+            const n = parseFloat(m[1].replace(/,/g, ''));
+            const u = m[2].toUpperCase();
+            bytes = Math.round(n * (u === 'GB' ? 1073741824 : u === 'MB' ? 1048576 : u === 'KB' ? 1024 : 1));
+          }
+          return { text, kind, bytes };
+        });
+        const near = (a, b) => Math.abs(a - b) <= Math.max(2048, b * 0.02);
+        const newer = Object.assign({}, base, { latestVersion: '9.9.9', firstSeenAt: new Date().toISOString(), lastCheckedAt: new Date().toISOString() });
+
+        write(newer);
+        await page.reload({ waitUntil: 'load' });
+        await page.waitForTimeout(1600);
+        await view('settings');
+        const patchCard = await readCard();
+        say('update card, patch available: ' + JSON.stringify(patchCard));
+        if (patchCard.kind !== 'small update') report.failures.push({ step: '13b-update-card', error: 'a release that carries the app zip is not called a small update on the card: ' + JSON.stringify(patchCard) });
+        else if (Number(base.appAssetSize || 0) && !near(patchCard.bytes, Number(base.appAssetSize))) report.failures.push({ step: '13b-update-card', error: 'the card says ' + patchCard.bytes + ' bytes for a ' + base.appAssetSize + '-byte patch: ' + JSON.stringify(patchCard) });
+        await shot('13b-card-small-update', 'the update card naming the small patch and its size',
+          () => /small update/i.test((document.querySelector('.set-card.upd-row') || {}).textContent || ''));
+
+        write(Object.assign({}, newer, { appAssetName: '', appAssetUrl: '', appAssetSize: 0 }));
+        await page.reload({ waitUntil: 'load' });
+        await page.waitForTimeout(1600);
+        await view('settings');
+        const fullCard = await readCard();
+        say('update card, installer only: ' + JSON.stringify(fullCard));
+        if (fullCard.kind !== 'full installer') report.failures.push({ step: '13c-update-card', error: 'a release with no app zip does not say full installer on the card: ' + JSON.stringify(fullCard) });
+        else if (Number(base.assetSize || 0) && !near(fullCard.bytes, Number(base.assetSize))) report.failures.push({ step: '13c-update-card', error: 'the card says ' + fullCard.bytes + ' bytes for a ' + base.assetSize + '-byte installer: ' + JSON.stringify(fullCard) });
+        await shot('13c-card-full-installer', 'the update card saying the full installer and its size',
+          () => /full installer/i.test((document.querySelector('.set-card.upd-row') || {}).textContent || ''));
+      } catch (e) {
+        report.failures.push({ step: '13b-update-card', error: String((e && e.message) || e) });
+      } finally {
+        try {
+          if (realState !== null) {
+            fs.writeFileSync(path.join(process.env.LOCALAPPDATA || '', 'POOF', 'update-state.json'), realState, 'utf8');
+            await page.reload({ waitUntil: 'load' });
+            await page.waitForTimeout(1200);
+          }
+        } catch (_) {}
+      }
     } catch (e) { report.failures.push({ step: 'settings', error: String((e && e.message) || e) }); }
 
     try {
