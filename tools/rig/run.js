@@ -680,12 +680,15 @@ async function main() {
       say('update check: ' + JSON.stringify(upd));
       const shownSize = await page.evaluate(() => {
         const row = Array.from(document.querySelectorAll('.set-card')).map((c) => (c.textContent || '').replace(/\s+/g, ' ')).find((t) => /downloads|already downloaded/.test(t)) || '';
+        // The card has to name what it is about to download, not only its size: a small patch and
+        // the full installer are 285 KB and 78 MB, and a person chooses differently.
+        const kind = /small update/i.test(row) ? 'small update' : (/full installer/i.test(row) ? 'full installer' : '');
         const m = /(?:downloads|already downloaded)[^0-9]{0,8}([\d.,]+)\s*(B|KB|MB|GB)/i.exec(row);
-        if (!m) return null;
+        if (!m) return { row, kind, text: '', bytes: 0 };
         const n = parseFloat(m[1].replace(/,/g, ''));
         const unit = m[2].toUpperCase();
         const mult = unit === 'GB' ? Math.pow(1024, 3) : unit === 'MB' ? Math.pow(1024, 2) : unit === 'KB' ? 1024 : 1;
-        return { text: m[0], bytes: Math.round(n * mult) };
+        return { row, kind, text: m[0], bytes: Math.round(n * mult) };
       }).catch(() => null);
       say('update check: the screen says ' + JSON.stringify(shownSize));
       if (upd.error) {
@@ -697,8 +700,10 @@ async function main() {
       } else {
         if (upd.kind !== 'app') report.failures.push({ step: '13-update-check', error: 'the release has no app zip, so POOF would download the ' + upd.size + '-byte installer: ' + (upd.app || 'no app asset') });
         else if (!(upd.size > 0) || upd.size > 5 * 1024 * 1024) report.failures.push({ step: '13-update-check', error: 'the app zip it would download is ' + upd.size + ' bytes, which is not the small update' });
-        if (!shownSize) report.failures.push({ step: '13-update-check', error: 'the screen does not say what it would download' });
+        if (!shownSize || !shownSize.text) report.failures.push({ step: '13-update-check', error: 'the screen does not say what it would download' });
         else if (Math.abs(shownSize.bytes - upd.size) > Math.max(2048, upd.size * 0.02)) report.failures.push({ step: '13-update-check', error: 'the screen says ' + shownSize.text + ' but the app zip is ' + upd.size + ' bytes' });
+        if (shownSize && upd.kind === 'app' && shownSize.kind !== 'small update') report.failures.push({ step: '13-update-check', error: 'the update is the app zip and the card does not call it a small update: ' + JSON.stringify(shownSize.row) });
+        if (shownSize && upd.kind !== 'app' && shownSize.kind !== 'full installer') report.failures.push({ step: '13-update-check', error: 'the update is the full installer and the card does not say so: ' + JSON.stringify(shownSize.row) });
       }
       await shot('13-update-check', 'the update check against the real release feed, with the size it would download',
         () => /latest version|is available|downloads/.test(document.body.textContent || ''));

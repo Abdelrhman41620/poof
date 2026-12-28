@@ -1051,7 +1051,8 @@ function downloadWindow() {
   h.appendChild(box);
   w.appendChild(h);
   const bd = el('div', 'bd');
-  bd.appendChild(el('div', 'line', t('Downloading the new version. POOF closes and comes back on its own.')));
+  const line = el('div', 'line', t('Downloading the new version. POOF closes and comes back on its own.'));
+  bd.appendChild(line);
   const pb = el('div', 'pb');
   const fill = el('i');
   pb.appendChild(fill);
@@ -1077,7 +1078,7 @@ function downloadWindow() {
   ft.appendChild(go);
   w.appendChild(ft);
   document.body.appendChild(w);
-  S.update.refs = { fill, left, right, go };
+  S.update.refs = { fill, left, right, go, cancel, line, pb, meta, ft };
   return w;
 }
 
@@ -1124,11 +1125,38 @@ async function updateInstall() {
   if (!api || !api.update) return;
   const known = S.update.state || {};
   if (known.downloaded && String(known.downloaded.version) === String(known.latestVersion)) return installStored();
+  const patchSize = Number(known.appAssetSize || (known.app && known.app.size) || 0);
   S.update.progress = { received: 0, total: 0 };
   downloadWindow();
+  await runDownload(false, patchSize > 0);
+}
+
+/* The small update failed. Say so in the window that is already open, and offer the installer
+ * as the way out: a silent fallback to 78 MB is what hid a broken patch for a day. */
+function offerInstaller(why) {
+  const refs = S.update.refs;
+  if (!refs) return;
+  const state = S.update.state || {};
+  const size = Number(state.assetSize || (state.asset && state.asset.size) || 0);
+  refs.line.textContent = t('The small update did not download: {why}. The full installer is {size} and it works.', { why: why || '', size: size ? fmtBytes(size) : '' });
+  refs.pb.style.display = 'none';
+  refs.meta.style.display = 'none';
+  refs.go.textContent = t('Download the full installer');
+  refs.go.disabled = false;
+  refs.go.onclick = async () => {
+    refs.go.disabled = true;
+    closeDownload();
+    S.update.progress = { received: 0, total: 0 };
+    downloadWindow();
+    await runDownload(true, false);
+  };
+}
+
+async function runDownload(forceInstaller, wasPatch) {
   try {
-    const r = await api.update.download();
+    const r = await api.update.download({ installer: !!forceInstaller });
     if (!r || !r.ok) {
+      if (wasPatch) { offerInstaller(r && r.error); return; }
       closeDownload();
       toast((r && r.error) || 'the download failed');
       return;
@@ -1147,6 +1175,7 @@ async function updateInstall() {
     if (S.update.refs) S.update.refs.go.disabled = false;
     paintDownload();
   } catch (e) {
+    if (wasPatch) { offerInstaller((e && e.message) || ''); return; }
     closeDownload();
     toast('The download failed: {why}', { why: (e && e.message) || e });
   }
@@ -2445,11 +2474,15 @@ function renderSettings(main) {
     install.appendChild(icon(stored ? 'i-check' : 'i-download'));
     install.appendChild(el('span', '', t(stored ? 'Install now' : 'Install and restart')));
     install.onclick = updateInstall;
-    // The size of what the button will actually download, so the small update can be seen rather
-    // than taken on trust. appAssetSize covers a release that carries only the app zip.
-    const size = stored ? stored.size : (upd.size || upd.appAssetSize || upd.assetSize || 0);
+    // What the button will actually download, named and measured. A release that carries the
+    // app zip updates from that small patch; a release that carries only the installer is the
+    // full thing, and saying so before it starts is the difference between choosing and being
+    // surprised by 78 MB. appAssetSize is the patch, assetSize is the installer.
+    const patchSize = Number(upd.appAssetSize || (upd.app && upd.app.size) || 0);
+    const size = stored ? stored.size : (patchSize || upd.size || upd.assetSize || 0);
+    const what = patchSize ? t('small update') : t('full installer');
     updCard.appendChild(row(t('POOF ') + (upd.latestVersion || '') + ' ' + t('is available'),
-      t('you have ') + (S.version || '') + (size ? ' · ' + (stored ? t('already downloaded') + ' · ' : t('downloads ')) + fmtBytes(size) : ''), install));
+      t('you have ') + (S.version || '') + ' · ' + what + (size ? ' · ' + (stored ? t('already downloaded') : t('downloads ') + fmtBytes(size)) : ''), install));
   } else {
     updCard.appendChild(row(t('You are on the latest version'), upd.lastCheckedAt ? t('last checked ') + new Date(upd.lastCheckedAt).toLocaleTimeString() : t('not checked yet'), checkBtn));
   }

@@ -491,9 +491,11 @@ test('zip: an entry can never land outside the folder it is unpacked into', () =
 
 test('update: a release with an app zip is an app update, without one it is the installer', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'core', 'update.js'), 'utf8');
-  // The preference is the whole feature: the small asset is chosen when the release has it.
+  // The preference is the whole feature: the small asset is chosen when the release has it, and
+  // the installer is what a release without one gets, or what the screen asks for by name when
+  // the small update will not download.
   assert.match(src, /POOF-App-.*\\.zip/);
-  assert.ok(src.includes('const useApp = !!(st.appAssetUrl'));
+  assert.ok(src.includes('const useApp = !opts.installer && !!(st.appAssetUrl && st.appAssetName)'));
   assert.match(src, /downloadedKind: useApp \? 'app' : 'installer'/);
 });
 

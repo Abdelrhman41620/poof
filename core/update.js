@@ -385,11 +385,13 @@ function dot(currentVersion) {
  * Download the installer and prove it before anyone runs it.
  * @param {(p:{received:number,total:number})=>void} onProgress
  */
-async function download(currentVersion, onProgress = () => {}, shouldAbort = () => false) {
+async function download(currentVersion, onProgress = () => {}, shouldAbort = () => false, opts = {}) {
   const st = readState();
   // The app zip first: the Electron runtime is already on disk and never needs downloading
-  // again. The installer stays as the fallback for a release that has no app zip.
-  const useApp = !!(st.appAssetUrl && st.appAssetName);
+  // again. The installer stays as the fallback for a release that has no app zip, and it is
+  // also the way out when the small update will not download: opts.installer asks for it
+  // explicitly instead of quietly falling back, so the screen can say which one it is doing.
+  const useApp = !opts.installer && !!(st.appAssetUrl && st.appAssetName);
   const chosen = useApp
     ? { name: st.appAssetName, url: st.appAssetUrl, size: Number(st.appAssetSize || 0) }
     : { name: st.assetName, url: st.assetUrl, size: Number(st.assetSize || 0) };

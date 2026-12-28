@@ -91,7 +91,7 @@ contextBridge.exposeInMainWorld('poof', {
   update: {
     state: () => ipcRenderer.invoke('update:state'),
     check: () => ipcRenderer.invoke('update:check'),
-    download: () => ipcRenderer.invoke('update:download'),
+    download: (opts) => ipcRenderer.invoke('update:download', opts || {}),
     cancel: () => ipcRenderer.invoke('update:cancel'),
     install: () => ipcRenderer.invoke('update:install')
   },

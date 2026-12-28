@@ -703,9 +703,11 @@ ipcMain.handle('update:check', async () => {
 });
 
 let updateAbort = false;
-ipcMain.handle('update:download', async () => {
+ipcMain.handle('update:download', async (_e, opts = {}) => {
   updateAbort = false;
-  const r = await update.download(app.getVersion(), (p) => pushUpdate({ type: 'progress', received: p.received, total: p.total }), () => updateAbort);
+  // opts.installer is the screen saying "the small update failed, take the full installer":
+  // an explicit choice, never a silent fallback.
+  const r = await update.download(app.getVersion(), (p) => pushUpdate({ type: 'progress', received: p.received, total: p.total }), () => updateAbort, { installer: !!(opts && opts.installer) });
   pushUpdate({ type: 'downloaded', result: r });
   return r;
 });
