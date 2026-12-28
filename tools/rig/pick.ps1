@@ -43,10 +43,17 @@ if (-not $dlg) {
     if ($wsh.AppActivate($dt)) {
       Write-Output ('activated the picker: ' + $dt)
       Start-Sleep -Milliseconds 700
+      # Alt+N is the picker's own shortcut for the file-name field. Without it the keys go to the
+      # file list, and Enter accepts whatever folder happens to be selected - which is exactly
+      # how the last run picked Documents instead of the file it was given.
+      $wsh.SendKeys('%n')
+      Start-Sleep -Milliseconds 500
+      $wsh.SendKeys('^a')
+      Start-Sleep -Milliseconds 200
       $wsh.SendKeys($Path)
-      Start-Sleep -Milliseconds 600
+      Start-Sleep -Milliseconds 700
       $wsh.SendKeys('{ENTER}')
-      Start-Sleep -Milliseconds 1500
+      Start-Sleep -Milliseconds 1800
       Write-Output 'PICKED-BY-KEYBOARD'
       exit 0
     }

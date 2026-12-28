@@ -1896,7 +1896,40 @@ async function main() {
         if (listed.on && listed.rows.length) break;
       }
       const base = path.basename(target);
-      const arrived = ((listed && listed.rows) || []).some((r) => r.indexOf(base) !== -1);
+      // One retry, with the press going through the app again: a picker that returns the wrong
+      // thing once must not be reported as a Browse that does not work, and two attempts in one
+      // run say whether it is flaky or wrong.
+      let arrived = ((listed && listed.rows) || []).some((r) => r.indexOf(base) !== -1);
+      if (!arrived) {
+        say('browse: the first pick returned something else, pressing Browse once more');
+        for (let i = 0; i < 6; i++) {
+          const stillOn = await page.evaluate(() => !!(document.getElementById('scrim') && document.getElementById('scrim').classList.contains('on')));
+          if (!stillOn) break;
+          await page.keyboard.press('Escape').catch(() => {});
+          await page.evaluate(() => { const b = Array.from(document.querySelectorAll('#mFoot .btn, #mClose')).find((x) => /close|cancel|done|إغلاق|إلغاء|تم/i.test(x.textContent || '')); if (b) b.click(); });
+          await page.waitForTimeout(400);
+        }
+        await page.waitForTimeout(600);
+        await page.evaluate(() => {
+          const b = Array.from(document.querySelectorAll('button')).find((x) => /browse|اختار/i.test(x.textContent || ''));
+          if (b) b.click();
+        });
+        await page.waitForTimeout(1500);
+        const second = require('child_process').spawnSync('powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'tools', 'rig', 'pick.ps1'), '-Path', target],
+          { encoding: 'utf8', timeout: 120000, windowsHide: true });
+        say('picker (second press): ' + String((second && second.stdout) || '').replace(/\s+/g, ' ').trim() + ' | ' + pickLog());
+        for (let i = 0; i < 50; i++) {
+          await page.waitForTimeout(400);
+          listed = await page.evaluate(() => ({
+            on: !!(document.getElementById('scrim') && document.getElementById('scrim').classList.contains('on')),
+            title: ((document.getElementById('mTitle') || {}).textContent || '').trim(),
+            rows: Array.from(document.querySelectorAll('.del-row')).map((r) => (r.textContent || '').replace(/\s+/g, ' ').trim())
+          }));
+          if (listed.on && listed.rows.length && ((listed.rows || []).some((r) => r.indexOf(base) !== -1))) break;
+        }
+        arrived = ((listed && listed.rows) || []).some((r) => r.indexOf(base) !== -1);
+      }
       say('browse result: ' + JSON.stringify({ arrived, title: listed && listed.title, rows: (listed && listed.rows) || [] }).slice(0, 400));
       if (!arrived) report.failures.push({ step: '22b-browse', error: 'the file chosen in the Windows picker did not arrive in the app\'s dialog: ' + JSON.stringify(listed).slice(0, 300) });
       await shot('22b-browse-dialog', 'the file chosen in the Windows picker, listed whole in the app\'s own dialog');
@@ -1914,12 +1947,19 @@ async function main() {
       for (let i = 0; i < 6; i++) {
         const stillOn = await page.evaluate(() => !!(document.getElementById('scrim') && document.getElementById('scrim').classList.contains('on')));
         if (!stillOn) break;
+        await page.keyboard.press('Escape').catch(() => {});
         await page.evaluate(() => {
-          const b = Array.from(document.querySelectorAll('#mFoot .btn, #mClose')).find((x) => /close|cancel|done|cancel|إغلاق|إلغاء|تم/i.test(x.textContent || ''));
+          const b = Array.from(document.querySelectorAll('#mFoot .btn, #mClose')).find((x) => /close|cancel|done|إغلاق|إلغاء|تم/i.test(x.textContent || ''));
           if (b) b.click();
         });
         await page.waitForTimeout(400);
       }
+      const leftOpen = await page.evaluate(() => ({
+        on: !!(document.getElementById('scrim') && document.getElementById('scrim').classList.contains('on')),
+        title: ((document.getElementById('mTitle') || {}).textContent || '').trim(),
+        body: ((document.getElementById('mBody') || {}).textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160)
+      }));
+      if (leftOpen.on) report.failures.push({ step: '22b-browse', error: 'a dialog was left open after the browse step: ' + JSON.stringify(leftOpen) });
       if (arrived && !pressedDel) report.failures.push({ step: '22b-browse', error: 'the dialog listing the chosen file had no removal button' });
       else if (arrived && !gone) report.failures.push({ step: '22b-browse', error: 'the file chosen through the picker was still on the disk after the removal' });
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
