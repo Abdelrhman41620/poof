@@ -143,9 +143,22 @@ body.no-anim *, body.no-anim *::before, body.no-anim *::after {
 .admin:hover, .admin:active, .admin.limited { border: 0; background: none; }
 .admin:active { transform: scale(0.94); }
 .admin.limited { color: var(--warn); }
-.admin i { width: 10px; height: 10px; border-radius: 50%; background: currentColor; box-shadow: 0 0 12px currentColor; }
-/* The dot is steady. It used to pulse for as long as the app was open without administrator
-   rights, which is a light blinking in the corner of his eye the whole time he is reading. */
+.admin i {
+  width: 10px; height: 10px; border-radius: 50%; background: currentColor;
+  /* The dot is alive the way the opening's dot is: it breathes. A long period and a small
+     change - a slow swell of light, never a blink - so it reads as the app being awake and not
+     as an alarm in the corner of his eye. It stops completely when Windows asks for fewer
+     animations or the Animations switch is off, through body.no-anim below. */
+  animation: alive 4.4s ease-in-out infinite;
+}
+@keyframes alive {
+  0%, 100% { opacity: 0.72; transform: scale(0.94); box-shadow: 0 0 8px currentColor; }
+  50% { opacity: 1; transform: scale(1.12); box-shadow: 0 0 15px currentColor; }
+}
+/* Windows' own "show fewer animations", before the app's switch is even read. */
+@media (prefers-reduced-motion: reduce) {
+  .admin i { animation: none; }
+}
 .admin.limited i { opacity: 1; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 

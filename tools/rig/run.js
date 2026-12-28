@@ -2254,7 +2254,10 @@ async function main() {
           border: cs.borderTopWidth + '/' + cs.borderTopStyle,
           shadow: cs.boxShadow,
           box: { w: Math.round(r.width), h: Math.round(r.height) },
-          dot: ir ? { w: Math.round(ir.width), h: Math.round(ir.height), color: ics.backgroundColor } : null
+          dot: ir ? {
+            w: Math.round(ir.width), h: Math.round(ir.height), color: ics.backgroundColor,
+            anim: ics.animationName, duration: ics.animationDuration
+          } : null
         };
       });
       for (const v of ['home', 'library:all', 'settings', 'sweep']) {
@@ -2268,9 +2271,21 @@ async function main() {
         if (p.shadow && p.shadow !== 'none') report.failures.push({ step: '36c-titlebar-dot', error: 'the dot has a frame shadow on ' + v + ': ' + p.shadow });
         if (p.box.w > 34 || p.box.h > 34) report.failures.push({ step: '36c-titlebar-dot', error: 'the dot is drawn as a capsule on ' + v + ': ' + JSON.stringify(p.box) });
         if (!p.dot || p.dot.w < 6) report.failures.push({ step: '36c-titlebar-dot', error: 'there is no visible dot inside it on ' + v + ': ' + JSON.stringify(p.dot) });
+        // Alive, but calm: a long period and a small change, and nothing at all when motion is off.
+        if (p.dot && p.dot.anim !== 'alive') report.failures.push({ step: '36c-titlebar-dot', error: 'the dot is not moving on ' + v + ': ' + JSON.stringify(p.dot) });
+        if (p.dot && p.dot.duration && parseFloat(p.dot.duration) < 3) report.failures.push({ step: '36c-titlebar-dot', error: 'the dot moves too fast to be calm on ' + v + ': ' + p.dot.duration });
       }
       await view('home');
       await page.waitForTimeout(600);
+      const off = await page.evaluate(() => {
+        document.body.classList.add('no-anim');
+        const i = document.querySelector('#adminPill i');
+        const name = i ? getComputedStyle(i).animationName : '';
+        document.body.classList.remove('no-anim');
+        return name;
+      });
+      say('title bar dot with animations off: ' + JSON.stringify(off));
+      if (off && off !== 'none') report.failures.push({ step: '36c-titlebar-dot', error: 'the dot keeps moving when the Animations switch is off: ' + off });
       await shot('36c-titlebar-dot', 'the dot alone in the middle of the title bar: no capsule, no border, no fill behind it');
     } catch (e) { report.failures.push({ step: '36c-titlebar-dot', error: String((e && e.message) || e) }); }
 
