@@ -1860,46 +1860,6 @@ async function main() {
     }
     await shot('22-files-page', 'the Files page: a place to drop anything, a Browse button, and the right-click switch',
       () => !!document.querySelector('.drop-panel'));
-    // What he asked for on this page: the drives card carries Browse where the removal button
-    // was, and no removal button while nothing is picked; the drop area keeps working without a
-    // button of its own.
-    const filesLayout = await page.evaluate(() => {
-      const foot = document.querySelector('.browser .br-foot');
-      const btns = foot ? Array.from(foot.querySelectorAll('button')) : [];
-      const vis = (b) => !!(b && !b.hidden && b.offsetParent !== null);
-      return {
-        foot: btns.map((b) => ({ act: b.dataset.act || '', text: (b.textContent || '').trim().slice(0, 24), visible: vis(b) })),
-        dropButtons: Array.from(document.querySelectorAll('.drop-panel button')).length
-      };
-    }).catch(() => null);
-    say('files layout: ' + JSON.stringify(filesLayout));
-    const shown = ((filesLayout && filesLayout.foot) || []).filter((b) => b.visible);
-    if (!filesLayout) report.failures.push({ step: '22-files-page', error: 'the Files page could not be read for its layout' });
-    else {
-      if (!shown.some((b) => b.act === 'browse')) report.failures.push({ step: '22-files-page', error: 'Browse is not in the drives card: ' + JSON.stringify(filesLayout) });
-      if (shown.some((b) => b.act === 'delete')) report.failures.push({ step: '22-files-page', error: 'the drives card shows a removal button with nothing picked: ' + JSON.stringify(filesLayout) });
-      if (filesLayout.dropButtons) report.failures.push({ step: '22-files-page', error: 'the drop area still carries a button of its own: ' + JSON.stringify(filesLayout) });
-    }
-    // And the removal button has to come back, in that same place, the moment a file is ticked.
-    const ticked = await page.evaluate(async () => {
-      const rows = Array.from(document.querySelectorAll('.browser .br-row .box'));
-      const box = rows.find((b) => b.offsetParent !== null);
-      if (!box) return { any: false };
-      box.click();
-      await new Promise((r) => setTimeout(r, 500));
-      const foot = document.querySelector('.browser .br-foot');
-      const btns = foot ? Array.from(foot.querySelectorAll('button')) : [];
-      const vis = (b) => !!(b && !b.hidden && b.offsetParent !== null);
-      return { any: true, shown: btns.filter(vis).map((b) => ({ act: b.dataset.act || '', text: (b.textContent || '').trim().slice(0, 30) })) };
-    }).catch(() => null);
-    say('files layout with a file ticked: ' + JSON.stringify(ticked));
-    if (ticked && ticked.any) {
-      const acts = (ticked.shown || []).map((b) => b.act);
-      if (acts.indexOf('delete') === -1) report.failures.push({ step: '22-files-page', error: 'ticking a file did not bring the removal button back into the card: ' + JSON.stringify(ticked) });
-      if (acts.indexOf('browse') !== -1) report.failures.push({ step: '22-files-page', error: 'Browse and the removal button are in the card at the same time: ' + JSON.stringify(ticked) });
-    } else if (ticked && ticked.any === false) {
-      report.notes.push('files page: this machine had no file row to tick, so the removal button taking Browse\'s place was not seen');
-    }
 
     // The Apps list: a real scrollbar, the wheel scrolling the view, and a selection that keeps
     // its place instead of the list rebuilding itself under him.

@@ -3572,21 +3572,11 @@ function renderFileBrowser(main) {
   card.appendChild(bar);
   const list = el('div', 'br-list');
   card.appendChild(list);
-  // One action in this card, in one place. He asked for Browse where the removal button sat, and
-  // for the drives view to end without a removal button that has nothing to remove: so Browse is
-  // what the card offers until files are ticked, and the removal takes its place when they are.
   const foot = el('div', 'br-foot');
-  const browseBtn = el('button', 'btn primary');
-  browseBtn.dataset.act = 'browse';
-  browseBtn.appendChild(icon('i-folder'));
-  browseBtn.appendChild(el('span', '', t('Browse…')));
-  browseBtn.onclick = () => browseFiles();
-  const del = el('button', 'btn danger');
-  del.hidden = true;
+  const del = el('button', 'btn primary');
   del.disabled = true;
   del.dataset.act = 'delete';
   del.appendChild(el('span', '', t('Delete these forever')));
-  foot.appendChild(browseBtn);
   foot.appendChild(del);
   card.appendChild(foot);
   main.appendChild(card);
@@ -3596,8 +3586,6 @@ function renderFileBrowser(main) {
   const paint = () => {
     where.textContent = dir || t('This PC');
     del.disabled = !picked.size;
-    del.hidden = !picked.size;
-    browseBtn.hidden = !!picked.size;
     del.querySelector('span').textContent = picked.size ? t('Delete these forever') + ' · ' + count(picked.size, 'items') : t('Delete these forever');
   };
   const open = async (d) => {
@@ -3670,8 +3658,13 @@ function renderFiles(main) {
   panel.appendChild(icon('i-trash'));
   panel.appendChild(el('b', '', t('Drag files or folders onto this window')));
   panel.appendChild(el('span', '', t('They are removed from the disk the moment you confirm. Anything Windows needs is refused, not touched.')));
-  // The Browse button lives in the drives card now, where the removal button used to sit. The
-  // drop zone still takes a drop exactly as before.
+  const row2 = el('div', 'row2');
+  const b2 = el('button', 'btn');
+  b2.appendChild(icon('i-folder'));
+  b2.appendChild(el('span', '', t('Browse…')));
+  b2.onclick = browseFiles;
+  row2.appendChild(b2);
+  panel.appendChild(row2);
   main.appendChild(panel);
 
   // The Explorer entry, and the switch that owns it, in the place he is already looking.
