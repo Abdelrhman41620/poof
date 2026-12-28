@@ -2177,6 +2177,43 @@ async function main() {
       await shot('27-guard-strip-gone', 'the window with nothing said about the anti-cheat state: it only appears when an action is refused');
     } catch (e) { report.failures.push({ step: '27-guard-strip', error: String((e && e.message) || e) }); }
 
+    // The dot in the middle of the title bar: no capsule, no border, no fill behind it, on every
+    // screen - it is in the title bar, so it is on all of them. He photographed the frame around
+    // it and asked for the bare dot the opening ends on.
+    try {
+      const pill = () => page.evaluate(() => {
+        const p = document.getElementById('adminPill');
+        if (!p) return null;
+        const cs = getComputedStyle(p);
+        const r = p.getBoundingClientRect();
+        const i = p.querySelector('i');
+        const ir = i ? i.getBoundingClientRect() : null;
+        const ics = i ? getComputedStyle(i) : null;
+        return {
+          bg: cs.backgroundColor,
+          border: cs.borderTopWidth + '/' + cs.borderTopStyle,
+          shadow: cs.boxShadow,
+          box: { w: Math.round(r.width), h: Math.round(r.height) },
+          dot: ir ? { w: Math.round(ir.width), h: Math.round(ir.height), color: ics.backgroundColor } : null
+        };
+      });
+      for (const v of ['home', 'library:all', 'settings', 'sweep']) {
+        await view(v);
+        await page.waitForTimeout(400);
+        const p = await pill();
+        say('title bar dot on ' + v + ': ' + JSON.stringify(p));
+        if (!p) { report.failures.push({ step: '36c-titlebar-dot', error: 'the title bar has no dot on ' + v }); continue; }
+        if (p.bg !== 'rgba(0, 0, 0, 0)' && p.bg !== 'transparent') report.failures.push({ step: '36c-titlebar-dot', error: 'the dot has a fill behind it on ' + v + ': ' + p.bg });
+        if (!/^0px/.test(p.border)) report.failures.push({ step: '36c-titlebar-dot', error: 'the dot has a border on ' + v + ': ' + p.border });
+        if (p.shadow && p.shadow !== 'none') report.failures.push({ step: '36c-titlebar-dot', error: 'the dot has a frame shadow on ' + v + ': ' + p.shadow });
+        if (p.box.w > 34 || p.box.h > 34) report.failures.push({ step: '36c-titlebar-dot', error: 'the dot is drawn as a capsule on ' + v + ': ' + JSON.stringify(p.box) });
+        if (!p.dot || p.dot.w < 6) report.failures.push({ step: '36c-titlebar-dot', error: 'there is no visible dot inside it on ' + v + ': ' + JSON.stringify(p.dot) });
+      }
+      await view('home');
+      await page.waitForTimeout(600);
+      await shot('36c-titlebar-dot', 'the dot alone in the middle of the title bar: no capsule, no border, no fill behind it');
+    } catch (e) { report.failures.push({ step: '36c-titlebar-dot', error: String((e && e.message) || e) }); }
+
     // The window has to fit the screen it opens on, and nothing may sit below the visible edge
     // with no way to reach it. He photographed a window taller than his display, with Settings
     // off the bottom. This reads the real window at more than one size, including a small laptop,

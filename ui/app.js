@@ -389,9 +389,11 @@ function bootMotion() {
     dot.style.left = cx + 'px';
     dot.style.top = cy + 'px';
     if (t2 && t2.width) {
+      // The ring fades as it travels, so what lands in the title bar is the bare dot the app
+      // shows there - the same light, with nothing drawn around it.
       anim(dot, [
-        { left: cx + 'px', top: cy + 'px', width: '46px', height: '46px' },
-        { left: Math.round(t2.left + t2.width / 2 - 11) + 'px', top: Math.round(t2.top + t2.height / 2 - 11) + 'px', width: '22px', height: '22px' }
+        { left: cx + 'px', top: cy + 'px', width: '46px', height: '46px', background: 'rgba(255,255,255,0.05)', boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.1)' },
+        { left: Math.round(t2.left + t2.width / 2 - 11) + 'px', top: Math.round(t2.top + t2.height / 2 - 11) + 'px', width: '22px', height: '22px', background: 'transparent', boxShadow: 'none' }
       ], { duration: 620, delay: 900, fill: 'forwards' });
     }
     setTimeout(done, 1700);
