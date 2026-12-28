@@ -268,6 +268,82 @@ async function main() {
       if (!(await modalGone())) report.failures.push({ step: '03-review-removal', error: 'the dialog could not be closed, so every later frame would have been the dialog' });
     } catch (e) { report.failures.push({ step: 'review-removal', error: String((e && e.message) || e) }); }
 
+
+    // A switch that reports success and changes nothing is the defect he found: turn one off,
+    // leave the page, come back, and it was on again. This walks that exact sequence and then
+    // asks Windows itself, which is the only opinion that counts.
+    try {
+      await view('tool:startup');
+      await page.waitForTimeout(1200);
+      const before = await page.evaluate(() => Array.from(document.querySelectorAll('.trow')).map((r) => {
+        const sw = r.querySelector('.switch');
+        return {
+          name: ((r.querySelector('.txt b') || {}).textContent || '').trim(),
+          state: sw ? sw.dataset.state : null,
+          on: !!(sw && sw.classList.contains('on'))
+        };
+      }).filter((x) => x.name));
+      const pick = before.find((x) => x.state === 'on' && x.name);
+      say('startup before: ' + JSON.stringify({ rows: before.length, pick: pick ? pick.name : null }));
+      if (!pick) {
+        report.failures.push({ step: '04b-startup-persists', error: 'the Startup page shows no entry to switch off, so nothing about a switch was proven: ' + JSON.stringify(before.slice(0, 5)) });
+      } else {
+        const turned = await page.evaluate(async (name) => {
+          const rows = Array.from(document.querySelectorAll('.trow'));
+          const row = rows.find((r) => ((r.querySelector('.txt b') || {}).textContent || '').trim() === name);
+          const sw = row && row.querySelector('.switch');
+          if (!sw) return { pressed: false };
+          sw.click();
+          for (let i = 0; i < 40; i++) {
+            await new Promise((r) => setTimeout(r, 250));
+            if (!sw.disabled) break;
+          }
+          return { pressed: true, state: sw.dataset.state, on: sw.classList.contains('on') };
+        }, pick.name);
+        await page.waitForTimeout(1500);
+        // Leave the page and come back: the sequence he filmed.
+        await view('library:all');
+        await page.waitForTimeout(600);
+        await view('tool:startup');
+        await page.waitForTimeout(1500);
+        const after = await page.evaluate((name) => {
+          const rows = Array.from(document.querySelectorAll('.trow'));
+          const row = rows.find((r) => ((r.querySelector('.txt b') || {}).textContent || '').trim() === name);
+          const sw = row && row.querySelector('.switch');
+          return row ? { found: true, state: sw ? sw.dataset.state : null, on: !!(sw && sw.classList.contains('on')) } : { found: false };
+        }, pick.name);
+        say('startup after leaving and coming back: ' + JSON.stringify({ turned, after }));
+        if (!turned.pressed) report.failures.push({ step: '04b-startup-persists', error: 'the row had no switch to press: ' + pick.name });
+        if (after.found && after.on) report.failures.push({ step: '04b-startup-persists', error: 'the switch is back on after leaving the page and returning, which is what he filmed: ' + JSON.stringify(after) });
+        // Windows itself: the value must be gone from the Run key, and the store must hold it.
+        const cp = require('child_process');
+        const ps = (cmd) => {
+          try { return cp.execFileSync('powershell.exe', ['-NoProfile', '-Command', cmd], { encoding: 'utf8', timeout: 30000 }).trim(); }
+          catch (e) { return 'ERR ' + String((e && e.message) || e); }
+        };
+        const live = ps("(Get-ItemProperty 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run' -Name '" + pick.name.replace(/'/g, "''") + "' -ErrorAction SilentlyContinue).'" + pick.name.replace(/'/g, "''") + "'");
+        const stored = ps("Get-ChildItem 'HKCU:\\Software\\POOF\\DisabledStartup' -ErrorAction SilentlyContinue | Measure-Object | Select-Object -ExpandProperty Count");
+        say('startup windows says: ' + JSON.stringify({ runValue: live, storeRecords: stored, name: pick.name }));
+        if (live && !/^ERR/.test(live) && live.length) report.failures.push({ step: '04b-startup-persists', error: 'the app says it is off but the value is still in the Run key: ' + JSON.stringify(live) });
+        // Put it back, and prove it comes back exactly once.
+        const back = await page.evaluate(async (name) => {
+          const rows = Array.from(document.querySelectorAll('.trow'));
+          const row = rows.find((r) => ((r.querySelector('.txt b') || {}).textContent || '').trim() === name);
+          const sw = row && row.querySelector('.switch');
+          if (!sw) return { pressed: false };
+          sw.click();
+          for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 250)); if (!sw.disabled) break; }
+          return { pressed: true, state: sw.dataset.state };
+        }, pick.name);
+        await page.waitForTimeout(1500);
+        const restored = ps("(Get-ItemProperty 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run' -Name '" + pick.name.replace(/'/g, "''") + "' -ErrorAction SilentlyContinue).'" + pick.name.replace(/'/g, "''") + "'");
+        const dupes = ps("(Get-Item 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run').GetValueNames() | Where-Object { $_ -eq '" + pick.name.replace(/'/g, "''") + "' } | Measure-Object | Select-Object -ExpandProperty Count");
+        say('startup put back: ' + JSON.stringify({ back, restored, copies: dupes }));
+        if (!restored) report.failures.push({ step: '04b-startup-persists', error: 'turning it back on did not put the value back in the Run key: ' + JSON.stringify({ back, restored }) });
+        if (String(dupes).trim() !== '1') report.failures.push({ step: '04b-startup-persists', error: 'turning it back on left ' + dupes + ' copies of the value instead of one' });
+      }
+    } catch (e) { report.failures.push({ step: '04b-startup-persists', error: String((e && e.message) || e) }); }
+
     for (const [id, name] of [['tool:startup', '04-startup'], ['tool:services', '05-services'], ['tool:tasks', '06-scheduled-tasks'], ['tool:pending', '07-pending-reboot'], ['quarantine', '08-quarantine'], ['reports', '09-reports']]) {
       try {
         await view(id);

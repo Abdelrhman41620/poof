@@ -16,7 +16,7 @@ foreach ($k in $keys) {
         $reg = $k.p.Replace('HKLM:\', 'HKLM\').Replace('HKCU:\', 'HKCU\')
         $list += [ordered]@{
             kind = 'run-key'; name = $prop.Name; command = [string]$prop.Value
-            scope = $k.scope; key = $reg; view = $k.view
+            scope = $k.scope; key = $reg; view = $k.view; state = 'on'; disabledByPoof = $false
         }
     }
 }
@@ -27,7 +27,22 @@ $folders = @(
 foreach ($f in $folders) {
     if (-not (Test-Path -LiteralPath $f.p)) { continue }
     foreach ($file in (Get-ChildItem -LiteralPath $f.p -File -ErrorAction SilentlyContinue)) {
-        $list += [ordered]@{ kind = 'startup-folder'; name = $file.Name; command = $file.FullName; scope = $f.scope; key = $f.p; view = 0 }
+        $list += [ordered]@{ kind = 'startup-folder'; name = $file.Name; command = $file.FullName; scope = $f.scope; key = $f.p; view = 0; state = 'on'; disabledByPoof = $false }
+    }
+}
+# What POOF turned off is still off, and has to be on the page with a switch that puts it back:
+# a list that silently drops it is how a switch becomes decoration.
+$store = 'HKCU:\Software\POOF\DisabledStartup'
+if (Test-Path $store) {
+    foreach ($rec in (Get-ChildItem -Path $store -ErrorAction SilentlyContinue)) {
+        $v = Get-ItemProperty -Path $rec.PSPath -ErrorAction SilentlyContinue
+        if (-not $v) { continue }
+        $list += [ordered]@{
+            kind = [string]$v.Kind; name = [string]$v.Name; command = [string]$v.Command
+            scope = $(if ([string]$v.Key -like 'HKLM*') { 'machine' } else { 'user' })
+            key = [string]$v.Key; view = 0; state = 'off'; disabledByPoof = $true
+            disabledAt = [string]$v.DisabledAt
+        }
     }
 }
 ConvertTo-Json -InputObject @($list) -Compress -Depth 4

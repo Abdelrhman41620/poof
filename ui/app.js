@@ -793,7 +793,9 @@ function confirmClearPending(items, scope) {
 /* ---------------- tools ---------------- */
 async function loadTool(id) {
   const kind = id.split(':')[1];
-  if (kind === 'startup' && !S.tools.startup) { S.tools.startup = await api.tools.startup(); renderMain(); }
+  // The Startup page reads Windows every time it opens. A cached list is how a switch ends up
+  // showing a state the machine does not have, which is exactly what he filmed.
+  if (kind === 'startup') { S.tools.startup = await api.tools.startup(); renderMain(); }
   if (kind === 'services' && !S.tools.services) { S.tools.services = await api.tools.services(); renderMain(); }
   if (kind === 'tasks' && !S.tools.tasks) { S.tools.tasks = await api.tools.tasks(); renderMain(); }
   if (kind === 'pending') {
@@ -846,15 +848,28 @@ function renderTool(main, kind) {
     txt.appendChild(el('b', '', item.name || item.display || ''));
     txt.appendChild(el('small', '', kind === 'startup' ? (item.command || '') : kind === 'services' ? (item.path || '') : (item.actions || '')));
     r.appendChild(txt);
-    const state = el('div', 'state ' + (item.state === t('Running') ? 'on' : kind === 'startup' ? 'on' : 'off'), item.state || (kind === 'startup' ? 'on' : ''));
+    const startupOn = item.state !== 'off';
+    const state = el('div', 'state ' + (kind === 'startup' ? (startupOn ? 'on' : 'off') : (item.state === t('Running') ? 'on' : 'off')), item.state || '');
     r.appendChild(state);
     if (kind === 'startup') {
-      const sw = el('button', 'switch on');
-      sw.onclick = () => {
-        sw.classList.toggle('on');
-        const on = sw.classList.contains('on');
-        toast(on ? 'Enabled {name}' : 'Disabled {name} — reversible', { name: item.name });
-        api.tools.setStartup(item, on);
+      const sw = el('button', 'switch' + (startupOn ? ' on' : ''));
+      sw.dataset.state = startupOn ? 'on' : 'off';
+      sw.dataset.name = item.name || '';
+      sw.onclick = async () => {
+        const want = !(sw.dataset.state === 'on');
+        sw.disabled = true;
+        let res = null;
+        try { res = await api.tools.setStartup(item, want); } catch (e) { res = { ok: false, error: String((e && e.message) || e) }; }
+        // Windows is the one that decides. The switch moves only when it agreed, and then the
+        // page is rebuilt from what Windows now says - never from what we hoped.
+        if (res && res.ok) {
+          toast(want ? 'Enabled {name}' : 'Disabled {name} — reversible', { name: item.name });
+          S.tools.startup = await api.tools.startup();
+          renderMain();
+        } else {
+          sw.disabled = false;
+          toast((res && (res.error || res.message)) || t('Windows did not change it'));
+        }
       };
       r.appendChild(sw);
     }

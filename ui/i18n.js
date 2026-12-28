@@ -514,6 +514,7 @@ window.POOF_AR = {
   'starts a file that is gone': 'بيشغّل ملف مش موجود',
   'runs a file that is gone': 'بيشغّل ملف مش موجود',
   '{n} ticked': '{n} متحدد',
+  'Windows did not change it': 'ويندوز مغيّرهاش',
   'System Protection is off': 'حماية النظام مقفولة',
   'System Protection is off on this PC, so no restore point can be made before a sweep.': 'حماية النظام مقفولة على الجهاز ده، فمفيش نقطة استعادة تتعمل قبل البحث.',
   'This sweep will run with Quarantine only: what it takes sits in Quarantine for 7 days and can be put back.': 'البحث ده هيمشي بالحجر بس: اللي هياخده هيفضل في الحجر 7 أيام وتقدر ترجعه.',
