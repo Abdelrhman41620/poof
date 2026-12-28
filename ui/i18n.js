@@ -503,7 +503,7 @@ window.POOF_AR = {
   'nothing found yet': 'لسه مفيش حاجة',
   'System Protection is on: a restore point is made before anything is removed.': 'حماية النظام شغالة: نقطة استعادة بتتعمل قبل أي إزالة.',
   'POOF {v}': 'بوف {v}',
-  'This build runs with the administrator rights it needs. That is what was missing: removing a program, deleting a file and the restart all need them.': 'النسخة دي بقت بتشتغل بصلاحيات المسؤول، ودي الحاجة اللي كانت ناقصة: إزالة البرامج ومسح الملفات والريستارت كلهم محتاجينها.',
+  'The Finished screen counts the rows under it, so the number and the list agree. Icons come from more places on the machine, and a program with none shows one plain mark instead of a letter. If the small update fails, the card names the file that failed and offers the full installer.': 'شاشة الخلاص بقت بتعدّ الصفوف اللي تحتها، فالرقم والقايمة بقوا متطابقين. الأيقونات بقت بتتجاب من أماكن أكتر في الجهاز، والبرنامج اللي ملوش أيقونة بيظهرله علامة واحدة بسيطة بدل الحرف. ولو التحديث الصغير فشل، الكارت بيقول اسم الملف اللي فشل وبيعرض الإنستولر الكامل.',
   'Got it': 'تمام',
   'cache': 'كاش',
   'installer': 'مثبّت',

@@ -3791,7 +3791,7 @@ function showWhatsNew(version) {
   box.hidden = false;
   const txt = el('div', 'txt');
   txt.appendChild(el('b', '', t('POOF {v}', { v: version })));
-  txt.appendChild(el('span', '', t('This build runs with the administrator rights it needs. That is what was missing: removing a program, deleting a file and the restart all need them.')));
+  txt.appendChild(el('span', '', t('The Finished screen counts the rows under it, so the number and the list agree. Icons come from more places on the machine, and a program with none shows one plain mark instead of a letter. If the small update fails, the card names the file that failed and offers the full installer.')));
   box.appendChild(txt);
   const ok = el('button', 'btn primary');
   ok.id = 'whatsnewOk';
