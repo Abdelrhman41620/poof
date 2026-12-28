@@ -674,6 +674,9 @@ function planState(app) {
 function renderDetail() {
   const d = $('#detail');
   d.innerHTML = '';
+  // The welcome screen is the whole window: it carries nothing beside it, so the side panel is
+  // left empty while it is on screen.
+  if (S.view === 'home') return;
   if (S.view === 'sweep') return renderSweepSide(d);
   if (S.view !== 'library:all' && !S.view.startsWith('library:')) return renderSideInfo(d);
   const app = S.selected;
