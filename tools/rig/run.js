@@ -1157,7 +1157,10 @@ async function main() {
       // and then requires them to match the dialog's.
       let panelStats = null;
       let panelSource = '';
-      for (let i = 0; i < 120; i++) {
+      // As long as the app itself allows: a plan that has not answered in PLAN_TIMEOUT_MS is a
+      // failure the app reports with a reason, and this check must not call a plan that is still
+      // working a defect. On this runner a plan for a big MSI has taken between 25 and 90 seconds.
+      for (let i = 0; i < 240; i++) {
         const now = await page.evaluate(() => ({
           source: (document.querySelector('.detail .stats') || { dataset: {} }).dataset.source || '',
           vals: Array.from(document.querySelectorAll('.detail .stat b')).map((s) => (s.textContent || '').replace(/\s+/g, ''))
@@ -1194,7 +1197,7 @@ async function main() {
         return b ? String(b.getAttribute('data-why') || '') : '';
       }).catch(() => '');
       if (panelWhy) say('panel vs plan: the panel says why: ' + panelWhy);
-      if (!panelStats) report.failures.push({ step: 'panel-vs-plan', error: 'the panel never showed the plan\'s own numbers (it was still on the estimate after 60s)' + (panelWhy ? '; the panel says why: ' + panelWhy : ' (the panel carried no reason)') });
+      if (!panelStats) report.failures.push({ step: 'panel-vs-plan', error: 'the panel never showed the plan\'s own numbers (it was still on the estimate after 120s, longer than the app itself allows a plan to take)' + (panelWhy ? '; the panel says why: ' + panelWhy : ' (the panel carried no reason)') });
       else {
         for (const i of [0, 1, 2]) {
           if ((panelStats[i] || '') !== (planStats[i] || '')) {
