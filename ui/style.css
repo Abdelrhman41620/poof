@@ -504,7 +504,13 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .hidden { display: none !important; }
 
 /* ---------- sweep ---------- */
-.sweep-wrap { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+.sweep-wrap {
+  padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 14px; min-height: 0;
+  /* A page taller than the window scrolls here instead of squeezing the cards above the list:
+     squeezing is what cut the buttons off the bottom of the card he photographed. */
+  overflow-y: auto;
+}
+
 .hero {
   position: relative; overflow: hidden; border-radius: 18px; padding: 20px 22px;
   background:
@@ -554,7 +560,7 @@ body.scrolling .plog .l { animation: none !important; }
 .tile .bar { height: 3px; border-radius: 99px; background: rgba(255,255,255,0.06); overflow: hidden; }
 .tile .bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, rgba(255,196,173,0.9), rgba(240,150,127,0.9)); transition: width 0.4s var(--ease); }
 
-.sweep-list { flex: 1; min-height: 0; overflow: auto; padding-right: 4px; position: relative; }
+.sweep-list { flex: 1 1 auto; min-height: 200px; overflow: auto; padding-right: 4px; position: relative; }
 .sw-path { font-size: 10px; color: #8d87a8; direction: ltr; text-align: left; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 8px; }
 .sw-owner { font-size: 9.5px; font-weight: 800; letter-spacing: 0.04em; color: #cfc9ea; background: rgba(140, 120, 255, 0.16); border: 1px solid rgba(140, 120, 255, 0.24); border-radius: 7px; padding: 2px 7px; margin-right: 7px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
 .sweep-list::-webkit-scrollbar { width: 10px; }
@@ -767,26 +773,6 @@ img, svg { -webkit-user-drag: none; }
 
 /* The second net, said on the sweep page before he presses: a card in the same family as the
    rest of the app. A decision, so the buttons are the app's buttons, side by side. */
-.decide-card {
-  margin: 0 0 12px; padding: 14px 16px;
-  border-radius: var(--r-lg, 16px);
-  border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.035);
-  position: relative;
-  overflow: hidden;
-}
-.decide-card::before {
-  content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; width: 2px;
-  background: rgba(255, 181, 155, 0.45);
-}
-.decide-card .dc-head { display: flex; align-items: center; gap: 9px; }
-.decide-card .dc-head b { font-size: 13px; font-weight: 700; color: var(--text); }
-.decide-card .dc-mark {
-  width: 8px; height: 8px; border-radius: 2px; flex: 0 0 auto;
-  border: 1.5px solid var(--peach-a);
-}
-.decide-card .dc-why { margin: 7px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--muted); max-width: 70ch; }
-.decide-card .dc-actions { display: flex; gap: 8px; margin-top: 12px; }
 
 /* Narrow windows: the three columns stop fighting for room. The detail panel goes first,
    then the rail collapses to icons, so the page he is reading keeps its width. */

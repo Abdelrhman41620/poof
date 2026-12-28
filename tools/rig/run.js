@@ -2177,6 +2177,66 @@ async function main() {
       await shot('27-guard-strip-gone', 'the window with nothing said about the anti-cheat state: it only appears when an action is refused');
     } catch (e) { report.failures.push({ step: '27-guard-strip', error: String((e && e.message) || e) }); }
 
+    // No card may cut its own content: every card in the app is measured at more than one window
+    // size, in both languages, and any button that reaches past the card's bottom edge is a
+    // failure. He photographed a card whose two buttons were cut off by its edge.
+    try {
+      const clipped = () => page.evaluate(() => {
+        const out = [];
+        const cards = Array.from(document.querySelectorAll('.card, .set-card, .hero, .tile, .stat, .dc-actions, .protect, .upd-row'));
+        for (const c of cards) {
+          const cs = getComputedStyle(c);
+          const cr = c.getBoundingClientRect();
+          if (!cr.height) continue;
+          if (c.scrollHeight > c.clientHeight + 2 && /hidden|clip/.test(cs.overflowY)) {
+            out.push({ what: 'content clipped', card: String(c.className).slice(0, 40), scrollH: c.scrollHeight, clientH: c.clientHeight });
+          }
+          for (const b of c.querySelectorAll('button')) {
+            const br = b.getBoundingClientRect();
+            if (!br.height) continue;
+            if (br.bottom > cr.bottom + 1 || br.top < cr.top - 1) {
+              out.push({ what: 'button past the edge', card: String(c.className).slice(0, 40), button: (b.textContent || '').trim().slice(0, 24), buttonBottom: Math.round(br.bottom), cardBottom: Math.round(cr.bottom) });
+            }
+          }
+        }
+        return out;
+      });
+      const views = ['sweep', 'settings', 'library:all', 'quarantine', 'reports', 'files', 'tool:startup'];
+      const sizes = [[1366, 768], [1024, 600]];
+      for (const [w, h] of sizes) {
+        await app.evaluate(async ({ BrowserWindow }, size) => {
+          const win = BrowserWindow.getAllWindows()[0];
+          if (win) { win.unmaximize(); win.setSize(size.w, size.h); win.center(); }
+        }, { w, h });
+        await page.waitForTimeout(400);
+        for (const v of views) {
+          await view(v);
+          await page.waitForTimeout(450);
+          const bad = await clipped();
+          if (bad.length) report.failures.push({ step: '36d-cards', error: 'at ' + w + 'x' + h + ' on ' + v + ': ' + JSON.stringify(bad.slice(0, 4)) });
+        }
+      }
+      // Arabic wraps taller, so the same cards are measured again with the interface in it.
+      await page.evaluate(() => { S.settings.language = 'ar'; applyDirection(); renderRail(); renderMain(); renderDetail(); });
+      await page.waitForTimeout(400);
+      for (const v of ['sweep', 'settings']) {
+        await view(v);
+        await page.waitForTimeout(450);
+        const bad = await clipped();
+        say('cards in Arabic on ' + v + ': ' + (bad.length ? JSON.stringify(bad.slice(0, 3)) : 'none cut'));
+        if (bad.length) report.failures.push({ step: '36d-cards', error: 'in Arabic at 1024x600 on ' + v + ': ' + JSON.stringify(bad.slice(0, 4)) });
+      }
+      await shot('36d-cards-arabic', 'the cards in Arabic at a small window: nothing cut by a card edge');
+      await page.evaluate(() => { S.settings.language = 'en'; applyDirection(); renderRail(); renderMain(); renderDetail(); });
+      await app.evaluate(async ({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        if (win) { win.setSize(1280, 800); win.center(); }
+      });
+      await page.waitForTimeout(400);
+      await view('sweep');
+      await shot('36d-cards', 'the sweep page at a small window: the cards size to their content');
+    } catch (e) { report.failures.push({ step: '36d-cards', error: String((e && e.message) || e) }); }
+
     // The dot in the middle of the title bar: no capsule, no border, no fill behind it, on every
     // screen - it is in the title bar, so it is on all of them. He photographed the frame around
     // it and asked for the bare dot the opening ends on.

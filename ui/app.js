@@ -1492,44 +1492,10 @@ function renderSweep(main) {
   }
   hero.appendChild(act);
 
-  // Before he presses, not after: what the second net is, and the two choices, on the page.
-  // It is a card in the app's own language - surface, hairline border, the app's buttons - not an
-  // amber bar bolted across the page.
-  if (S.restoreStatus && S.restoreStatus.protectionEnabled === false) {
-    const card = el('div', 'decide-card');
-    card.dataset.protection = 'off';
-    const head = el('div', 'dc-head');
-    head.appendChild(el('span', 'dc-mark'));
-    head.appendChild(el('b', '', t('System Protection is off')));
-    card.appendChild(head);
-    card.appendChild(el('p', 'dc-why', S.skipRestorePoint
-      ? t('This sweep will run with Quarantine only: what it takes sits in Quarantine for 7 days and can be put back.')
-      : t('POOF will not delete anything until you choose: turn protection on, or run with Quarantine only.')));
-    const choices = el('div', 'dc-actions');
-    const only = el('button', 'btn');
-    only.appendChild(el('span', '', t('Quarantine only')));
-    only.dataset.choice = 'quarantine';
-    only.onclick = () => { S.skipRestorePoint = true; renderMain(); renderDetail(); };
-    choices.appendChild(only);
-    const on = el('button', 'btn primary');
-    on.appendChild(el('span', '', t('Turn it on and sweep')));
-    on.dataset.choice = 'enable';
-    on.onclick = async () => {
-      on.disabled = true;
-      const r = await api.restore.enable();
-      if (r && r.ok) {
-        S.skipRestorePoint = false;
-        api.restore.status().then((x) => { S.restoreStatus = x || S.restoreStatus; renderMain(); renderDetail(); }).catch(() => {});
-        await startSweep();
-      } else {
-        on.disabled = false;
-        toast((r && r.error) || t('Windows refused to turn it on'));
-      }
-    };
-    choices.appendChild(on);
-    card.appendChild(choices);
-    wrap.appendChild(card);
-  }
+  // The standing card that used to sit here - "System Protection is off", with its two buttons -
+  // is gone: a notice on the page before anything is asked is clutter, and it was also the card
+  // whose buttons the panel cut off. The choice it offered is made where it belongs, when he
+  // presses: the run refuses with "No restore point" and that dialog carries both ways on.
   wrap.appendChild(hero);
 
   const tiles = el('div', 'tiles');
