@@ -3763,13 +3763,20 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
     const reduce = !!(MOTION_QUERY && MOTION_QUERY.matches);
     const setting = !!(S.settings && S.settings.animations);
     rigForceMotion = true;
+    // The opening's own animations keep their effect after they finish, so they are still in the
+    // list. They are finished off first, or the frame would show the app still arriving instead
+    // of the screen changing.
+    const all = () => (document.getAnimations ? document.getAnimations() : []);
+    all().forEach((a) => { try { a.finish(); } catch (_) {} });
+    const before = new Set(all());
     S.view = view;
     if (view.startsWith('library:')) S.cat = view.split(':')[1];
     renderRail();
     renderMain();
-    const list = (document.getAnimations ? document.getAnimations() : []);
-    list.forEach((a) => { try { a.pause(); a.currentTime = t; } catch (_) {} });
-    return { view, animations: list.length, reduceMotion: reduce, animationsSetting: setting, wasForced };
+    renderDetail();
+    const created = all().filter((a) => !before.has(a));
+    created.forEach((a) => { try { a.pause(); a.currentTime = t; } catch (_) {} });
+    return { view, animations: created.length, reduceMotion: reduce, animationsSetting: setting, wasForced };
   };
 }
 
