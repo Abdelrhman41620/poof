@@ -2515,7 +2515,9 @@ function renderSettings(main) {
     : t('Off. POOF makes no request at all until you press Check for updates.'))
     + (live && live.at ? ' · ' + t('last checked ') + new Date(live.at).toLocaleTimeString() : '');
   section(t('Live update'), [
-    row(t('Live update'), liveSub, sw('liveUpdate')),
+    // The line beside this switch says whether it is on, so the page has to be rebuilt when it
+    // moves: without that the block keeps describing the state the switch was in when it opened.
+    row(t('Live update'), liveSub, sw('liveUpdate', () => { if (S.view === 'settings') renderMain(); })),
     row(t('Check every'), t('How often the live check runs while POOF is open.'),
       seg('liveMinutes', [[1, '1'], [2, '2'], [5, '5'], [15, '15']]))
   ]);
