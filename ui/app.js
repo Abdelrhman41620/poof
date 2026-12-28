@@ -3287,12 +3287,39 @@ function renderFiles(main) {
   l.appendChild(el('b', '', t('Delete forever with POOF')));
   l.appendChild(el('span', '', t('In the right-click menu of any file or folder. It runs as you, so Windows asks for nothing.')));
   r.appendChild(l);
+  // The switch belongs to the registry key, not to a preference: it is drawn from what the key
+  // actually says, and it moves only after Windows took the change. A switch that shows a state
+  // the machine does not have is the defect he found on the Startup page.
   const sw = el('button', 'switch' + (S.settings.shellMenu ? ' on' : ''));
-  sw.onclick = () => {
-    S.settings.shellMenu = !S.settings.shellMenu;
-    sw.classList.toggle('on');
-    saveSettings();
-    if (api && api.shellmenu) api.shellmenu.apply().catch(() => {});
+  const paint = (on) => { sw.classList.toggle('on', !!on); sw.dataset.state = on ? 'on' : 'off'; };
+  paint(S.settings.shellMenu);
+  if (api && api.shellmenu && api.shellmenu.state) {
+    api.shellmenu.state().then((st) => {
+      if (!st || !st.keys) return;
+      const on = !!(st && st.ok);
+      S.settings.shellMenu = on;
+      paint(on);
+    }).catch(() => {});
+  }
+  sw.onclick = async () => {
+    const want = !(sw.dataset.state === 'on');
+    sw.disabled = true;
+    S.settings.shellMenu = want;
+    await saveSettings();
+    let res = null;
+    try { res = await api.shellmenu.apply(); } catch (e) { res = { ok: false, error: String((e && e.message) || e) }; }
+    let now = null;
+    try { now = await api.shellmenu.state(); } catch (_) {}
+    sw.disabled = false;
+    if (now && now.keys) {
+      paint(!!now.ok);
+      S.settings.shellMenu = !!now.ok;
+      await saveSettings();
+      if (!!now.ok !== want) toast(t('Windows did not change it'));
+    } else {
+      paint(want);
+      if (res && res.ok === false) toast((res && res.error) || t('Windows did not change it'));
+    }
   };
   r.appendChild(sw);
   card.appendChild(r);
