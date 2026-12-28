@@ -3152,6 +3152,56 @@ async function main() {
         if (flips[0] === flips[1]) report.failures.push({ step: '39-walk', error: 'a Settings switch did not move twice: ' + JSON.stringify({ s0, flips }) });
       }
       say('walk: settings switches ' + JSON.stringify(walk.toggles));
+      // Every choice in a settings row, pressed one by one and read back: a segment whose press
+      // does not move the marker is a control that does nothing, and the language row is the one
+      // that puts the whole app in Arabic.
+      await view('settings');
+      await page.waitForTimeout(800);
+      const segs = await page.evaluate(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const groups = () => Array.from(document.querySelectorAll('.set-card .seg'));
+        const out = [];
+        const n = groups().length;
+        for (let gi = 0; gi < n; gi++) {
+          const labels = Array.from(groups()[gi].querySelectorAll('button')).map((b) => (b.textContent || '').trim().slice(0, 16));
+          const steps = [];
+          for (let bi = 0; bi < labels.length; bi++) {
+            const b = groups()[gi] && groups()[gi].querySelectorAll('button')[bi];
+            if (!b) { steps.push({ pressed: labels[bi], error: 'the button went away' }); continue; }
+            b.click();
+            await wait(450);
+            const now = groups()[gi] ? Array.from(groups()[gi].querySelectorAll('button')).filter((x) => x.classList.contains('on')).map((x) => (x.textContent || '').trim().slice(0, 16)) : [];
+            steps.push({ pressed: labels[bi], on: now });
+          }
+          out.push({ group: labels, steps });
+        }
+        return out;
+      });
+      walk.segments = segs;
+      for (const g of segs) {
+        if (g.group.length < 2) continue;
+        for (const st of g.steps) {
+          if (st.error) { report.failures.push({ step: '39-walk', error: 'a settings choice disappeared when pressed: ' + JSON.stringify(st) }); continue; }
+          if (!st.on || st.on.length !== 1 || st.on[0] !== st.pressed) {
+            report.failures.push({ step: '39-walk', error: 'pressing "' + st.pressed + '" in a settings row left ' + JSON.stringify(st.on) + ' marked instead (row: ' + JSON.stringify(g.group) + ')' });
+          }
+        }
+      }
+      say('walk: settings rows ' + JSON.stringify(segs.map((g) => g.group.join(' / '))));
+      // The Manage button opens the quarantine folder. It must do something and it must not error.
+      const managed = await page.evaluate(async () => {
+        const b = Array.from(document.querySelectorAll('.set-card .btn')).find((x) => /manage|إدارة/i.test(x.textContent || ''));
+        if (!b) return { found: false };
+        b.click();
+        await new Promise((r) => setTimeout(r, 1200));
+        const toastEl = document.querySelector('.toast');
+        return { found: true, toast: toastEl ? (toastEl.textContent || '').trim().slice(0, 120) : '' };
+      });
+      walk.manage = managed;
+      say('walk: manage ' + JSON.stringify(managed));
+      if (!managed.found) report.notes.push('settings: no Manage button was on the page');
+      else if (/fail|could not|error|خطأ/i.test(managed.toast)) report.failures.push({ step: '39-walk', error: 'Manage reported a failure: ' + managed.toast });
+
       // Both ends of the window range, in both languages.
       for (const [w, h] of [[1024, 600], [1366, 768]]) {
         await resize(w, h);
