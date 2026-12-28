@@ -334,13 +334,14 @@ function motionEnabled() {
 function anim(node, frames, opts) {
   if (!motionEnabled() || !node || typeof node.animate !== 'function') return null;
   try {
-    return node.animate(frames, Object.assign({ duration: 180, easing: 'cubic-bezier(.22,.61,.36,1)', fill: 'both' }, opts || {}));
+    return node.animate(frames, Object.assign({ duration: 140, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'both' }, opts || {}));
   } catch (_) { return null; }
 }
 
 /* Every screen arrives the same way: it lifts a little and comes into focus. */
 function enterView(main) {
-  anim(main, [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 180 });
+  anim(main, [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }],
+    { duration: 140, easing: 'cubic-bezier(.4,0,.2,1)' });
 }
 
 /* The app's own opening, the one he picked: the dot alone in the middle, the title bar sliding
@@ -491,6 +492,13 @@ function renderLibrary(main) {
     const height = rows.clientHeight || 600;
     const start = Math.max(0, Math.floor(top / ROW_H) - 4);
     const end = Math.min(items.length, Math.ceil((top + height) / ROW_H) + 4);
+    const slice = items.slice(start, end);
+    if (slice.some((a) => !a.iconDone)) {
+      // The rows in view are drawn once, when their icons are known, instead of being drawn and
+      // then corrected.
+      iconsReady(slice).then(paint, paint);
+      return;
+    }
     spacer.classList.toggle('no-rise', painted);
     painted = true;
     spacer.textContent = '';
@@ -510,15 +518,58 @@ function renderLibrary(main) {
     if (rows._raf) return;
     rows._raf = requestAnimationFrame(() => { rows._raf = null; paint(); });
   };
+  // The rest of the list resolves while he reads the top of it, so scrolling never meets a row
+  // whose icon is still on its way.
+  iconsReady(items).catch(() => {});
   if (S.libScroll) rows.scrollTop = S.libScroll;
   paint();
+}
+
+/* An icon is resolved before the row that shows it is drawn. A row used to appear with one mark
+ * and swap to the program's own icon when it arrived, which reads as a row flickering under the
+ * cursor; the list now waits the few milliseconds it takes, and every row is drawn once. */
+const ICON_JOBS = new Map();
+function iconReady(app) {
+  if (!app || app.iconDone) return Promise.resolve();
+  if (ICON_JOBS.has(app.id)) return ICON_JOBS.get(app.id);
+  const ask = {
+    path: app.icon || '',
+    location: app.installLocation || '',
+    name: app.name || '',
+    uninstall: app.uninstallString || '',
+    quiet: app.quietUninstallString || '',
+    source: app.installSource || '',
+    legacy: !!S.rigIconsLegacy
+  };
+  const asked = (() => {
+    try {
+      return (api && api.apps && api.apps.icon) ? api.apps.icon(ask) : Promise.resolve(null);
+    } catch (_) { return Promise.resolve(null); }
+  })();
+  const p = asked
+    .then((url) => { app.iconUrl = url || null; })
+    .catch(() => { app.iconUrl = null; })
+    .then(() => { app.iconDone = true; ICON_JOBS.delete(app.id); });
+  ICON_JOBS.set(app.id, p);
+  return p;
+}
+
+/* Resolve a batch with a few in flight at a time: a machine with three hundred programs should
+ * not open three hundred icon requests at once. */
+function iconsReady(apps) {
+  const queue = apps.filter((a) => a && !a.iconDone);
+  if (!queue.length) return Promise.resolve();
+  const worker = () => (queue.length ? iconReady(queue.shift()).then(worker, worker) : Promise.resolve());
+  const running = [];
+  for (let i = 0; i < Math.min(6, queue.length); i++) running.push(worker());
+  return Promise.all(running);
 }
 
 function appRow(app, i) {
   const row = el('div', 'row');
   if (S.selected && S.selected.id === app.id) row.classList.add('sel');
   if (S.checked.has(app.id)) row.classList.add('checked');
-  row.style.animationDelay = Math.min(i * 12, 240) + 'ms';
+  row.style.animationDelay = Math.min(i * 8, 120) + 'ms';
 
   const pick = el('div', 'pick');
   pick.onclick = (e) => {
@@ -539,31 +590,6 @@ function appRow(app, i) {
     ic.appendChild(img);
   } else {
     plain();
-    if (!app.iconTried) {
-      app.iconTried = true;
-      // The uninstaller and the install source are where an icon lives when the install folder
-      // holds no program: a vendor's uninstaller carries the same icon, and a program installed
-      // from a folder still has that folder.
-      const ask = {
-        path: app.icon || '',
-        location: app.installLocation || '',
-        name: app.name || '',
-        uninstall: app.uninstallString || '',
-        quiet: app.quietUninstallString || '',
-        source: app.installSource || '',
-        legacy: !!S.rigIconsLegacy
-      };
-      const p = (api && api.apps && api.apps.icon) ? api.apps.icon(ask) : Promise.resolve(null);
-      p.then((url) => {
-        if (!url) return;
-        app.iconUrl = url;
-        ic.classList.remove('plain');
-        ic.textContent = '';
-        const img = el('img');
-        img.src = url;
-        ic.appendChild(img);
-      }).catch(() => {});
-    }
   }
   nm.appendChild(ic);
   // Names, publishers and versions are Latin text whatever the interface language is. In a
@@ -693,17 +719,9 @@ function renderDetail() {
     img.src = app.iconUrl;
     big.appendChild(img);
     card.appendChild(big);
-  } else if (!app.iconTried && app.icon) {
-    app.iconTried = true;
-    api.apps.icon(app.icon).then((url) => {
-      if (!url) { big.remove(); return; }
-      app.iconUrl = url;
-      big.textContent = '';
-      const img = el('img');
-      img.src = url;
-      big.appendChild(img);
-    }).catch(() => big.remove());
-    card.appendChild(big);
+  } else if (!app.iconDone) {
+    // Not known yet: the card is drawn again once it is, rather than showing a box that changes.
+    iconReady(app).then(() => { if (S.selected === app) renderDetail(); }, () => {});
   }
   card.appendChild(el('h2', '', app.name));
   const sub = el('div', 'sub');
@@ -3734,7 +3752,8 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
 if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
   window.__rigIconsLegacy = (on) => {
     S.rigIconsLegacy = !!on;
-    (S.apps || []).forEach((a) => { a.iconTried = false; a.iconUrl = null; });
+    ICON_JOBS.clear();
+    (S.apps || []).forEach((a) => { a.iconTried = false; a.iconUrl = null; a.iconDone = false; });
     renderMain();
     return true;
   };
@@ -3820,6 +3839,9 @@ async function loadApps(force) {
   S.apps = (res.apps || []).map((a, i) => Object.assign({}, a, { color: tile(i) }));
   S.checked.clear();
   if (!S.selected && S.apps.length) S.selected = S.apps[0];
+  // Icons start resolving as soon as the list exists, in list order, so the rows at the top are
+  // ready by the time they are drawn and the rest are done before he scrolls to them.
+  iconsReady(S.apps).catch(() => {});
   renderRail();
   renderMain();
   renderDetail();
