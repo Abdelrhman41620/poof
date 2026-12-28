@@ -3042,7 +3042,10 @@ async function main() {
       say('walk: views ' + JSON.stringify(walk.views.map((v) => v.view + ':' + v.rows)));
       // Every button in the app, by name. The safe ones are pressed and their result checked; the
       // destructive ones are named here rather than pressed, and are listed as not operated.
-      const DESTRUCTIVE = /remove|delete|uninstall|purge|restore|restart|stop|disable|run the sweep|sweep now|empty|clear|مسح|امسح|شيل|إزالة|ريستارت/i;
+      // Only a button that cannot change anything is pressed. Everything else - a removal, a
+      // sweep, an update, a restore - is named in the report as not operated, because a check that
+      // starts a deletion on the runner proves nothing about his machine and can spoil the rest.
+      const SAFE = /^(rescan|refresh|cancel|close|leave it|done|i understand|open|open install folder|open report|choose a program|all|default apps|windows|app store|إعادة الفحص|تحديث|إلغاء|إغلاق|سيبه|تم|فهمت|فتح|الكل)$/i;
       for (const v of ['library:all', 'settings', 'files', 'quarantine', 'reports', 'sweep', 'tool:startup']) {
         await view(v);
         await page.waitForTimeout(700);
@@ -3052,8 +3055,8 @@ async function main() {
         })));
         for (const b of buttons) {
           if (!b.text || b.disabled) continue;
-          if (DESTRUCTIVE.test(b.text) || DESTRUCTIVE.test(b.act)) {
-            walk.notOperated.push({ view: v, button: b.text, why: 'destructive on this machine, covered by its own step above' });
+          if (!SAFE.test(b.text.trim()) && !/tile|chip/.test(b.cls)) {
+            walk.notOperated.push({ view: v, button: b.text, why: 'starts a removal, a sweep or an update, which the runner must not do to prove anything' });
             continue;
           }
           const pressed = await page.evaluate((idx) => {
