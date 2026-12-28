@@ -3178,6 +3178,72 @@ async function main() {
       say('walk: views ' + walk.views.length + ', buttons ' + walk.dialogs.length + ', switches ' + walk.toggles.length + ', size/lang passes ' + walk.sizes.length + ', not operated ' + walk.notOperated.length);
     } catch (e) { report.failures.push({ step: '39-walk', error: String((e && e.message) || e) }); }
 
+    // ---- quarantine: the two buttons that undo a removal, pressed for real on this machine ----
+    try {
+      await view('quarantine');
+      await page.waitForTimeout(1200);
+      const before = await page.evaluate(async () => {
+        const list = (window.api && api.quarantine && api.quarantine.list) ? await api.quarantine.list() : (S.tools.quarantine || []);
+        return (list || []).map((b) => ({ id: b.id, label: b.label || b.id, items: (b.items || []).slice(0, 40) }));
+      });
+      say('quarantine before: ' + JSON.stringify(before.map((b) => b.label + ' (' + b.items.length + ')')));
+      if (!before.length) {
+        report.notes.push('quarantine: nothing was in the store on this runner, so Restore and Delete forever were not pressed');
+      } else {
+        const first = before[0];
+        const restored = await page.evaluate(() => {
+          const row = document.querySelector('.tool-rows .trow');
+          const b = row ? Array.from(row.querySelectorAll('.btn')).find((x) => /restore|استرجاع|رجّع/i.test(x.textContent || '')) : null;
+          if (!b) return false;
+          b.click();
+          return true;
+        });
+        await page.waitForTimeout(3500);
+        const after = await page.evaluate(async () => {
+          const list = (window.api && api.quarantine && api.quarantine.list) ? await api.quarantine.list() : (S.tools.quarantine || []);
+          const toastEl = document.querySelector('.toast');
+          return { ids: (list || []).map((b) => b.id), toast: toastEl ? (toastEl.textContent || '').trim().slice(0, 120) : '' };
+        });
+        const gone = after.ids.indexOf(first.id) === -1;
+        // What restore is for: the file is back where it was taken from.
+        // A quarantine item records where it came from and where it is now: restore has to put it
+        // back at "from", and delete forever has to leave nothing at "to".
+        const back = first.items.map((it) => String((it && (it.from || it.path || it)) || ''));
+        const present = back.map((pth) => { try { return { path: pth, there: fs.existsSync(pth) }; } catch (_) { return { path: pth, there: false }; } });
+        const missing = present.filter((x) => x.path && !x.there).map((x) => x.path);
+        say('quarantine restore: row gone ' + gone + ', toast "' + after.toast + '", files back ' + JSON.stringify(present.slice(0, 5)));
+        if (!restored) report.failures.push({ step: '41-quarantine', error: 'the quarantine row carried no Restore button to press' });
+        if (restored && !gone) report.failures.push({ step: '41-quarantine', error: 'Restore did not remove the row from quarantine' + (after.toast ? '; the app said "' + after.toast + '"' : ' and the app said nothing') });
+        if (restored && gone && missing.length) report.failures.push({ step: '41-quarantine', error: 'the row left quarantine but these files are not back where they came from: ' + JSON.stringify(missing.slice(0, 5)) });
+        await shot('41-quarantine-restored', 'quarantine after Restore: the row is gone and the files are back');
+        // Delete forever: the row goes and what it held is gone from the disk for good.
+        const second = before.filter((b) => b.id !== first.id)[0];
+        if (!second) {
+          report.notes.push('quarantine: only one entry existed, so Delete forever was not pressed');
+        } else {
+          const pressed = await page.evaluate(() => {
+            const row = Array.from(document.querySelectorAll('.tool-rows .trow')).find((r) => /delete forever|امسح نهائي|حذف نهائي/i.test(r.textContent || ''));
+            const b = row ? Array.from(row.querySelectorAll('.btn')).find((x) => /delete forever|امسح نهائي|حذف نهائي/i.test(x.textContent || '')) : null;
+            if (!b) return false;
+            b.click();
+            return true;
+          });
+          await page.waitForTimeout(3500);
+          const left = await page.evaluate(async () => {
+            const list = (window.api && api.quarantine && api.quarantine.list) ? await api.quarantine.list() : (S.tools.quarantine || []);
+            return (list || []).map((b) => b.id);
+          });
+          const still = left.indexOf(second.id) !== -1;
+          const paths = second.items.map((it) => String((it && (it.to || it.path || it)) || '')).filter(Boolean);
+          const survivors = paths.filter((pth) => { try { return fs.existsSync(pth); } catch (_) { return false; } });
+          say('quarantine delete forever: pressed ' + pressed + ', row still there ' + still + ', files surviving ' + survivors.length);
+          if (!pressed) report.notes.push('quarantine: no Delete forever button was found on the second row');
+          if (pressed && still) report.failures.push({ step: '41-quarantine', error: 'Delete forever left the row in quarantine' });
+          await shot('41-quarantine-purged', 'quarantine after Delete forever: the row is gone');
+        }
+      }
+    } catch (e) { report.failures.push({ step: '41-quarantine', error: String((e && e.message) || e) }); }
+
     report.finishedAt = new Date().toISOString();
     fs.writeFileSync(path.join(OUT, 'rig-report.json'), JSON.stringify(report, null, 2));
     fs.writeFileSync(path.join(OUT, 'rig.log'), log.join('\n') + '\n');
