@@ -952,7 +952,7 @@ async function main() {
       // with the two choices, and this frame is that page.
       try {
         const strip = await page.evaluate(() => {
-          const s0 = document.querySelector('.protect-strip');
+          const s0 = document.querySelector('.decide-card');
           if (!s0) return null;
           return { text: (s0.textContent || '').trim().slice(0, 300), buttons: Array.from(s0.querySelectorAll('.btn')).map((b) => (b.textContent || '').trim()), off: s0.dataset.protection || '' };
         }).catch(() => null);
@@ -1720,15 +1720,15 @@ async function main() {
       // one pass, and put it back if the timer got in between.
       const setGuard = async (state) => page.evaluate((st) => {
         if (window.__rigGuard) window.__rigGuard(st);
-        const b = document.getElementById('banner');
-        return { hidden: !b || b.hidden, text: b ? (b.textContent || '').trim() : '' };
+        const b = document.getElementById('guardline');
+        return { hidden: !b || b.hidden, text: b ? (b.textContent || '').trim() : '', state: b && b.querySelector('.dot') ? b.querySelector('.dot').dataset.state : '' };
       }, state);
       let active = await setGuard('active');
       for (let i = 0; i < 6 && (active.hidden || !active.text); i++) {
         await page.waitForTimeout(120);
         active = await setGuard('active');
       }
-      if (active.hidden || !active.text) report.failures.push({ step: '27-guard-active', error: 'the banner did not show the anti-cheat state' });
+      if (active.hidden || !active.text) report.failures.push({ step: '27-guard-active', error: 'the window did not show the anti-cheat state as a status line' });
       await shot('27-guard-active', 'the anti-cheat state up front, before anything is pressed: the game is open, so POOF stands down for process stops and Riot files only');
       let loaded = await setGuard('loaded');
       for (let i = 0; i < 6 && (loaded.hidden || !loaded.text); i++) {

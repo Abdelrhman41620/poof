@@ -1454,6 +1454,30 @@ function paintSweepList() {
   }
 }
 
+/* The phrase a row carries: the headline fact, short enough to scan down a column. The full
+ * sentence is still there, in the row's tooltip and in the review dialog - a list of nine items
+ * cannot be nine sentences wide. */
+function shortReason(it) {
+  const r = it.i18n;
+  if (!r) return String(it.reason || '').split(' · ')[0];
+  switch (r.k) {
+    case 'cache': return t('cache') + ' · ' + count(r.files, 'files');
+    case 'installer': return t('installer') + ' · ' + ago(r.ms);
+    case 'empty': return t('empty folder') + ' · ' + ago(r.ms);
+    case 'orphan': return t('no program owns it') + ' · ' + ago(r.ms);
+    case 'registry': return t('points at a path that is gone');
+    case 'vendor-orphan': return t('no uninstall entry, folder gone');
+    case 'vendor-husk': return t('empty key, no folder');
+    case 'driver-orphan': return t('no installed driver uses it');
+    case 'provider-orphan': return t('names a file that is gone');
+    case 'package-orphan': return t('folder is not on the disk');
+    case 'startup': return t('starts a file that is gone');
+    case 'service-orphan': return t('runs a file that is gone');
+    case 'task-orphan': return t('runs a file that is gone');
+    default: return String(it.reason || '').split(' · ')[0];
+  }
+}
+
 /* The reason a person reads, in the language they picked. The scanner hands over the
  * pieces (kind, age, file count) and the sentence is built here, never in the scanner. */
 function ago(ms) {
