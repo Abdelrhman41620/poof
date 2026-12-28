@@ -199,19 +199,38 @@ ipcMain.handle('win:toggle-max', async () => {
 ipcMain.handle('win:close', async () => { if (win) win.close(); return { ok: !!win }; });
 ipcMain.handle('win:state', async () => ({ maximized: !!(win && win.isMaximized()) }));
 
-async function iconFor(p) {
-  if (!p) return null;
-  const clean = String(p).replace(/^"|"$/g, '').replace(/,\s*-?\d+\s*$/, '').trim();
-  if (!clean) return null;
-  if (iconCache.has(clean)) return iconCache.get(clean);
+async function iconFor(input) {
+  const req = typeof input === 'string' ? { path: input } : (input || {});
+  const clean = String(req.path || '').replace(/^"|"$/g, '').replace(/,\s*-?\d+\s*$/, '').trim();
+  const key = clean || (String(req.location || '') + '|' + String(req.name || ''));
+  if (!key) return null;
+  if (iconCache.has(key)) return iconCache.get(key);
+  // Where to look, in order: the icon the uninstall entry names, then a program inside the
+  // install folder - preferring the one whose name looks like the program's. A record that
+  // points at an icon path that no longer exists is common, and a letter tile is not the answer.
+  const candidates = [];
+  if (clean && fs.existsSync(clean)) candidates.push(clean);
+  const loc = String(req.location || '').trim();
+  if (loc && fs.existsSync(loc)) {
+    const norm = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const want = norm(req.name).slice(0, 6);
+    let exes = [];
+    try { exes = fs.readdirSync(loc).filter((f) => /\.exe$/i.test(f)); } catch (_) { exes = []; }
+    exes.sort((a, b) => {
+      const sa = want && norm(a).includes(want) ? 0 : 1;
+      const sb = want && norm(b).includes(want) ? 0 : 1;
+      return sa - sb;
+    });
+    for (const f of exes.slice(0, 3)) candidates.push(path.join(loc, f));
+  }
   let url = null;
-  try {
-    if (fs.existsSync(clean)) {
-      const img = await app.getFileIcon(clean, { size: 'large' });
-      if (img && !img.isEmpty()) url = img.toDataURL();
-    }
-  } catch (_) {}
-  iconCache.set(clean, url);
+  for (const c of candidates) {
+    try {
+      const img = await app.getFileIcon(c, { size: 'large' });
+      if (img && !img.isEmpty()) { url = img.toDataURL(); break; }
+    } catch (_) {}
+  }
+  iconCache.set(key, url);
   return url;
 }
 

@@ -228,7 +228,14 @@ body { display: flex; flex-direction: column; overflow: hidden; }
   animation: rise 0.32s var(--ease) both;
 }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+/* Rows painted while the list is being scrolled do not animate: the list is not arriving, it is
+   moving under the wheel. */
+.no-rise .row { animation: none !important; }
 .row:hover { background: rgba(255, 255, 255, 0.045); }
+.ico.plain { background: rgba(255, 255, 255, 0.045) !important; border: 1px solid rgba(255,255,255,0.08); }
+.ico.plain svg { width: 15px; height: 15px; stroke: var(--dim); }
+.ico img { width: 22px; height: 22px; object-fit: contain; }
+
 .row.sel {
   background: linear-gradient(90deg, rgba(255, 181, 155, 0.14), rgba(255, 181, 155, 0.02));
   box-shadow: inset 2px 0 0 var(--peach-a);

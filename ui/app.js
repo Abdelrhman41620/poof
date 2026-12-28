@@ -352,11 +352,16 @@ function renderLibrary(main) {
   main.appendChild(rows);
 
   // Only the rows in view exist in the DOM. 300 programs, ~15 nodes.
+  // The first paint is the list arriving; every later one is the list scrolling. Rows that
+  // animate in on every scroll repaint are what he saw as "it refreshes and jumps back".
+  let painted = false;
   const paint = () => {
     const top = rows.scrollTop;
     const height = rows.clientHeight || 600;
     const start = Math.max(0, Math.floor(top / ROW_H) - 4);
     const end = Math.min(items.length, Math.ceil((top + height) / ROW_H) + 4);
+    spacer.classList.toggle('no-rise', painted);
+    painted = true;
     spacer.textContent = '';
     for (let i = start; i < end; i++) {
       const r = appRow(items[i], i);
@@ -393,23 +398,30 @@ function appRow(app, i) {
   const nm = el('div', 'nm');
   nm.appendChild(pick);
   const ic = el('div', 'ico');
-  ic.style.background = tile(i);
-  ic.textContent = initials(app.name);
+  // The program's own icon, out of its exe or the icon its uninstall entry names. Where there is
+  // genuinely none, one consistent mark in the app's palette - not a coloured letter, which reads
+  // as a row nobody finished.
+  const plain = () => { ic.classList.add('plain'); ic.textContent = ''; ic.appendChild(icon('i-app')); };
   if (app.iconUrl) {
-    ic.textContent = '';
     const img = el('img');
     img.src = app.iconUrl;
     ic.appendChild(img);
-  } else if (!app.iconTried && app.icon) {
-    app.iconTried = true;
-    api.apps.icon(app.icon).then((url) => {
-      if (!url) return;
-      app.iconUrl = url;
-      ic.textContent = '';
-      const img = el('img');
-      img.src = url;
-      ic.appendChild(img);
-    });
+  } else {
+    plain();
+    if (!app.iconTried) {
+      app.iconTried = true;
+      const ask = { path: app.icon || '', location: app.installLocation || '', name: app.name || '' };
+      const p = (api && api.apps && api.apps.icon) ? api.apps.icon(ask) : Promise.resolve(null);
+      p.then((url) => {
+        if (!url) return;
+        app.iconUrl = url;
+        ic.classList.remove('plain');
+        ic.textContent = '';
+        const img = el('img');
+        img.src = url;
+        ic.appendChild(img);
+      }).catch(() => {});
+    }
   }
   nm.appendChild(ic);
   // Names, publishers and versions are Latin text whatever the interface language is. In a
