@@ -2525,13 +2525,6 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
 /* Rig doors for two states a clean runner cannot produce on demand: the anti-cheat banner, and a
  * sweep result that kept its app rows. Present only for the rig or a demo page. */
 if ((api && api.rig) || (typeof location !== 'undefined' && String(location.search).indexOf('demo=') !== -1)) {
-  window.__rigGuard = (state) => {
-    S.guard = state === 'active' ? { active: true, loaded: true, running: true }
-      : state === 'loaded' ? { active: false, loaded: true, running: false }
-        : {};
-    renderBanner();
-    return true;
-  };
   window.__rigClose = () => {
     closeModal();
     return !document.querySelector('#scrim.on');
@@ -3896,20 +3889,16 @@ async function loadApps(force) {
  * the title bar: full width of its column, wraps in both languages, never over the window
  * controls. The title bar only ever holds short labels. */
 function renderBanner() {
-  renderGuardLine();
   const box = document.getElementById('banner');
   if (!box) return;
   box.innerHTML = '';
-  // The anti-cheat state is not an alarm: it is a status, and it is drawn as one line in the
-  // app's own card language (renderGuardLine), not as an amber bar across the window.
-  const guardLine = '';
   // A restart POOF is the reason for: files it had to leave for Windows to delete. The control
   // lives where the reason is, not two screens away on a page he would have to know about.
   const restartCount = Number(S.restartCount || 0);
   // Nothing about rights is said until Windows has answered: a warning that flickers away in the
   // first second is worse than a moment of silence.
   if (!S.adminKnown && !restartCount) { box.hidden = true; return; }
-  if (S.admin && !guardLine && !restartCount) { box.hidden = true; return; }
+  if (S.admin && !restartCount) { box.hidden = true; return; }
   box.hidden = false;
   const icon0 = icon('i-warn');
   box.appendChild(icon0);
@@ -3918,11 +3907,10 @@ function renderBanner() {
     txt.appendChild(el('b', '', count(restartCount, 'items') + ' ' + t('are waiting for a restart: Windows deletes them when it starts again.')));
   }
   if (S.admin) {
-    if (guardLine) txt.appendChild(el('b', '', guardLine));
+    // Nothing to say: the box only exists for a restart that is waiting.
   } else {
     // One statement: what is true, and what it costs him. The pill says the rest.
     txt.appendChild(el('b', '', t('POOF is running without administrator rights, so nothing that needs them can be removed: no program, nothing under Program Files, no service or scheduled task, and the restart will not go through. Press the button and POOF comes back with the rights it needs.')));
-    if (guardLine) txt.appendChild(el('div', '', guardLine));
   }
   box.appendChild(txt);
   if (restartCount) {
@@ -3955,43 +3943,10 @@ function renderBanner() {
   }
 }
 
-/* The anti-cheat state in his words: what is true now, and what it changes. */
-function guardSentence(g) {
-  if (!g) return '';
-  if (g.active) {
-    return t('Valorant or the Riot client is open. POOF will not stop processes or touch Riot\'s own files until it is closed; everything else still works.');
-  }
-  if (g.loaded) return t('Vanguard is installed on this machine, but the game is not open, so POOF is not standing down.');
-  return '';
-}
-
-/* The anti-cheat state, said quietly: one line, the app's own surface, a small dot that says
- * something is being held, and no colour that reads as an alarm. It is a status, not a warning. */
-function renderGuardLine() {
-  const box = document.getElementById('guardline');
-  if (!box) return;
-  const g = S.guard || {};
-  const line = (g.active || g.loaded) ? guardSentence(g) : '';
-  if (!line) { box.hidden = true; box.innerHTML = ''; return; }
-  box.hidden = false;
-  box.innerHTML = '';
-  const dot = el('span', 'dot');
-  dot.dataset.state = g.active ? 'holding' : 'idle';
-  box.appendChild(dot);
-  box.appendChild(el('span', 'txt', line));
-}
-
-/* Read the guard once at start, and again when the view changes, so the banner is the truth of
- * this moment rather than of the moment the window opened. */
-async function refreshGuard() {
-  if (!api || !api.guard) return;
-  try {
-    const g = await api.guard.check(false);
-    const was = JSON.stringify(S.guard || {});
-    S.guard = g || {};
-    if (JSON.stringify(S.guard) !== was) renderBanner();
-  } catch (_) {}
-}
+/* The anti-cheat state is not drawn as a standing strip any more: a permanent line about a game
+ * he did not ask about reads as clutter. The fact still exists where it matters - an action that
+ * cannot run while the game is open is refused by the engine with the guard's own sentence, and
+ * that sentence is what the dialog for that action shows. */
 
 function setAdmin(ok) {
   S.admin = ok;
@@ -4021,7 +3976,7 @@ function showWhatsNew(version) {
   box.hidden = false;
   const txt = el('div', 'txt');
   txt.appendChild(el('b', '', t('POOF {v}', { v: version })));
-  txt.appendChild(el('span', '', t('Updates install through the installer\'s own window now: Next, Update, Finish, and it starts the new version itself. The update that could leave POOF unable to start is gone. The window still opens on the welcome screen the first time it runs, screens still arrive instead of snapping, and the Finished screen counts the rows under it.')));;
+  txt.appendChild(el('span', '', t('The line that used to sit in the window about Valorant or the Riot client is gone: if something you ask for cannot run while the game is open, POOF says so in that action\'s own window, at the moment you ask. The window also opens to the size of your screen now, never taller or wider than the desktop, and the rail scrolls so the bottom of it is always reachable on a small laptop.')));;
   box.appendChild(txt);
   const ok = el('button', 'btn primary');
   ok.id = 'whatsnewOk';
@@ -4052,8 +4007,6 @@ async function boot() {
   }
   const a = api.admin ? await api.admin.check(true) : { isAdmin: true };
   setAdmin(!!a.isAdmin);
-  refreshGuard();
-  setInterval(refreshGuard, 20000);
   // A queue left by an earlier run is the reason a restart is offered at all: ask Windows once
   // at start, so the control is there before he has to go looking for the page.
   if (api.tools && api.tools.pending) {

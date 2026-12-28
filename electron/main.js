@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, Tray, Menu, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Tray, Menu, dialog, screen } = require('electron');
 // The selftest is a headless run of the app's own checks. It must not depend on a GPU process: an
 // elevated run on a machine with no usable GPU died with "GPU process isn't usable. Goodbye." before
 // it could write a single result, which then read as "the new version does not start".
@@ -154,11 +154,22 @@ let win = null;
 const iconCache = new Map();
 
 function createWindow() {
+  // The window is never bigger than the screen it opens on. It used to ask for 1200x800 whatever
+  // the display was, so on a laptop with the taskbar and 125% scaling it opened taller than the
+  // desktop and its bottom - Settings and the line under it - was off the screen with no way to
+  // reach it. workAreaSize is already in the same units the window is measured in, and it already
+  // has the taskbar taken out, so scaling needs no arithmetic here.
+  const area = (screen && screen.getPrimaryDisplay ? screen.getPrimaryDisplay().workAreaSize : null) || { width: 1200, height: 800 };
+  const width = Math.max(760, Math.min(1200, area.width));
+  const height = Math.max(520, Math.min(800, area.height));
   win = new BrowserWindow({
-    width: 1200,
-    height: 800,
-    minWidth: 960,
-    minHeight: 640,
+    width,
+    height,
+    // The smallest the layout can take, and never larger than the display: on a short screen the
+    // minimum has to come down with it or he could not resize the window to fit at all.
+    minWidth: Math.min(960, area.width),
+    minHeight: Math.min(600, area.height),
+    center: true,
     show: false,
     backgroundColor: '#0f1115',
     autoHideMenuBar: true,
@@ -176,6 +187,26 @@ function createWindow() {
     }
   });
   win.setMenu(null);
+  // A display change - unplugging a monitor, changing scaling - moves the working area under a
+  // window that is already open: it is brought back inside it rather than left hanging off.
+  const fitToDisplay = () => {
+    if (!win || win.isDestroyed() || win.isMaximized() || win.isFullScreen()) return;
+    try {
+      const a = screen.getDisplayMatching(win.getBounds()).workArea;
+      const b = win.getBounds();
+      const w = Math.min(b.width, a.width);
+      const h = Math.min(b.height, a.height);
+      if (w !== b.width || h !== b.height) win.setSize(w, h);
+      const nb = win.getBounds();
+      const x = Math.min(Math.max(nb.x, a.x), a.x + a.width - nb.width);
+      const y = Math.min(Math.max(nb.y, a.y), a.y + a.height - nb.height);
+      if (x !== nb.x || y !== nb.y) win.setPosition(x, y);
+    } catch (_) {}
+  };
+  if (screen && screen.on) {
+    screen.on('display-metrics-changed', fitToDisplay);
+    screen.on('display-removed', fitToDisplay);
+  }
   win.loadFile(path.join(__dirname, '..', 'ui', 'index.html'));
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => { win = null; });

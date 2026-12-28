@@ -180,6 +180,12 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 
 /* ---------- rail ---------- */
 .rail { padding: 16px 12px; gap: 2px; }
+/* A short window must not put the bottom of the rail out of reach: the rail scrolls on its own,
+   so Settings and the version line can always be brought into view. */
+.rail { overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.28) rgba(255,255,255,0.07); }
+.rail::-webkit-scrollbar { width: 8px; }
+.rail::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 99px; }
+.rail::-webkit-scrollbar-track { background: transparent; }
 .rail h6 {
   font-size: 9.5px; letter-spacing: 0.17em; text-transform: uppercase;
   color: var(--dim); font-weight: 700; margin: 14px 0 7px 12px;
@@ -755,26 +761,6 @@ img, svg { -webkit-user-drag: none; }
   color: #bcd9f7;
 }
 .banner.whatsnew .txt span { color: #a9c6e2; }
-
-/* The anti-cheat state: a status line in the app's own surface, not a warning bar. Quiet on
-   purpose - it is true for as long as a game is open, and it says what POOF is holding. */
-.status-line {
-  display: flex; align-items: center; gap: 10px;
-  margin: 0 18px 10px; padding: 9px 13px;
-  border-radius: var(--r-md);
-  border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--muted);
-  font-size: 12px; line-height: 1.5;
-}
-.status-line[hidden] { display: none; }
-.status-line .txt { flex: 1 1 auto; min-width: 0; }
-.status-line .dot {
-  width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%;
-  background: var(--peach-a);
-  box-shadow: 0 0 0 3px rgba(255, 181, 155, 0.12);
-}
-.status-line .dot[data-state="idle"] { background: var(--dim); box-shadow: none; }
 
 /* The second net, said on the sweep page before he presses: a card in the same family as the
    rest of the app. A decision, so the buttons are the app's buttons, side by side. */

@@ -2158,33 +2158,119 @@ async function main() {
       await modalGone();
     }
 
-    // The anti-cheat state, said in the window before anything is pressed. Both states: the game
-    // open (standing down) and merely installed (not standing down).
+    // The anti-cheat state used to be a standing strip in the window. It is not drawn any more:
+    // the fact only appears when an action is refused because of it, in that action's own dialog.
+    // What is checked here is that nothing stands in the window about it on a machine where the
+    // guard is not active - no line, no dot, no reserved space.
     try {
-      // The window re-reads the guard on its own timer, and on this machine that read answers
-      // "no Vanguard", which would wipe the state before the photograph. Set it and read it in
-      // one pass, and put it back if the timer got in between.
-      const setGuard = async (state) => page.evaluate((st) => {
-        if (window.__rigGuard) window.__rigGuard(st);
-        const b = document.getElementById('guardline');
-        return { hidden: !b || b.hidden, text: b ? (b.textContent || '').trim() : '', state: b && b.querySelector('.dot') ? b.querySelector('.dot').dataset.state : '' };
-      }, state);
-      let active = await setGuard('active');
-      for (let i = 0; i < 6 && (active.hidden || !active.text); i++) {
-        await page.waitForTimeout(120);
-        active = await setGuard('active');
+      const strip = await page.evaluate(() => {
+        // The list itself can hold Riot Vanguard as a program, so this reads the window's own
+        // furniture - the banner and any status strip - not the content of the page.
+        const box = document.getElementById('guardline') || document.querySelector('.status-line');
+        const banner = document.getElementById('banner');
+        const words = banner && !banner.hidden ? /Valorant|Riot client|Vanguard/i.test(banner.textContent || '') : false;
+        return { box: !!box, words, banner: banner ? (banner.textContent || '').trim().slice(0, 80) : '' };
+      });
+      say('guard strip: ' + JSON.stringify(strip));
+      if (strip.box) report.failures.push({ step: '27-guard-strip', error: 'the anti-cheat strip is still in the window' });
+      if (strip.words) report.failures.push({ step: '27-guard-strip', error: 'the window still talks about the anti-cheat state while nothing is blocked by it' });
+      await shot('27-guard-strip-gone', 'the window with nothing said about the anti-cheat state: it only appears when an action is refused');
+    } catch (e) { report.failures.push({ step: '27-guard-strip', error: String((e && e.message) || e) }); }
+
+    // The window has to fit the screen it opens on, and nothing may sit below the visible edge
+    // with no way to reach it. He photographed a window taller than his display, with Settings
+    // off the bottom. This reads the real window at more than one size, including a small laptop,
+    // and photographs the bottom of each.
+    try {
+      const resize = async (w, h) => {
+        await app.evaluate(async ({ BrowserWindow }, size) => {
+          const win = BrowserWindow.getAllWindows()[0];
+          if (!win) return;
+          win.unmaximize();
+          win.setSize(size.w, size.h);
+          win.center();
+        }, { w, h });
+        await page.waitForTimeout(500);
+      };
+      const geom = () => page.evaluate(() => {
+        const de = document.documentElement;
+        const main = document.getElementById('main');
+        const rail = document.getElementById('rail');
+        const navs = Array.from(document.querySelectorAll('.rail .nav'));
+        const settings = navs.find((n) => /settings|الإعدادات/i.test(n.textContent || '')) || navs[navs.length - 1] || null;
+        const r = settings ? settings.getBoundingClientRect() : null;
+        return {
+          inner: { w: window.innerWidth, h: window.innerHeight },
+          page: { scrollH: de.scrollHeight, clientH: de.clientHeight, scrollW: de.scrollWidth, clientW: de.clientWidth },
+          mainBottom: main ? Math.round(main.getBoundingClientRect().bottom) : null,
+          rail: rail ? { scrollH: rail.scrollHeight, clientH: rail.clientHeight, canScroll: rail.scrollHeight > rail.clientHeight + 1 } : null,
+          settings: r ? { top: Math.round(r.top), bottom: Math.round(r.bottom) } : null
+        };
+      });
+
+      // What the app asks for when it opens, against the screen it opened on.
+      const opened = await app.evaluate(async ({ BrowserWindow, screen }) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        const a = screen.getPrimaryDisplay().workAreaSize;
+        const size = win ? win.getSize() : [0, 0];
+        return { workArea: a, size, min: win ? win.getMinimumSize() : [0, 0] };
+      });
+      say('window on open: ' + JSON.stringify(opened));
+      if (opened.size[0] > opened.workArea.width || opened.size[1] > opened.workArea.height) {
+        report.failures.push({ step: '35-window-size', error: 'the window opened larger than the screen: ' + JSON.stringify(opened) });
       }
-      if (active.hidden || !active.text) report.failures.push({ step: '27-guard-active', error: 'the window did not show the anti-cheat state as a status line' });
-      await shot('27-guard-active', 'the anti-cheat state up front, before anything is pressed: the game is open, so POOF stands down for process stops and Riot files only');
-      let loaded = await setGuard('loaded');
-      for (let i = 0; i < 6 && (loaded.hidden || !loaded.text); i++) {
-        await page.waitForTimeout(120);
-        loaded = await setGuard('loaded');
+      if (opened.min[0] > opened.workArea.width || opened.min[1] > opened.workArea.height) {
+        report.failures.push({ step: '35-window-size', error: 'the window cannot be made to fit the screen: its minimum is ' + JSON.stringify(opened.min) + ' on a ' + JSON.stringify(opened.workArea) + ' work area' });
       }
-      await shot('27b-guard-loaded', 'the same machine with the game closed: Vanguard is installed and loaded, and POOF is not standing down');
-      await page.evaluate(() => window.__rigGuard && window.__rigGuard(''));
-      await page.waitForTimeout(300);
-    } catch (e) { report.failures.push({ step: '27-guard-active', error: String((e && e.message) || e) }); }
+
+      await view('library:all');
+      await page.waitForTimeout(600);
+      for (const [w, h] of [[1366, 768], [1024, 600], [1280, 800]]) {
+        await resize(w, h);
+        const g = await geom();
+        say('window ' + w + 'x' + h + ': ' + JSON.stringify(g));
+        // The page itself must not overflow: the panels scroll, the window does not.
+        if (g.page.scrollH > g.inner.h + 2) report.failures.push({ step: '35-window-size', error: 'at ' + w + 'x' + h + ' the page is taller than the window: ' + JSON.stringify(g.page) });
+        if (g.mainBottom !== null && g.mainBottom > g.inner.h + 1) report.failures.push({ step: '35-window-size', error: 'at ' + w + 'x' + h + ' the content runs past the bottom edge: main ends at ' + g.mainBottom + ' of ' + g.inner.h });
+        if (!g.settings) report.failures.push({ step: '35-window-size', error: 'at ' + w + 'x' + h + ' the rail has no Settings entry to reach' });
+        else if (g.settings.bottom > g.inner.h) {
+          // Off screen is allowed only if the rail can be scrolled to it.
+          if (!g.rail || !g.rail.canScroll) report.failures.push({ step: '35-window-size', error: 'at ' + w + 'x' + h + ' Settings sits below the window and the rail cannot scroll: ' + JSON.stringify(g) });
+        }
+        await shot('35-window-' + w + 'x' + h, 'the window at ' + w + 'x' + h + ': the whole app fits, and nothing is cut off at the bottom',
+          () => document.documentElement.scrollHeight <= window.innerHeight + 2);
+        // The bottom of the rail, brought into view, has to be fully readable.
+        const reached = await page.evaluate(() => {
+          const rail = document.getElementById('rail');
+          if (!rail) return null;
+          rail.scrollTop = rail.scrollHeight;
+          const navs = Array.from(document.querySelectorAll('.rail .nav'));
+          const settings = navs.find((n) => /settings|الإعدادات/i.test(n.textContent || '')) || navs[navs.length - 1];
+          if (!settings) return null;
+          const r = settings.getBoundingClientRect();
+          return { top: Math.round(r.top), bottom: Math.round(r.bottom), innerH: window.innerHeight, visible: r.bottom <= window.innerHeight + 1 && r.top >= -1 };
+        });
+        say('window ' + w + 'x' + h + ', rail scrolled to the end: ' + JSON.stringify(reached));
+        if (reached && !reached.visible) report.failures.push({ step: '35-window-size', error: 'at ' + w + 'x' + h + ' the bottom of the rail cannot be brought into view: ' + JSON.stringify(reached) });
+        await shot('35-window-' + w + 'x' + h + '-rail-end', 'the bottom of the rail at ' + w + 'x' + h + ': Settings and the version line are on screen',
+          () => { const rail = document.getElementById('rail'); if (rail) rail.scrollTop = rail.scrollHeight; return true; });
+        await page.waitForTimeout(200);
+      }
+
+      // Smaller than the layout can take: the window refuses rather than clipping the app.
+      await resize(760, 420);
+      const small = await app.evaluate(async ({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        return win ? { size: win.getSize(), min: win.getMinimumSize() } : null;
+      });
+      say('window asked for 760x420: ' + JSON.stringify(small));
+      if (small && (small.size[0] < small.min[0] - 1 || small.size[1] < small.min[1] - 1)) {
+        report.failures.push({ step: '35-window-size', error: 'the window went below the layout minimum: ' + JSON.stringify(small) });
+      }
+      const afterSmall = await geom();
+      if (afterSmall.page.scrollH > afterSmall.inner.h + 2) report.failures.push({ step: '35-window-size', error: 'after asking for a window too small to hold the app, the page overflows: ' + JSON.stringify(afterSmall) });
+      await resize(1280, 800);
+    } catch (e) { report.failures.push({ step: '35-window-size', error: String((e && e.message) || e) }); }
 
     // A sweep result that kept its app rows and offers the way to the removal that can do it.
     try {
@@ -2299,7 +2385,7 @@ async function main() {
   } finally {
     // Demo states get their own instance. Navigating the real window away from the app can end
     // the app, and that must not cost us the real screenshots.
-    for (const [demo, name] of [['noadmin', '90-demo-no-admin'], ['review', '91-demo-review'], ['running', '92-demo-running'], ['ar-running', '95-demo-arabic-running'], ['stopped', '96-demo-stopped'], ['pending', '93-demo-pending'], ['ar-sweep', '94-demo-arabic-sweep'], ['guard', '97-demo-quiet-guard'], ['ar-guard', '98-demo-arabic-quiet-guard']]) {
+    for (const [demo, name] of [['noadmin', '90-demo-no-admin'], ['review', '91-demo-review'], ['running', '92-demo-running'], ['ar-running', '95-demo-arabic-running'], ['stopped', '96-demo-stopped'], ['pending', '93-demo-pending'], ['ar-sweep', '94-demo-arabic-sweep']]) {
       let ok = false;
       for (let attempt = 0; attempt < 2 && !ok; attempt++) {
         let demoApp = null;

@@ -301,6 +301,7 @@ window.POOF_AR = {
   'Updates': 'التحديثات',
   'Check for updates': 'ابحث عن تحديث',
   'Install': 'ثبّت',
+  'The line that used to sit in the window about Valorant or the Riot client is gone: if something you ask for cannot run while the game is open, POOF says so in that action\'s own window, at the moment you ask. The window also opens to the size of your screen now, never taller or wider than the desktop, and the rail scrolls so the bottom of it is always reachable on a small laptop.': 'السطر اللي كان قاعد في الشباك عن Valorant أو عميل Riot اتشال. لو حاجة طلبتها مش بتقدر تشتغل واللعبة مفتوحة، POOF بيقولك في شباك الحاجة نفسها، في اللحظة اللي بتطلبها - ومفيش أي حاجة عنه بتظهر باقي الوقت.',
   'Updates install through the installer\'s own window now: Next, Update, Finish, and it starts the new version itself. The update that could leave POOF unable to start is gone. The window still opens on the welcome screen the first time it runs, screens still arrive instead of snapping, and the Finished screen counts the rows under it.': 'التحديثات بتتثبّت من شباك المثبّت نفسه دلوقتي: التالي، تحديث، إنهاء، وهو بيفتح النسخة الجديدة لوحده. التحديث اللي كان ممكن يخلّي POOF مش قادر يفتح اتشال. الشباك لسه بيفتح على شاشة الترحيب أول مرة بس، والشاشات لسه بتيجي بحركة بدل ما تظهر فجأة، وشاشة الخلاص بيعد الصفوف اللي تحتها.',
   'Try the download again': 'جرّب التنزيل تاني',
   'Downloading the installer. Then its own window opens: Next, Update, Finish, and it starts the new version.': 'بينزّل المثبّت. بعد كده هيفتح شباكه: التالي، تحديث، إنهاء، وهو يفتح النسخة الجديدة.',
