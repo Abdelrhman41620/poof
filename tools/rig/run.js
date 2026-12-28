@@ -1909,6 +1909,17 @@ async function main() {
       await page.waitForTimeout(4000);
       const gone = !fs.existsSync(target);
       say('browse delete: ' + JSON.stringify({ pressedDel, gone }));
+      // Whatever happened, the dialog is closed here: leaving it open puts it in front of every
+      // frame after this one, which is exactly what happened once.
+      for (let i = 0; i < 6; i++) {
+        const stillOn = await page.evaluate(() => !!(document.getElementById('scrim') && document.getElementById('scrim').classList.contains('on')));
+        if (!stillOn) break;
+        await page.evaluate(() => {
+          const b = Array.from(document.querySelectorAll('#mFoot .btn, #mClose')).find((x) => /close|cancel|done|cancel|إغلاق|إلغاء|تم/i.test(x.textContent || ''));
+          if (b) b.click();
+        });
+        await page.waitForTimeout(400);
+      }
       if (arrived && !pressedDel) report.failures.push({ step: '22b-browse', error: 'the dialog listing the chosen file had no removal button' });
       else if (arrived && !gone) report.failures.push({ step: '22b-browse', error: 'the file chosen through the picker was still on the disk after the removal' });
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
@@ -3342,6 +3353,24 @@ async function main() {
         label: ((r.querySelector('.txt b') || {}).textContent || '').trim(),
         buttons: Array.from(r.querySelectorAll('.btn')).map((b) => (b.textContent || '').trim())
       })));
+      const rowInfo = () => page.evaluate(() => {
+        const row = document.querySelector('.tool-rows .trow');
+        if (!row) return null;
+        const small = ((row.querySelector('.txt small') || {}).textContent || '').trim();
+        return { id: small.split('·')[0].trim(), label: ((row.querySelector('.txt b') || {}).textContent || '').trim(), count: document.querySelectorAll('.tool-rows .trow').length };
+      });
+      const entryById = (id) => page.evaluate(async (x) => {
+        const list = (window.api && api.quarantine && api.quarantine.list) ? await api.quarantine.list() : (S.tools.quarantine || []);
+        const hit = (list || []).find((b) => String(b.id) === String(x));
+        return hit ? { id: hit.id, items: (hit.items || []).slice(0, 40) } : null;
+      }, id);
+      const pressFirst = (re) => page.evaluate((src) => {
+        const row = document.querySelector('.tool-rows .trow');
+        const b = row ? Array.from(row.querySelectorAll('.btn')).find((x) => new RegExp(src, 'i').test(x.textContent || '')) : null;
+        if (!b) return false;
+        b.click();
+        return true;
+      }, re.source || String(re));
       const entryFor = (label) => page.evaluate(async (l) => {
         const list = (window.api && api.quarantine && api.quarantine.list) ? await api.quarantine.list() : (S.tools.quarantine || []);
         const hit = (list || []).find((b) => String(b.label || b.id).trim() === l);
@@ -3363,38 +3392,38 @@ async function main() {
       if (!rows0.length) {
         report.notes.push('quarantine: nothing was in the store on this runner, so Restore and Delete forever were not pressed');
       } else {
-        // 1. Restore, on the row that is first on screen.
-        const firstLabel = rows0[0].label;
-        const firstEntry = await entryFor(firstLabel);
-        const paths = ((firstEntry && firstEntry.items) || []).map((it) => String((it && (it.from || it.path || it)) || '')).filter(Boolean);
-        const pressed = await pressOn(firstLabel, /restore|استرجاع|رجّع/);
+        // 1. Restore the first row. Its batch id is read from the row itself: every batch on this
+        // machine is called "Sweep", so a label identifies nothing.
+        const info0 = await rowInfo();
+        const entry0 = info0 ? await entryById(info0.id) : null;
+        const paths = ((entry0 && entry0.items) || []).map((it) => String((it && (it.from || it.path || it)) || '')).filter(Boolean);
+        const pressed = await pressFirst(/restore|استرجاع|رجّع/);
         await page.waitForTimeout(4000);
         const back = paths.map((p0) => { try { return { path: p0, there: fs.existsSync(p0) }; } catch (_) { return { path: p0, there: false }; } });
         const missing = back.filter((x) => !x.there).map((x) => x.path);
-        const rows1 = (await rowsNow()).map((r) => r.label);
+        const afterRestore = await rowInfo();
         const toast = await page.evaluate(() => { const t2 = document.querySelector('.toast'); return t2 ? (t2.textContent || '').trim().slice(0, 100) : ''; });
-        say('quarantine restore: pressed ' + pressed + ', row "' + firstLabel + '" still listed ' + (rows1.indexOf(firstLabel) !== -1) + ', files back ' + JSON.stringify(back.slice(0, 6)) + ', toast "' + toast + '"');
-        if (!pressed) report.failures.push({ step: '41-quarantine', error: 'the row "' + firstLabel + '" carried no Restore button to press' });
+        say('quarantine restore: pressed ' + pressed + ' on batch ' + JSON.stringify(info0) + ', rows now ' + (afterRestore ? afterRestore.count : 0) + ', files back ' + JSON.stringify(back.slice(0, 6)) + ', toast "' + toast + '"');
+        if (!pressed) report.failures.push({ step: '41-quarantine', error: 'the first quarantine row carried no Restore button' });
         if (pressed && paths.length && missing.length) report.failures.push({ step: '41-quarantine', error: 'Restore said it worked but these files are not back where they came from: ' + JSON.stringify(missing.slice(0, 5)) });
-        if (pressed && !paths.length) report.notes.push('quarantine: the entry "' + firstLabel + '" listed no paths to check the restore against');
-        if (pressed && rows1.indexOf(firstLabel) !== -1) report.notes.push('quarantine: the batch "' + firstLabel + '" stayed in the store after Restore, which the app does when something in it could not be put back; the files that could were checked above');
+        if (pressed && !paths.length) report.notes.push('quarantine: the batch listed no paths to check the restore against');
+        if (pressed && afterRestore && info0 && afterRestore.id === info0.id) report.notes.push('quarantine: the batch stayed in the store after Restore, which the app does when something in it could not be put back; the files that could were checked above');
         await shot('41-quarantine-restored', 'quarantine after Restore: the files are back where they came from');
 
-        // 2. Delete forever, on the row that is first on screen now.
-        const rows2 = await rowsNow();
-        if (!rows2.length) {
+        // 2. Delete forever, on whatever row is first now.
+        const info1 = await rowInfo();
+        if (!info1) {
           report.notes.push('quarantine: the store was empty after the restore, so Delete forever was not pressed');
         } else {
-          const secondLabel = rows2[0].label;
-          const secondEntry = await entryFor(secondLabel);
-          const stored = ((secondEntry && secondEntry.items) || []).map((it) => String((it && (it.to || it.path || it)) || '')).filter(Boolean);
-          const pressed2 = await pressOn(secondLabel, /delete forever|امسح نهائي|حذف نهائي/);
+          const entry1 = await entryById(info1.id);
+          const stored = ((entry1 && entry1.items) || []).map((it) => String((it && (it.to || it.path || it)) || '')).filter(Boolean);
+          const pressed2 = await pressFirst(/delete forever|امسح نهائي|حذف نهائي/);
           await page.waitForTimeout(4000);
-          const rows3 = (await rowsNow()).map((r) => r.label);
+          const info2 = await rowInfo();
           const survivors = stored.filter((p0) => { try { return fs.existsSync(p0); } catch (_) { return false; } });
-          say('quarantine delete forever: pressed ' + pressed2 + ' on "' + secondLabel + '", still listed ' + (rows3.indexOf(secondLabel) !== -1) + ', stored files surviving ' + survivors.length);
-          if (!pressed2) report.failures.push({ step: '41-quarantine', error: 'the row "' + secondLabel + '" carried no Delete forever button' });
-          if (pressed2 && rows3.indexOf(secondLabel) !== -1) report.failures.push({ step: '41-quarantine', error: 'Delete forever left the batch "' + secondLabel + '" in the store' });
+          say('quarantine delete forever: pressed ' + pressed2 + ' on batch ' + JSON.stringify(info1) + ', rows now ' + (info2 ? info2.count : 0) + ', stored files surviving ' + survivors.length);
+          if (!pressed2) report.failures.push({ step: '41-quarantine', error: 'the first quarantine row carried no Delete forever button' });
+          if (pressed2 && info2 && info2.count !== info1.count - 1) report.failures.push({ step: '41-quarantine', error: 'Delete forever did not remove one batch: ' + info1.count + ' rows before, ' + info2.count + ' after' });
           if (pressed2 && survivors.length) report.failures.push({ step: '41-quarantine', error: 'Delete forever left ' + survivors.length + ' of its stored files on the disk: ' + JSON.stringify(survivors.slice(0, 3)) });
           await shot('41-quarantine-purged', 'quarantine after Delete forever: the batch is gone and its files are gone');
         }

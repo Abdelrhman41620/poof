@@ -36,6 +36,21 @@ while (-not $dlg -and (Get-Date) -lt $deadline) {
 if (-not $dlg) {
   Write-Output 'NO-UIA-DIALOG, trying the keyboard'
   $wsh = New-Object -ComObject WScript.Shell
+  # The dialog has its own title, which is the one the app gave it. Activating that first is what
+  # makes the keys land in the picker instead of in the window behind it.
+  $dialogTitles = @('Choose what to delete')
+  foreach ($dt in $dialogTitles) {
+    if ($wsh.AppActivate($dt)) {
+      Write-Output ('activated the picker: ' + $dt)
+      Start-Sleep -Milliseconds 700
+      $wsh.SendKeys($Path)
+      Start-Sleep -Milliseconds 600
+      $wsh.SendKeys('{ENTER}')
+      Start-Sleep -Milliseconds 1500
+      Write-Output 'PICKED-BY-KEYBOARD'
+      exit 0
+    }
+  }
   $titles = @()
   try {
     foreach ($p2 in Get-Process) {
