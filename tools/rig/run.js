@@ -1708,27 +1708,21 @@ async function main() {
 
       await view('files');
       await page.waitForTimeout(800);
-      const browseTo = async (dir) => {
-        const opened = await page.evaluate(async (d) => {
-          const bridge = window.poof || window.api || {};
-          const hasBrowse = !!(bridge.files && bridge.files.browse);
-          const onPage = !!document.querySelector('.browser .br-list');
-          if (!hasBrowse && !onPage) return { ok: false, why: 'the window has no browser' };
-          return { ok: true };
-        }, dir);
-        if (!opened.ok) return opened;
-        // Drive the browser the way a person does: the path bar is not editable, so walk from
-        // the drive list down. The rig uses the same door the page uses.
-        return await page.evaluate(async (d) => {
-          const list = document.querySelector('.browser .br-list');
-          if (!list) return { ok: false, why: 'no browser on the page' };
-          const rows = Array.from(list.querySelectorAll('.br-row'));
-          return { ok: rows.length > 0, rows: rows.length, first: rows[0] ? (rows[0].textContent || '').trim() : '' };
-        }, dir);
-      };
-      const browse = await browseTo('');
-      say('browser on the page: ' + JSON.stringify(browse));
-      if (!browse.ok) report.failures.push({ step: '37-awkward-delete', error: 'the Files page has no browser to pick from: ' + JSON.stringify(browse) });
+      // The drives card is gone from this page by his instruction, so the door to a removal is the
+      // picker and the drop. What is checked here is that the card really is gone and that the
+      // picker the page needs is there; the picker itself is pressed for real in 22b.
+      const browse = await page.evaluate(async () => {
+        const bridge = window.poof || window.api || {};
+        return {
+          card: !!document.querySelector('.browser'),
+          pick: !!(bridge.files && bridge.files.pick),
+          browseBtn: Array.from(document.querySelectorAll('button')).filter((b) => /browse|اختار/i.test(b.textContent || '')).length
+        };
+      });
+      say('files page doors: ' + JSON.stringify(browse));
+      if (browse.card) report.failures.push({ step: '37-awkward-delete', error: 'the drives card he asked to be removed is still on the Files page' });
+      if (!browse.pick) report.failures.push({ step: '37-awkward-delete', error: 'the window has no picker, so Browse cannot open one' });
+      if (!browse.browseBtn) report.failures.push({ step: '37-awkward-delete', error: 'the Files page has no Browse button' });
 
       // Delete each one through the same dialog the browser uses.
       const removeOne = async (p0, label) => {
@@ -1860,6 +1854,57 @@ async function main() {
     }
     await shot('22-files-page', 'the Files page: a place to drop anything, a Browse button, and the right-click switch',
       () => !!document.querySelector('.drop-panel'));
+
+    // Browse, pressed once on the installed build: the Windows picker opens, a real file is
+    // chosen in it the way a person chooses one, and the file arrives in the app's own dialog
+    // where it can be removed. Both halves, in one run.
+    try {
+      const dir = path.join(require('os').tmpdir(), 'poof-browse-' + Date.now());
+      fs.mkdirSync(dir, { recursive: true });
+      const target = path.join(dir, 'Browsed through the Windows picker, a long name ' + Date.now() + '.txt');
+      fs.writeFileSync(target, 'chosen in the picker\r\n');
+      await view('files');
+      await page.waitForTimeout(1000);
+      const pressedBrowse = await page.evaluate(() => {
+        const b = Array.from(document.querySelectorAll('button')).find((x) => /browse|اختار/i.test(x.textContent || ''));
+        if (!b) return false;
+        b.click();
+        return true;
+      });
+      say('browse pressed: ' + pressedBrowse);
+      if (!pressedBrowse) report.failures.push({ step: '22b-browse', error: 'the Files page has no Browse button to press' });
+      const picked = require('child_process').spawnSync('powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'tools', 'rig', 'pick.ps1'), '-Path', target],
+        { encoding: 'utf8', timeout: 120000, windowsHide: true });
+      say('picker: ' + String((picked && picked.stdout) || '').replace(/\s+/g, ' ').trim() + ' | ' + String((picked && picked.stderr) || '').replace(/\s+/g, ' ').trim().slice(0, 200));
+      let listed = null;
+      for (let i = 0; i < 50; i++) {
+        await page.waitForTimeout(400);
+        listed = await page.evaluate(() => ({
+          on: !!(document.getElementById('scrim') && document.getElementById('scrim').classList.contains('on')),
+          title: ((document.getElementById('mTitle') || {}).textContent || '').trim(),
+          rows: Array.from(document.querySelectorAll('.del-row')).map((r) => (r.textContent || '').replace(/\s+/g, ' ').trim())
+        }));
+        if (listed.on && listed.rows.length) break;
+      }
+      const base = path.basename(target);
+      const arrived = ((listed && listed.rows) || []).some((r) => r.indexOf(base) !== -1);
+      say('browse result: ' + JSON.stringify({ arrived, title: listed && listed.title, rows: (listed && listed.rows) || [] }).slice(0, 400));
+      if (!arrived) report.failures.push({ step: '22b-browse', error: 'the file chosen in the Windows picker did not arrive in the app\'s dialog: ' + JSON.stringify(listed).slice(0, 300) });
+      await shot('22b-browse-dialog', 'the file chosen in the Windows picker, listed whole in the app\'s own dialog');
+      const pressedDel = await page.evaluate(() => {
+        const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /delete forever|امسح نهائي/i.test(x.textContent || ''));
+        if (!b) return false;
+        b.click();
+        return true;
+      });
+      await page.waitForTimeout(4000);
+      const gone = !fs.existsSync(target);
+      say('browse delete: ' + JSON.stringify({ pressedDel, gone }));
+      if (arrived && !pressedDel) report.failures.push({ step: '22b-browse', error: 'the dialog listing the chosen file had no removal button' });
+      else if (arrived && !gone) report.failures.push({ step: '22b-browse', error: 'the file chosen through the picker was still on the disk after the removal' });
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    } catch (e) { report.failures.push({ step: '22b-browse', error: String((e && e.message) || e) }); }
 
     // The Apps list: a real scrollbar, the wheel scrolling the view, and a selection that keeps
     // its place instead of the list rebuilding itself under him.

@@ -3540,15 +3540,17 @@ function deleteResult(res) {
  * which is exactly what he photographed. The browser on the Files page lists the disk itself and
  * hands over the full path of whatever is ticked. */
 async function browseFiles() {
-  if (!api || !api.files) { toast('This build cannot delete files'); return; }
+  // Browse opens Windows' own picker, on the first press. It used to scroll to the card above it
+  // and flash it, which is exactly what he described: the press was taken and nothing opened.
+  if (!api || !api.files || !api.files.pick) { toast('This build cannot choose files'); return; }
   closeModal();
-  if (S.view !== 'files') setView('files');
-  const card = document.querySelector('.browser');
-  if (card) {
-    card.scrollIntoView({ block: 'start' });
-    card.classList.add('browse-now');
-    setTimeout(() => card.classList.remove('browse-now'), 1400);
-  }
+  let r = null;
+  try { r = await api.files.pick(); } catch (e) { toast(String((e && e.message) || e)); return; }
+  const paths = (r && r.paths) || [];
+  if (!paths.length) return;
+  // The picker chose; the app's own dialog lists it with the whole name and path before anything
+  // is removed. Nothing is deleted by the picker.
+  await deleteForever(paths);
 }
 
 /* The Files page: the drop area, the Browse button, the Explorer entry, and the last thing that
@@ -3652,7 +3654,9 @@ function renderFileBrowser(main) {
 function renderFiles(main) {
   main.appendChild(head(t('Files'), t('Anything you bring here is deleted for good: no Recycle Bin, no leftovers.')));
 
-  renderFileBrowser(main);
+  // The card that used to sit here - Up, This PC, the drives and a removal button - is gone. He
+  // said the drop-and-Browse card is the one that works and that it belongs at the top, so the
+  // page opens on it.
 
   const panel = el('div', 'drop-panel');
   panel.appendChild(icon('i-trash'));

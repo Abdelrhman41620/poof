@@ -1,0 +1,56 @@
+# Choose a file in the Windows picker that POOF opened, the way a person does: type the path in
+# the file-name field and press the button. It finds the dialog by its window class and its owning
+# process, so a machine in another language does not break it, and it says what it found so a
+# failure is not a silent one.
+param(
+  [Parameter(Mandatory = $true)][string]$Path,
+  [int]$TimeoutSec = 45
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+
+$AE = [System.Windows.Automation.AutomationElement]
+$TS = [System.Windows.Automation.TreeScope]
+$root = $AE::RootElement
+$deadline = (Get-Date).AddSeconds($TimeoutSec)
+$dlg = $null
+
+while (-not $dlg -and (Get-Date) -lt $deadline) {
+  $cond = New-Object System.Windows.Automation.PropertyCondition($AE::ClassNameProperty, '#32770')
+  $wins = $root.FindAll($TS::Children, $cond)
+  foreach ($w in $wins) {
+    try {
+      $p = Get-Process -Id $w.Current.ProcessId -ErrorAction Stop
+      if ($p.ProcessName -like 'POOF*') { $dlg = $w; break }
+    } catch { }
+  }
+  if (-not $dlg) { Start-Sleep -Milliseconds 250 }
+}
+
+if (-not $dlg) { Write-Output 'NO-DIALOG'; exit 1 }
+Write-Output ('dialog: ' + $dlg.Current.Name)
+
+$editCond = New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, '1148')
+$edit = $dlg.FindFirst($TS::Descendants, $editCond)
+if (-not $edit) { Write-Output 'NO-FILE-NAME-FIELD'; exit 1 }
+$vp = $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+$vp.SetValue($Path)
+Start-Sleep -Milliseconds 400
+Write-Output ('typed: ' + $vp.Current.Value)
+
+$okCond = New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, '1')
+$ok = $dlg.FindFirst($TS::Descendants, $okCond)
+if ($ok) {
+  $inv = $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+  $inv.Invoke()
+  Write-Output ('pressed: ' + $ok.Current.Name)
+} else {
+  Write-Output 'NO-OPEN-BUTTON'
+  exit 1
+}
+
+Start-Sleep -Milliseconds 700
+Write-Output 'PICKED'
+exit 0

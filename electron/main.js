@@ -654,6 +654,19 @@ async function deleteTargets(list) {
   return { ok: failed === 0, items, bytesFreed, deleted, refused, failed, isAdmin, log };
 }
 
+/* Browse opens Windows' own picker, from the app's window, and hands back the full paths it
+ * chose. It removes nothing: the app's own dialog lists what came back, with the whole name and
+ * the whole path, and that dialog is the only thing that removes a file. */
+ipcMain.handle('files:pick', async () => {
+  if (!win) return { canceled: true, paths: [] };
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Choose what to delete',
+    buttonLabel: 'Choose',
+    properties: ['openFile', 'openDirectory', 'multiSelections', 'dontAddToRecent']
+  });
+  return { canceled: !!r.canceled, paths: (r.filePaths || []).slice() };
+});
+
 ipcMain.handle('files:measure', async (_e, list) => measureTargets(Array.isArray(list) ? list : []));
 
 // The delete tool's own browser: the disk, listed by POOF, with full names and long paths.
