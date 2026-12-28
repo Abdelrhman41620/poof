@@ -173,6 +173,13 @@ function initials(name) {
 const TILE = ['#5b6ee1', '#3f8f6b', '#b4623a', '#7a5bc9', '#3d7fa8', '#a8503f', '#8a6d3f'];
 function tile(i) { return TILE[i % TILE.length]; }
 
+/* The letter a program with no icon to give is drawn with. Latin or Arabic: the first letter or
+ * digit of its name, and a question mark only when the name has neither. */
+function initialsOf(name) {
+  const cleaned = String(name || '').replace(/[^0-9A-Za-z\u0600-\u06FF]/g, '');
+  return (cleaned.charAt(0) || '?').toUpperCase();
+}
+
 /* One global scroll listener: while the wheel or the scrollbar is moving, entrance
  * animations are suppressed, so a repainted row is drawn at full opacity immediately. */
 function watchScrolling() {
@@ -616,7 +623,13 @@ function appRow(app, i) {
   // The program's own icon, out of its exe or the icon its uninstall entry names. Where there is
   // genuinely none, one consistent mark in the app's palette - not a coloured letter, which reads
   // as a row nobody finished.
-  const plain = () => { ic.classList.add('plain'); ic.textContent = ''; ic.appendChild(icon('i-app')); };
+  // A program with no icon to give gets its own letter on a tile in its own colour: a deliberate
+  // mark, never the empty outlined square that reads as a row nobody finished.
+  const plain = () => {
+    ic.classList.add('plain');
+    ic.textContent = initialsOf(app.name);
+    ic.style.background = app.color || '#3d3a52';
+  };
   if (app.iconUrl) {
     const img = el('img');
     img.src = app.iconUrl;
@@ -757,6 +770,11 @@ function renderDetail() {
   } else if (!app.iconDone) {
     // Not known yet: the card is drawn again once it is, rather than showing a box that changes.
     iconReady(app).then(() => { if (S.selected === app) renderDetail(); }, () => {});
+  } else {
+    big.classList.add('plain');
+    big.textContent = initialsOf(app.name);
+    big.style.background = app.color || '#3d3a52';
+    card.appendChild(big);
   }
   card.appendChild(el('h2', '', app.name));
   const sub = el('div', 'sub');

@@ -301,8 +301,14 @@ body { display: flex; flex-direction: column; overflow: hidden; }
    moving under the wheel. */
 .no-rise .row { animation: none !important; }
 .row:hover { background: rgba(255, 255, 255, 0.045); }
-.ico.plain { background: rgba(255, 255, 255, 0.045) !important; border: 1px solid rgba(255,255,255,0.08); }
-.ico.plain svg { width: 15px; height: 15px; stroke: var(--dim); }
+/* No icon to give: the program's own letter on its own tile, in the colour the list gave it.
+   Solid, readable at row size, and sharp on a high-DPI display because it is text, not an image. */
+.ico.plain { border: 0; color: #0f1020; font-size: 13.5px; font-weight: 800; letter-spacing: 0.01em; }
+.detail .big.plain {
+  display: flex; align-items: center; justify-content: center;
+  width: 66px; height: 66px; border-radius: 18px;
+  font-size: 27px; font-weight: 800; color: #0f1020;
+}
 .ico img { width: 22px; height: 22px; object-fit: contain; }
 
 .row.sel {

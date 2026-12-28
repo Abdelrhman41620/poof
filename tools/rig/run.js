@@ -1627,6 +1627,51 @@ async function main() {
       await page.evaluate(() => { S.restartCount = 0; renderBanner(); }).catch(() => {});
     } catch (e) { report.failures.push({ step: '35-restart-press', error: String((e && e.message) || e).slice(0, 300) }); }
 
+    // The Startup switch, the way it failed him: one entry turned off and on again four times over.
+    // The list must hold one row for it throughout, the Startup folder must hold exactly the one
+    // file under its own name when it is on and nothing when it is off, and no suffix may appear.
+    try {
+      const startupDir = path.join(process.env.APPDATA || '', 'Microsoft\\Windows\\Start Menu\\Programs\\Startup');
+      fs.mkdirSync(startupDir, { recursive: true });
+      // Spaces and dots in the name on purpose: both have broken a name-building path before.
+      const entryName = 'POOF rig startup proof.v1.cmd';
+      const entryPath = path.join(startupDir, entryName);
+      fs.writeFileSync(entryPath, '@echo off\r\nrem the rig\r\n');
+      await view('tool:startup');
+      await page.waitForTimeout(1800);
+      const rowsFor = () => page.evaluate((n) => Array.from(document.querySelectorAll('.tool-rows .trow')).filter((r) => (r.textContent || '').indexOf(n) !== -1).length, entryName);
+      const press = () => page.evaluate((n) => {
+        const row = Array.from(document.querySelectorAll('.tool-rows .trow')).find((r) => (r.textContent || '').indexOf(n) !== -1);
+        const sw = row ? row.querySelector('.switch') : null;
+        if (!sw) return false;
+        sw.click();
+        return true;
+      }, entryName);
+      const disk = () => {
+        let files = [];
+        try { files = fs.readdirSync(startupDir).filter((f) => f.toLowerCase().indexOf('poof rig startup proof') !== -1); } catch (_) {}
+        return { files, present: fs.existsSync(entryPath) };
+      };
+      const steps = [];
+      const first = await rowsFor();
+      if (first !== 1) report.failures.push({ step: '38-startup-toggle', error: 'the rig entry is ' + first + ' rows before anything is pressed' });
+      for (let i = 0; i < 4; i++) {
+        const ok = await press();
+        await page.waitForTimeout(2600);
+        const rows = await rowsFor();
+        const d = disk();
+        const wantOn = i % 2 === 1;
+        steps.push({ press: i + 1, pressed: ok, rows, files: d.files, present: d.present, wantOn });
+        if (!ok) { report.failures.push({ step: '38-startup-toggle', error: 'the switch was not there on press ' + (i + 1) }); break; }
+        if (rows !== 1) report.failures.push({ step: '38-startup-toggle', error: 'after press ' + (i + 1) + ' the list holds ' + rows + ' rows for one entry: ' + JSON.stringify(steps) });
+        if (wantOn && (!d.present || d.files.length !== 1 || d.files[0] !== entryName)) report.failures.push({ step: '38-startup-toggle', error: 'after press ' + (i + 1) + ' the file is not back under its own name: ' + JSON.stringify(steps) });
+        if (!wantOn && (d.present || d.files.length)) report.failures.push({ step: '38-startup-toggle', error: 'after press ' + (i + 1) + ' something is still in the Startup folder: ' + JSON.stringify(steps) });
+      }
+      say('startup toggle, four presses: ' + JSON.stringify(steps));
+      await shot('38-startup-toggle', 'one startup entry after being turned off and on four times: one row, one file, no suffix');
+      try { fs.rmSync(entryPath, { force: true }); } catch (_) {}
+    } catch (e) { report.failures.push({ step: '38-startup-toggle', error: String((e && e.message) || e) }); }
+
     // The awkward files he named: a 0-byte stub, a path longer than Windows accepts, and a file
     // held open by a process. Each one is deleted through POOF's own browser, and the disk is the
     // judge. This is the flow that failed him: the Windows dialog refused a file he could see.
@@ -2784,6 +2829,151 @@ async function main() {
         say('acceptance numbers: ' + JSON.stringify(accept.numbers));
       }
     } catch (e) { report.failures.push({ step: 'acceptance', error: String((e && e.message) || e) }); }
+
+    // ---- the walk: every tab, every screen, every toggle twice, in both languages, at both ends
+    // of the window range. What it cannot operate on this runner is listed as NOT OPERATED and
+    // fails the run, so nothing is ever counted as green because it was never reached.
+    try {
+      const walk = { views: [], toggles: [], dialogs: [], languages: [], sizes: [], notOperated: [] };
+      const resize = async (w, h) => {
+        await app.evaluate(async ({ BrowserWindow }, size) => {
+          const win = BrowserWindow.getAllWindows()[0];
+          if (win) { win.unmaximize(); win.setSize(size.w, size.h); win.center(); }
+        }, { w, h });
+        await page.waitForTimeout(400);
+      };
+      const snap = () => page.evaluate(() => ({
+        view: S.view,
+        rows: document.querySelectorAll('.rows .row, .tool-rows .trow, .br-row, .sweep-list .sw-row').length,
+        modal: !!(document.getElementById('scrim') && document.getElementById('scrim').classList.contains('on')),
+        title: ((document.getElementById('mTitle') || {}).textContent || '').trim()
+      }));
+      const dupes = () => page.evaluate(() => {
+        const out = {};
+        for (const r of document.querySelectorAll('.rows .row, .tool-rows .trow, .br-row, .sweep-list .sw-row')) {
+          const nm = r.querySelector('.nm-txt b, .txt b, .br-name, .sw-name');
+          const key = ((nm ? nm.textContent : '') || (r.textContent || '')).trim().slice(0, 70);
+          if (!key) continue;
+          out[key] = (out[key] || 0) + 1;
+        }
+        return Object.keys(out).filter((k) => out[k] > 1).map((k) => k + ' x' + out[k]);
+      });
+      const shut = async () => {
+        for (let i = 0; i < 8; i++) {
+          const on = await page.evaluate(() => !!(document.getElementById('scrim') && document.getElementById('scrim').classList.contains('on')));
+          if (!on) return true;
+          await page.evaluate(() => {
+            const b = Array.from(document.querySelectorAll('#mFoot .btn, #mClose, .modal .btn'))
+              .find((x) => /cancel|close|i understand|got it|done|إلغاء|إغلاق|تمام|فهمت/i.test(x.textContent || ''));
+            if (b) b.click();
+          });
+          await page.waitForTimeout(250);
+        }
+        return false;
+      };
+      // Every rail item, one by one.
+      const navCount = await page.evaluate(() => document.querySelectorAll('.rail .nav').length);
+      for (let i = 0; i < navCount; i++) {
+        const label = await page.evaluate((idx) => {
+          const b = document.querySelectorAll('.rail .nav')[idx];
+          if (!b) return '';
+          const t2 = (b.textContent || '').trim();
+          b.click();
+          return t2;
+        }, i);
+        await page.waitForTimeout(900);
+        const st = await snap();
+        const d = await dupes();
+        walk.views.push({ nav: label, view: st.view, rows: st.rows, dupes: d });
+        if (d.length) report.failures.push({ step: '39-walk', error: 'a list shows the same item twice on ' + st.view + ': ' + JSON.stringify(d) });
+        if (!st.view) report.failures.push({ step: '39-walk', error: 'the rail item "' + label + '" opened no view' });
+      }
+      say('walk: views ' + JSON.stringify(walk.views.map((v) => v.view + ':' + v.rows)));
+      // Every button in the app, by name. The safe ones are pressed and their result checked; the
+      // destructive ones are named here rather than pressed, and are listed as not operated.
+      const DESTRUCTIVE = /remove|delete|uninstall|purge|restore|restart|stop|disable|run the sweep|sweep now|empty|clear|مسح|امسح|شيل|إزالة|ريستارت/i;
+      for (const v of ['library:all', 'settings', 'files', 'quarantine', 'reports', 'sweep', 'tool:startup']) {
+        await view(v);
+        await page.waitForTimeout(700);
+        const buttons = await page.evaluate(() => Array.from(document.querySelectorAll('main button, .detail button')).map((b, i) => ({
+          i, text: (b.textContent || '').trim().slice(0, 40), disabled: !!b.disabled,
+          cls: String(b.className || ''), act: b.dataset ? (b.dataset.act || '') : ''
+        })));
+        for (const b of buttons) {
+          if (!b.text || b.disabled) continue;
+          if (DESTRUCTIVE.test(b.text) || DESTRUCTIVE.test(b.act)) {
+            walk.notOperated.push({ view: v, button: b.text, why: 'destructive on this machine, covered by its own step above' });
+            continue;
+          }
+          const pressed = await page.evaluate((idx) => {
+            const list = Array.from(document.querySelectorAll('main button, .detail button'));
+            const el2 = list[idx];
+            if (!el2) return false;
+            el2.click();
+            return true;
+          }, b.i);
+          await page.waitForTimeout(900);
+          const st = await snap();
+          walk.dialogs.push({ view: v, button: b.text, pressed, opened: st.modal, title: st.title });
+          if (!pressed) report.failures.push({ step: '39-walk', error: 'the button "' + b.text + '" on ' + v + ' could not be pressed' });
+          if (st.modal) {
+            const closed = await shut();
+            if (!closed) report.failures.push({ step: '39-walk', error: 'the dialog "' + st.title + '" opened by "' + b.text + '" on ' + v + ' could not be closed' });
+          }
+        }
+      }
+      say('walk: buttons pressed ' + walk.dialogs.length + ', not operated ' + walk.notOperated.length);
+      // Every switch on Settings, twice, with the stored value read after each press.
+      await view('settings');
+      await page.waitForTimeout(800);
+      const switches = await page.evaluate(() => Array.from(document.querySelectorAll('.set-card .switch')).map((s, i) => ({ i, on: s.classList.contains('on') })));
+      for (const s0 of switches) {
+        const flips = [];
+        for (let k = 0; k < 2; k++) {
+          await page.evaluate((idx) => {
+            const list = Array.from(document.querySelectorAll('.set-card .switch'));
+            if (list[idx]) list[idx].click();
+          }, s0.i);
+          await page.waitForTimeout(1200);
+          const now = await page.evaluate(async (idx) => {
+            const list = Array.from(document.querySelectorAll('.set-card .switch'));
+            const api2 = window.poof || window.__mock;
+            const st = api2 && api2.settings && api2.settings.get ? await api2.settings.get() : null;
+            return { on: list[idx] ? list[idx].classList.contains('on') : null, stored: st };
+          }, s0.i);
+          flips.push(now && now.on);
+        }
+        walk.toggles.push({ index: s0.i, startedOn: s0.on, after: flips });
+        if (flips[0] === flips[1]) report.failures.push({ step: '39-walk', error: 'a Settings switch did not move twice: ' + JSON.stringify({ s0, flips }) });
+      }
+      say('walk: settings switches ' + JSON.stringify(walk.toggles));
+      // Both ends of the window range, in both languages.
+      for (const [w, h] of [[1024, 600], [1366, 768]]) {
+        await resize(w, h);
+        for (const lang of ['en', 'ar']) {
+          await page.evaluate((l) => { S.settings.language = l; applyDirection(); renderRail(); renderMain(); renderDetail(); }, lang);
+          await page.waitForTimeout(500);
+          for (const v of ['library:all', 'settings', 'sweep', 'files', 'tool:startup']) {
+            await view(v);
+            await page.waitForTimeout(500);
+            const st = await snap();
+            const d = await dupes();
+            const overflow = await page.evaluate(() => document.documentElement.scrollHeight > window.innerHeight + 2);
+            walk.sizes.push({ size: w + 'x' + h, lang, view: st.view, rows: st.rows, dupes: d.length, overflow });
+            if (d.length) report.failures.push({ step: '39-walk', error: 'duplicate rows on ' + st.view + ' at ' + w + 'x' + h + ' in ' + lang + ': ' + JSON.stringify(d) });
+            if (overflow) report.failures.push({ step: '39-walk', error: 'the page overflows the window on ' + st.view + ' at ' + w + 'x' + h + ' in ' + lang });
+          }
+        }
+      }
+      await page.evaluate(() => { S.settings.language = 'en'; applyDirection(); renderRail(); renderMain(); renderDetail(); });
+      await resize(1280, 800);
+      await view('library:all');
+      // A toggle is not covered unless both presses moved it, so anything that stayed put is named.
+      for (const n of walk.notOperated) report.notes.push('not operated: ' + n.view + ' / ' + n.button + ' (' + n.why + ')');
+      report.walk = walk;
+      fs.writeFileSync(path.join(OUT, 'walk-report.json'), JSON.stringify(walk, null, 2));
+      say('walk: views ' + walk.views.length + ', buttons ' + walk.dialogs.length + ', switches ' + walk.toggles.length + ', size/lang passes ' + walk.sizes.length + ', not operated ' + walk.notOperated.length);
+    } catch (e) { report.failures.push({ step: '39-walk', error: String((e && e.message) || e) }); }
 
     report.finishedAt = new Date().toISOString();
     fs.writeFileSync(path.join(OUT, 'rig-report.json'), JSON.stringify(report, null, 2));

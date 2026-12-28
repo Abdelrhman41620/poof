@@ -292,7 +292,28 @@ function iconCandidates(req, opts = {}) {
       found = exesIn(path.join(dir, sub), 2);
       if (found.length) return found;
     }
-    return [];
+    // Three levels down, bounded: AMD puts its Radeon software under CNext\CNext, Arduino under
+    // its own versioned folder, and a vendor's launcher is often one level deeper again. A name
+    // match wins; otherwise the biggest exe in the tree is the program itself far more often
+    // than it is a helper.
+    const seen = [];
+    const walk = (d, depth) => {
+      if (depth > 3 || seen.length > 40) return;
+      let items = [];
+      try { items = fs.readdirSync(d, { withFileTypes: true }); } catch (_) { return; }
+      for (const e of items) {
+        const full = path.join(d, e.name);
+        if (e.isDirectory()) { walk(full, depth + 1); continue; }
+        if (!/\.exe$/i.test(e.name)) continue;
+        if (/^(unins|setup|update|installer|helper|crashpad|elevate)/i.test(e.name)) continue;
+        let size = 0;
+        try { size = fs.statSync(full).size; } catch (_) {}
+        seen.push({ full, size, match: want && norm(e.name).includes(want) ? 1 : 0 });
+      }
+    };
+    walk(dir, 0);
+    seen.sort((x, y) => (y.match - x.match) || (y.size - x.size));
+    return seen.slice(0, limit).map((x) => x.full);
   };
   const loc = String(req.location || '').trim();
   if (loc) exesUnder(loc, 3).forEach(add);
@@ -305,12 +326,53 @@ function iconCandidates(req, opts = {}) {
   return out;
 }
 
+/* Icons are resolved once and kept: in memory for this run, and on disk so the next open of the
+ * list does not extract two hundred icons again. A file that was resolved to nothing is remembered
+ * too - that is an answer, and re-asking it every launch is what made the list feel slow. */
+function iconCacheDir() {
+  try {
+    const dir = path.join(paths.base, 'icons');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  } catch (_) { return ''; }
+}
+
+function iconFileFor(key) {
+  const dir = iconCacheDir();
+  if (!dir) return '';
+  const h = require('crypto').createHash('sha1').update(key).digest('hex');
+  return path.join(dir, h + '.png');
+}
+
+function readCachedIcon(key) {
+  const file = iconFileFor(key);
+  if (!file) return null;
+  try {
+    if (!fs.existsSync(file)) return null;
+    const bytes = fs.readFileSync(file);
+    if (!bytes.length) return null;
+    return 'data:image/png;base64,' + bytes.toString('base64');
+  } catch (_) { return null; }
+}
+
+function writeCachedIcon(key, url) {
+  const file = iconFileFor(key);
+  if (!file || !url) return;
+  try {
+    const comma = String(url).indexOf(',');
+    if (comma === -1) return;
+    fs.writeFileSync(file, Buffer.from(String(url).slice(comma + 1), 'base64'));
+  } catch (_) {}
+}
+
 async function iconFor(input, opts = {}) {
   const req = typeof input === 'string' ? { path: input } : (input || {});
   const clean = String(req.path || '').replace(/^"|"$/g, '').replace(/,\s*-?\d+\s*$/, '').trim();
   const key = (clean || (String(req.location || '') + '|' + String(req.name || ''))) + (opts.legacy ? '|legacy' : '');
   if (!key) return null;
   if (iconCache.has(key)) return iconCache.get(key);
+  const fromDisk = readCachedIcon(key);
+  if (fromDisk) { iconCache.set(key, fromDisk); return fromDisk; }
   let url = null;
   for (const c of iconCandidates(req, opts)) {
     try {
@@ -319,6 +381,7 @@ async function iconFor(input, opts = {}) {
     } catch (_) {}
   }
   iconCache.set(key, url);
+  writeCachedIcon(key, url);
   return url;
 }
 
