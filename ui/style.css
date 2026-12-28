@@ -886,3 +886,18 @@ html[dir="rtl"] .wctl { margin-left: 0; margin-right: 4px; }
 .live-chip svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .live-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .live-chip[hidden] { display: none; }
+
+/* The delete tool's own browser: the disk as a list POOF controls, so a name is never truncated
+   before it reaches the delete. */
+.browser { padding: 0; overflow: hidden; }
+.br-bar { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.br-path { flex: 1 1 auto; min-width: 0; font-size: 11.5px; color: var(--muted); direction: ltr; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace; }
+.br-count { font-size: 10px; color: var(--dim); white-space: nowrap; }
+.br-list { max-height: 320px; overflow: auto; }
+.br-row { display: grid; grid-template-columns: 22px 1fr 92px; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px solid rgba(255,255,255,0.04); cursor: default; }
+.br-row.dir { cursor: pointer; }
+.br-row:hover { background: rgba(255,255,255,0.03); }
+.br-row .box-spacer { width: 18px; height: 18px; }
+.br-name { font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
+.br-meta { font-size: 10.5px; color: var(--dim); text-align: end; font-variant-numeric: tabular-nums; }
+.br-foot { display: flex; justify-content: flex-end; padding: 10px 12px; border-top: 1px solid var(--line); }

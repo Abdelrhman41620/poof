@@ -2264,6 +2264,8 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
     S.settings.restorePoint = false;
     return cleanSweep({ auto: true }).then(() => true);
   };
+  // The delete dialog, opened on real paths, so a run can prove the awkward files go.
+  window.__rigDeleteForever = (paths) => deleteForever(paths);
   window.__rigPending = (n) => {
     S.restartCount = Math.max(1, Number(n) || 1);
     renderBanner();
@@ -3288,8 +3290,106 @@ async function browseFiles() {
 
 /* The Files page: the drop area, the Browse button, the Explorer entry, and the last thing that
  * was deleted so the page is not empty the moment it opens. */
+/* The browser inside the delete tool. Windows' own dialog refused a file he could see, because it
+ * was handed a truncated name; this lists the disk itself and carries the full path of whatever is
+ * ticked, so the delete never guesses a name. */
+function renderFileBrowser(main) {
+  const card = el('div', 'set-card browser');
+  const bar = el('div', 'br-bar');
+  const up = el('button', 'btn');
+  up.appendChild(icon('i-back'));
+  up.appendChild(el('span', '', t('Up')));
+  up.dataset.act = 'up';
+  bar.appendChild(up);
+  const where = el('div', 'br-path', '');
+  where.dir = 'ltr';
+  bar.appendChild(where);
+  const count = el('span', 'br-count', '');
+  bar.appendChild(count);
+  card.appendChild(bar);
+  const list = el('div', 'br-list');
+  card.appendChild(list);
+  const foot = el('div', 'br-foot');
+  const del = el('button', 'btn primary');
+  del.disabled = true;
+  del.dataset.act = 'delete';
+  del.appendChild(el('span', '', t('Delete these forever')));
+  foot.appendChild(del);
+  card.appendChild(foot);
+  main.appendChild(card);
+
+  const picked = new Set();
+  let dir = '';
+  const paint = () => {
+    where.textContent = dir || t('This PC');
+    del.disabled = !picked.size;
+    del.querySelector('span').textContent = picked.size ? t('Delete these forever') + ' · ' + count(picked.size, 'items') : t('Delete these forever');
+  };
+  const open = async (d) => {
+    const r = await api.files.browse(d || '');
+    dir = (r && r.dir) || '';
+    picked.clear();
+    list.innerHTML = '';
+    if (r && r.error) {
+      list.appendChild(el('div', 'empty', t('Windows would not open this folder: ') + r.error));
+    }
+    const rows = (r && r.entries) || [];
+    if (!r || !r.dir) {
+      for (const d2 of (r && r.drives) || []) {
+        const row = el('div', 'br-row');
+        row.appendChild(el('div', 'br-name', d2));
+        row.dataset.path = d2;
+        row.onclick = () => open(d2);
+        list.appendChild(row);
+      }
+    } else {
+      for (const e of rows) {
+        const row = el('div', 'br-row' + (e.isDir ? ' dir' : ''));
+        const box = el('div', 'box');
+        box.dataset.name = e.name;
+        if (!e.isDir) {
+          box.onclick = (ev) => {
+            ev.stopPropagation();
+            if (picked.has(e.path)) picked.delete(e.path); else picked.add(e.path);
+            box.classList.toggle('on', picked.has(e.path));
+            paint();
+          };
+          row.appendChild(box);
+        } else {
+          const spacer = el('div', 'box-spacer');
+          row.appendChild(spacer);
+        }
+        const nm = el('div', 'br-name', e.name);
+        nm.title = e.path;
+        row.appendChild(nm);
+        row.appendChild(el('div', 'br-meta', e.isDir ? t('folder') : fmtBytes(e.bytes)));
+        row.dataset.path = e.path;
+        if (e.isDir) row.onclick = () => open(e.path);
+        list.appendChild(row);
+      }
+      if (!rows.length) list.appendChild(el('div', 'empty', t('This folder is empty.')));
+    }
+    count.textContent = r && r.dir ? count2(rows.length) : '';
+    paint();
+  };
+  const count2 = (n) => count(n, 'items');
+  up.onclick = async () => {
+    const r = await api.files.browse(dir || '');
+    await open((r && r.parent) || '');
+  };
+  del.onclick = async () => {
+    const paths = [...picked];
+    if (!paths.length) return;
+    await deleteForever(paths);
+    await open(dir);
+  };
+  open('');
+}
+
 function renderFiles(main) {
   main.appendChild(head(t('Files'), t('Anything you bring here is deleted for good: no Recycle Bin, no leftovers.')));
+
+  renderFileBrowser(main);
 
   const panel = el('div', 'drop-panel');
   panel.appendChild(icon('i-trash'));

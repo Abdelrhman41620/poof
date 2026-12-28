@@ -44,6 +44,7 @@ const runlog = require('../core/runlog');
 const netcount = require('../core/netcount');
 const registry = require('../core/registry');
 const shellmenu = require('../core/shellmenu');
+const browse = require('../core/browse');
 const safety = require('../core/safety');
 const argsLib = require('../core/args');
 
@@ -484,6 +485,9 @@ async function deleteTargets(list) {
 }
 
 ipcMain.handle('files:measure', async (_e, list) => measureTargets(Array.isArray(list) ? list : []));
+
+// The delete tool's own browser: the disk, listed by POOF, with full names and long paths.
+ipcMain.handle('files:browse', async (_e, dir) => (isWin ? browse.entries(String(dir || '')) : { dir: '', parent: '', drives: ['/'], entries: [] }));
 
 ipcMain.handle('files:pick', async () => {
   const opts = {

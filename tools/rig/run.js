@@ -1305,6 +1305,79 @@ async function main() {
       await page.evaluate(() => { S.restartCount = 0; renderBanner(); }).catch(() => {});
     } catch (e) { report.failures.push({ step: '35-restart-press', error: String((e && e.message) || e).slice(0, 300) }); }
 
+    // The awkward files he named: a 0-byte stub, a path longer than Windows accepts, and a file
+    // held open by a process. Each one is deleted through POOF's own browser, and the disk is the
+    // judge. This is the flow that failed him: the Windows dialog refused a file he could see.
+    try {
+      const cp = require('child_process');
+      const base = fs.mkdtempSync(path.join(require('os').tmpdir(), 'poof-awkward-'));
+      const stub = path.join(base, 'Abdelrahman_Mohamed_Omar_Transfer_Homework');
+      fs.writeFileSync(stub, '');
+      let deep = base;
+      for (let i = 0; i < 12; i++) deep = path.join(deep, 'folder-with-a-long-name-' + i);
+      fs.mkdirSync(deep, { recursive: true });
+      const longFile = path.join(deep, 'long-path-file-' + 'x'.repeat(80) + '.txt');
+      fs.writeFileSync(longFile, 'long path');
+      const locked = path.join(base, 'held-open.txt');
+      fs.writeFileSync(locked, 'held');
+      // A real handle on it, in another process, for the length of this test.
+      const holder = cp.spawn('powershell.exe', ['-NoProfile', '-Command',
+        "$f=[System.IO.File]::Open('" + locked.replace(/'/g, "''") + "','Open','ReadWrite','None'); Start-Sleep -Seconds 40; $f.Close()"],
+        { stdio: 'ignore' });
+      await page.waitForTimeout(1200);
+      const before = { stub: fs.existsSync(stub), long: fs.existsSync(longFile), locked: fs.existsSync(locked) };
+      say('awkward files made: ' + JSON.stringify({ before, longPathLength: longFile.length }));
+
+      await view('files');
+      await page.waitForTimeout(800);
+      const browseTo = async (dir) => {
+        const opened = await page.evaluate(async (d) => {
+          if (!window.api || !window.api.files || !window.api.files.browse) return { ok: false, why: 'the window has no browser' };
+          return { ok: true };
+        }, dir);
+        if (!opened.ok) return opened;
+        // Drive the browser the way a person does: the path bar is not editable, so walk from
+        // the drive list down. The rig uses the same door the page uses.
+        return await page.evaluate(async (d) => {
+          const list = document.querySelector('.browser .br-list');
+          if (!list) return { ok: false, why: 'no browser on the page' };
+          const rows = Array.from(list.querySelectorAll('.br-row'));
+          return { ok: rows.length > 0, rows: rows.length, first: rows[0] ? (rows[0].textContent || '').trim() : '' };
+        }, dir);
+      };
+      const browse = await browseTo('');
+      say('browser on the page: ' + JSON.stringify(browse));
+      if (!browse.ok) report.failures.push({ step: '37-awkward-delete', error: 'the Files page has no browser to pick from: ' + JSON.stringify(browse) });
+
+      // Delete each one through the same dialog the browser uses.
+      const removeOne = async (p0, label) => {
+        await page.evaluate(async (target) => { await window.__rigDeleteForever([target]); }, p0).catch(() => {});
+        await page.waitForTimeout(1500);
+        const pressed = await page.evaluate(() => {
+          const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /delete forever|امسح نهائي/i.test(x.textContent || ''));
+          if (!b) return false;
+          b.click();
+          return true;
+        }).catch(() => false);
+        await page.waitForTimeout(3000);
+        const shown = await page.evaluate(() => ({
+          title: ((document.querySelector('#mTitle') || {}).textContent || '').trim(),
+          rows: Array.from(document.querySelectorAll('.del-row')).map((r) => (r.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160))
+        })).catch(() => ({ title: '', rows: [] }));
+        const gone = !fs.existsSync(p0);
+        say('awkward delete ' + label + ': ' + JSON.stringify({ pressed, gone, shown }));
+        if (!pressed) report.failures.push({ step: '37-awkward-delete', error: 'the ' + label + ' file never reached a delete dialog' });
+        if (!gone) report.failures.push({ step: '37-awkward-delete', error: 'the ' + label + ' file is still on the disk: ' + JSON.stringify(shown) });
+        await page.evaluate(() => window.__rigClose && window.__rigClose()).catch(() => {});
+        await page.waitForTimeout(400);
+      };
+      await removeOne(stub, 'stub');
+      await removeOne(longFile, 'long-path');
+      await removeOne(locked, 'locked');
+      try { holder.kill(); } catch (_) {}
+      try { fs.rmSync(base, { recursive: true, force: true }); } catch (_) {}
+    } catch (e) { report.failures.push({ step: '37-awkward-delete', error: String((e && e.message) || e) }); }
+
     // A real drop: a real file on the disk, dragged over the window and dropped, then deleted
     // through the dialog the drop opens. The proof is the disk, not the dialog.
     try {

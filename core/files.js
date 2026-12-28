@@ -50,6 +50,33 @@ async function posixDelete(target) {
   return res;
 }
 
+/** Why Windows would not let go, in a sentence a person can act on. "Locked" is not one. */
+function explainFailure(last, holders, target) {
+  const fails = (last && last.failures) || [];
+  const codes = fails.map((f) => String((f && (f.code || f.error || f.message)) || f || '')).join(' ').slice(0, 300);
+  const held = (holders || []).filter((h) => h && (h.name || h.pid));
+  if (held.length) {
+    return {
+      reason: 'It is open in ' + held.map((h) => String(h.name || 'a process') + (h.pid ? ' (' + h.pid + ')' : '')).join(', ')
+        + ', and Windows will not delete a file that is open. POOF tried to stop it and Windows kept it open.',
+      blockedBy: 'process'
+    };
+  }
+  if (/denied|access is denied|EACCES|EPERM/i.test(codes)) {
+    return { reason: 'Windows refused with access denied, even after POOF took ownership and cleared the attributes.', blockedBy: 'permission' };
+  }
+  if (/readonly|read-only|attribute|EPERM/i.test(codes)) {
+    return { reason: 'The read-only or system attribute is set on it and Windows would not clear it.', blockedBy: 'attribute' };
+  }
+  if (/reparse|placeholder|cloud|not on disk|offline/i.test(codes)) {
+    return { reason: 'It is a Windows placeholder (a reparse point), and it cannot be deleted while the file itself is not on the disk.', blockedBy: 'reparse' };
+  }
+  return {
+    reason: fails.length ? 'Windows would not delete it: ' + codes : 'Windows would not delete it and did not say why.',
+    blockedBy: 'unknown'
+  };
+}
+
 async function deleteOnce(target, escalate) {
   const args = ['-Path', target];
   if (escalate) args.push('-Escalate');
@@ -199,7 +226,7 @@ async function removePath(target, opts = {}) {
     if (step.id === 'verify') {
       const check = verify.checkPath(target);
       if (check.state === 'removed') return done('deleted');
-      return done('locked', { failures: (last && last.failures) || [] });
+      return done('locked', Object.assign({ failures: (last && last.failures) || [] }, explainFailure(last, holders, target)));
     }
   }
 
@@ -226,7 +253,7 @@ async function removePath(target, opts = {}) {
 
   if (verify.checkPath(target).state === 'removed') return done('deleted');
   events({ kind: 'file-done', path: target, status: 'locked', bytes: size.bytes });
-  return done('locked', { failures: (last && last.failures) || [] });
+  return done('locked', Object.assign({ failures: (last && last.failures) || [] }, explainFailure(last, holders, target)));
 }
 
 module.exports = { removePath, measure, exists, isDir, fsPath };
