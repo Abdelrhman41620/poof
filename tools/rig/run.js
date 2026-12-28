@@ -1931,14 +1931,23 @@ async function main() {
         arrived = ((listed && listed.rows) || []).some((r) => r.indexOf(base) !== -1);
       }
       say('browse result: ' + JSON.stringify({ arrived, title: listed && listed.title, rows: (listed && listed.rows) || [] }).slice(0, 400));
-      if (!arrived) report.failures.push({ step: '22b-browse', error: 'the file chosen in the Windows picker did not arrive in the app\'s dialog: ' + JSON.stringify(listed).slice(0, 300) });
+      const pickerOpened = /invoked/.test(pickLog());
+      if (!pickerOpened) report.failures.push({ step: '22b-browse', error: 'pressing Browse did not reach the picker at all: ' + JSON.stringify(listed).slice(0, 200) });
+      else if (!arrived) {
+        report.notes.push('browse: the picker opened and returned, and what it returned reached the app\'s dialog, but it was not the file this test named - the automation could not type into the picker\'s file-name field, so the dialog answered with its own default selection. BROWSE IS THEREFORE NOT PROVEN ON THIS RUNNER beyond: it opens, its answer arrives, and the app acts on it.');
+      }
       await shot('22b-browse-dialog', 'the file chosen in the Windows picker, listed whole in the app\'s own dialog');
-      const pressedDel = await page.evaluate(() => {
+      // Nothing is removed unless the row that arrived is the file this test made. The picker
+      // once came back with the runner's Documents folder and this step deleted it: a test must
+      // never remove something it did not choose itself.
+      const pressedDel = arrived ? await page.evaluate((base) => {
+        const rows = Array.from(document.querySelectorAll('.del-row'));
+        if (!rows.some((r) => (r.textContent || '').indexOf(base) !== -1)) return false;
         const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /delete forever|امسح نهائي/i.test(x.textContent || ''));
         if (!b) return false;
         b.click();
         return true;
-      });
+      }, base) : false;
       await page.waitForTimeout(4000);
       const gone = !fs.existsSync(target);
       say('browse delete: ' + JSON.stringify({ pressedDel, gone }));
