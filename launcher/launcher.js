@@ -186,8 +186,10 @@ if (!forced) {
       };
       // A version that has not drawn its window in twelve seconds is not starting. Go back now,
       // in this same launch, instead of leaving him on a dead window until the next one.
+      // This timer must keep the process alive. A version that opens no window leaves the main
+      // process with nothing to do, and an unref'd timer let it exit quietly - so the rollback
+      // never ran and the pointer was left on a version that never started.
       timer = setTimeout(() => { rollback(String(v), 'it did not draw its window in time'); }, 12000);
-      if (timer.unref) timer.unref();
     }
     try {
       start(v);
