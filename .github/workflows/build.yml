@@ -242,6 +242,11 @@ jobs:
       # way he drives it - Next, Install, Finish - and then the app has to be running this build.
       - name: The update installs through the installer's own window, and the new version starts
         shell: pwsh
+        env:
+          # Authenticated: the runner's shared IP is over the unauthenticated hourly allowance
+          # often enough that this step died on a rate limit twice, and a build that fails on
+          # GitHub's quota says nothing about the app.
+          GH_TOKEN: ${{ github.token }}
         run: |
           $v = "${{ steps.ver.outputs.version }}"
           $exeDir = "C:\Program Files\POOF"
@@ -251,7 +256,7 @@ jobs:
           Start-Sleep -Seconds 2
 
           # The version that is on the machine before the update: the last published release.
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/Abdelrhman41620/poof/releases/latest" -Headers @{ 'User-Agent' = 'poof-build' }
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/Abdelrhman41620/poof/releases/latest" -Headers @{ 'User-Agent' = 'poof-build'; Authorization = "token $env:GH_TOKEN" }
           $old = $rel.assets | Where-Object { $_.name -like 'POOF-Setup-*.exe' } | Select-Object -First 1
           if (-not $old) { throw "the last release carries no installer to update from" }
           $oldVer = $rel.tag_name.TrimStart('v')
