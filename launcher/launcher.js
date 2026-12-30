@@ -76,6 +76,33 @@ function newestOnDisk() {
   } catch (_) { return ''; }
 }
 
+function trialFile(v) { return path.join(dirOf(v), '.trial'); }
+
+function clearTrial(v) { try { fs.rmSync(trialFile(v), { force: true }); } catch (_) {} }
+
+/**
+ * A version that was just installed is on trial.
+ *
+ * The mark is written into its folder before the pointer moves, and only a window that has
+ * actually drawn and said so takes it away. If the mark is still there - because the process
+ * died, or because the timer below ran out - that version did not start, and the pointer goes
+ * back to the one it replaced. Nothing here guesses: the mark is the evidence.
+ */
+function rollback(from, why) {
+  const p = readPointer();
+  const back = String(p.previous || '');
+  note('version ' + from + ' did not start: ' + why);
+  clearTrial(from);
+  if (back && back !== String(from) && usable(back)) {
+    writePointer({ version: back, previous: '' });
+    try { app.relaunch(); } catch (_) {}
+    app.exit(1);
+    return;
+  }
+  // Nothing to go back to: say it and let the window open, because a version that opens is
+  // better than no window at all.
+}
+
 function start(v) {
   const d = dirOf(v);
   // Every module in the app resolves its own files from where it sits, and every PowerShell call
@@ -89,6 +116,12 @@ function start(v) {
 // The order to try: the version the pointer names, then the version it replaced, then whatever is
 // newest on disk. Three chances to end up with a working POOF.
 const pointer = readPointer();
+
+// A trial mark on the version the pointer names means the last start of it never finished. That
+// is answered before it is started again: go back to the version it replaced.
+if (!process.argv.some((a) => a.indexOf('--poof-version=') === 0) && pointer.version && fs.existsSync(trialFile(pointer.version))) {
+  rollback(String(pointer.version), 'the previous start of it did not finish');
+}
 const order = [];
 const forced = (process.argv.find((a) => a.indexOf('--poof-version=') === 0) || '').split('=')[1];
 for (const v of [forced, pointer.version, pointer.previous, newestOnDisk()]) {
@@ -119,11 +152,29 @@ let failedVersion = '';
 if (!forced) {
   for (const v of order) {
     if (!usable(v)) continue;
+    const trial = fs.existsSync(trialFile(v));
+    let timer = null;
+    if (trial) {
+      // The renderer says so from the real UI, after the first paint. Ten seconds is longer than
+      // any start this app has taken on a slow machine and short enough not to look hung.
+      global.__poofTrial = true;
+      global.__poofReady = () => {
+        if (timer) { clearTimeout(timer); timer = null; }
+        global.__poofTrial = false;
+        clearTrial(v);
+      };
+      // A version that has not drawn its window in twelve seconds is not starting. Go back now,
+      // in this same launch, instead of leaving him on a dead window until the next one.
+      timer = setTimeout(() => { rollback(String(v), 'it did not draw its window in time'); }, 12000);
+      if (timer.unref) timer.unref();
+    }
     try {
       start(v);
       loaded = v;
       break;
     } catch (e) {
+      if (timer) clearTimeout(timer);
+      global.__poofTrial = false;
       if (!firstError) { firstError = e; failedVersion = v; }
     }
   }

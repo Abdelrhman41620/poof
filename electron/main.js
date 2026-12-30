@@ -386,6 +386,13 @@ async function iconFor(input, opts = {}) {
   return url;
 }
 
+// The window is up and this is the real UI: the launcher is waiting for exactly this.
+ipcMain.on('ui:ready', () => {
+  try {
+    if (typeof global.__poofReady === 'function') global.__poofReady();
+  } catch (_) {}
+});
+
 ipcMain.handle('app:info', async () => ({
   version: app.getVersion(),
   platform: process.platform,
@@ -993,8 +1000,39 @@ ipcMain.handle('reports:list', async () => {
 });
 ipcMain.handle('downloads:clear', async () => ({ ok: true, removed: downloads.clear() }));
 
+/* The small update: the new version is put on disk beside the running one, checked against the
+ * manifest, and only then does the pointer name it. Nothing that is running is touched. */
+async function installSmall() {
+  const versionDir = path.join(__dirname, '..');
+  const base = path.dirname(versionDir);
+  const versionsDir = path.join(base, 'versions');
+  const pointerFile = path.join(base, 'current.json');
+  const manifestFile = path.join(base, 'manifest-' + app.getVersion() + '.json');
+  if (!fs.existsSync(versionsDir) || !fs.existsSync(pointerFile)) {
+    return { ok: false, error: 'this install predates the safe updater: install the new Setup once, and updates work from then on' };
+  }
+  return update.installApp({
+    currentDir: versionDir,
+    versionsDir,
+    pointerFile,
+    manifestFile,
+    currentVersion: app.getVersion()
+  });
+}
+
 ipcMain.handle('update:install', async () => {
   const st = update.readState();
+  if (update.SMALL_UPDATE_READY && st.downloadedKind === 'app') {
+    const small = await installSmall();
+    if (!small.ok) {
+      // The old version is exactly where it was; say what stopped it instead of starting a
+      // download of the installer behind his back.
+      return { ok: false, error: small.error || 'the update could not be put in place' };
+    }
+    pushUpdate({ type: 'installed', version: small.version, plan: small.plan });
+    setTimeout(() => { app.relaunch(); app.exit(0); }, 400);
+    return { ok: true, kind: 'app', version: small.version, previous: small.previous, plan: small.plan, linked: small.linked, written: small.written };
+  }
   if (!st.downloadedFile) return { ok: false, error: 'there is nothing downloaded to install' };
   let hash = '';
   try { hash = await update.hashFile(st.downloadedFile); } catch (e) { return { ok: false, error: 'the update could not be read' }; }
@@ -1719,10 +1757,20 @@ if (cli.maybeRun(process.argv)) {
         try { quarantine.expireOld(settings.get().purgeAfterDays); } catch (_) {}
       }
       createWindow();
-      // The old tree is kept until the new build has actually drawn its window. A build that
-      // starts and then dies still has its predecessor on disk.
+      // A new version is on trial until it has actually drawn its window: the renderer sends
+      // 'ui:ready' from the real UI once the first paint is done, and that - with the window
+      // loaded and no render process gone - is what tells the launcher to keep it.
+      win.webContents.on('render-process-gone', (_e, details) => {
+        try { update.noteFailure('the window stopped while it was starting: ' + ((details && details.reason) || 'gone')); } catch (_) {}
+        if (global.__poofTrial) { try { process.exit(1); } catch (_) {} }
+      });
       win.webContents.once('did-finish-load', () => {
-        try { update.pruneVersions(app.getAppPath()); } catch (_) {}
+        // The version this process is running is the one the launcher picked; prune reads the
+        // pointer itself, so it is only asked after this version has proved it starts twice.
+        const versionDir = path.join(__dirname, '..');
+        let starts = 0;
+        try { starts = update.countStart(versionDir); } catch (_) { starts = 0; }
+        if (starts >= 2) { try { update.pruneVersions(path.dirname(versionDir)); } catch (_) {} }
       });
       applyShellSettings(settings.get());
       // The Explorer entry is written once, only when what is in the registry is not already

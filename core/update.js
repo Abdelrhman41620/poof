@@ -18,6 +18,12 @@ const netcount = require('./netcount');
 const appupdate = require('./appupdate');
 
 const REPO = 'Abdelrhman41620/poof';
+
+// The small update is built and published; this flag is what stops the app from offering it
+// before the download, the staged install, the launcher's handshake and the rig's failure steps
+// are all in place. A size on screen that is not what gets downloaded is the one thing the app
+// is not allowed to do.
+const SMALL_UPDATE_READY = false;
 const API = 'https://api.github.com/repos/' + REPO + '/releases/latest';
 const UA = 'POOF-updater';
 const WEEK = 7 * 86400000;
@@ -372,11 +378,6 @@ function pickAssets(assets) {
   // of kilobytes instead of eighty megabytes.
   const appZip = list.find((a) => /^app-.*\.zip$/i.test(String((a && a.name) || ''))) || null;
   const manifest = list.find((a) => /^manifest-.*\.json$/i.test(String((a && a.name) || ''))) || null;
-  // The payload is built and published already; what still has to land before the app offers it
-  // is the download and the staged install in the window, the launcher's handshake, and the rig
-  // steps that prove a failed update leaves the old version running. Until then the app keeps
-  // offering the installer, so nothing on his screen can point at a path that is not finished.
-  const SMALL_UPDATE_READY = false;
   const small = SMALL_UPDATE_READY && !!(appZip && manifest);
   // The installer is what a first install runs and what replaces the runtime; an update uses the
   // payload when the release carries one, and falls back to the installer when it does not.
@@ -405,6 +406,11 @@ function dot(currentVersion) {
  */
 async function download(currentVersion, onProgress = () => {}, shouldAbort = () => false, opts = {}) {
   const st = readState();
+  // What was offered is what gets downloaded: when the check named the payload, this fetches the
+  // payload. opts.installer is the screen saying "take the full installer instead".
+  if (SMALL_UPDATE_READY && st.appAssetUrl && st.manifestUrl && !(opts && opts.installer)) {
+    return downloadApp(onProgress, shouldAbort);
+  }
   // One file, the installer. opts.installer is still accepted so an older caller does not break,
   // but there is nothing else to choose now.
   const chosen = { name: st.assetName, url: st.assetUrl, size: Number(st.assetSize || 0) };
@@ -724,6 +730,20 @@ function pruneVersions(base, keep = 2) {
   return { removed, kept: wanted.slice(0, keep) };
 }
 
+/**
+ * How many times this version has started and drawn its window. A version that has done it twice
+ * is trusted, and only then is the one it replaced removed: a version that starts once and dies
+ * on the second launch is not a version worth keeping.
+ */
+function countStart(dir) {
+  const file = path.join(String(dir || ''), '.starts');
+  let n = 0;
+  try { n = Number(JSON.parse(fs.readFileSync(file, 'utf8')).count) || 0; } catch (_) { n = 0; }
+  n += 1;
+  try { fs.writeFileSync(file, JSON.stringify({ count: n, at: new Date().toISOString() }), 'utf8'); } catch (_) {}
+  return n;
+}
+
 /** A failed update is recorded so the next launch can say so instead of staying silent. */
 function noteFailure(error) {
   try {
@@ -931,4 +951,4 @@ async function installApp(o) {
   return { ok: true, version: String(remote.version), previous: String(manifest.version), plan, linked: staged.linked, written: staged.written, dir: newDir };
 }
 
-module.exports = { check, dot, download, install, downloadApp, installApp, installVersion, proveVersion, pruneVersions, readPointer, writePointer, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS, pickAssets, head, latestTag, liveCheck, tagFromUrl, LATEST_PAGE, requestFile, writeRequest, readRequest, clearRequest, waitForExit };
+module.exports = { check, dot, download, install, downloadApp, installApp, SMALL_UPDATE_READY, countStart, installVersion, proveVersion, pruneVersions, readPointer, writePointer, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS, pickAssets, head, latestTag, liveCheck, tagFromUrl, LATEST_PAGE, requestFile, writeRequest, readRequest, clearRequest, waitForExit };

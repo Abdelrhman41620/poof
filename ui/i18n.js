@@ -715,6 +715,7 @@ window.POOF_AR = {
   'Last time': 'آخر مرة',
   '{n} removed · {size} freed': '{n} اتمسح · {size} اتحرر',
   '{n} removed': '{n} اتمسح',
+  'update': 'تحديث',
   'Deleted': 'اتمسح',
   'Delete forever?': 'تمسح نهائي؟',
   'This removes it from the disk. There is no Recycle Bin and nothing is left behind.': 'ده بيمسحه من الهارد نهائي. مفيش سلة محذوفات ومش بيسيب أي حاجة وراه.',

@@ -3,6 +3,9 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('poof', {
   info: () => ipcRenderer.invoke('app:info'),
+  // The window is drawn and this is the real UI. The launcher waits for this before it accepts a
+  // new version, so a version that opens on a blank window is a version that did not start.
+  uiReady: () => ipcRenderer.send('ui:ready'),
   // The real path of a file dragged onto the window. A browser File object carries no path,
   // and a delete tool that cannot name the file it is deleting is no use.
   pathForFile: (file) => {

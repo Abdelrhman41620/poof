@@ -820,7 +820,18 @@ test('pressing Install starts the installer window and closes POOF, with nothing
   assert.ok(main.includes('await update.install(st.downloadedFile)'), 'the handler must run the installer');
   assert.ok(main.includes('return { ok: true, kind: \'installer\', ui: true'), 'it must report the window, not a silent install');
   assert.ok(main.includes('app.exit(0)'), 'POOF has to close for the installer to replace its files');
-  assert.ok(!main.includes("downloadedKind === 'app'"), 'the app-zip branch must be gone');
+  // The in-place app zip is what left 4.8.3 unable to start, and it is still gone: no helper,
+  // no writing over the files that are running. What replaced it is a payload that is unpacked
+  // into a version folder of its own and switched to by a pointer, so the rule this test keeps
+  // is not "no app payload" but "never in place".
+  assert.ok(!main.includes('update.installVersion('), 'nothing unpacks a payload over the files that are running');
+  // The old silent flags are still answered, and the answer is a refusal: a build on a machine
+  // that is told to run one must say so rather than open a window with no app in it.
+  const legacy = /--apply-app-update'\)\) \{[\s\S]{0,400}?noteFailure\(/.test(main);
+  assert.ok(legacy, 'the old silent flags must only refuse');
+  assert.ok(main.includes('await installSmall()'), 'the payload path goes through the staged install');
+  assert.ok(update.includes('async function installApp('), 'the staged install lives in core/update.js');
+  assert.ok(update.includes('appupdate.stage('), 'the staged install is the hardlinked one, not an unpack over the running files');
   assert.ok(!main.includes("['--apply-app-update']"), 'nothing starts the silent helper any more');
   assert.ok(!main.includes("['--apply-update', st.downloadedFile]"), 'nothing starts the silent installer any more');
   assert.ok(update.includes("spawn(file, [],"), 'no arguments: the wizard, not /S');

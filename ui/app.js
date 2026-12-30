@@ -2659,11 +2659,11 @@ function renderSettings(main) {
     install.appendChild(icon(stored ? 'i-check' : 'i-download'));
     install.appendChild(el('span', '', t('Install')));
     install.onclick = updateInstall;
-    // What the button will actually download, named and measured: the installer, the same file a
-    // first install runs. Saying the size before it starts is the difference between choosing and
-    // being surprised by 82 MB.
+    // What the button will actually download, named and measured. An update that carries only
+    // the app is called an update and shows its own size - a few hundred kilobytes - instead of
+    // being called the installer and making him expect 82 MB.
     const size = stored ? stored.size : (upd.assetSize || upd.size || 0);
-    const what = t('installer');
+    const what = upd.kind === 'app' ? t('update') : t('installer');
     updCard.appendChild(row(t('POOF ') + (upd.latestVersion || '') + ' ' + t('is available'),
       t('you have ') + (S.version || '') + ' · ' + what + (size ? ' · ' + (stored ? t('already downloaded') : t('downloads ') + fmtDownload(size)) : ''), install));
   } else {
@@ -4025,6 +4025,9 @@ async function boot() {
   renderDetail();
   firstPaint = false;
   if (S.view === 'home') bootMotion();
+  // The window is drawn and this is the real UI, not a stub: the launcher is told, so a version
+  // that opens and then dies cannot pass for a version that works.
+  try { if (api.uiReady) api.uiReady(); } catch (_) {}
   // From here on nothing can keep the window from being drawn: each step stands on its own.
   const info = api.info ? await safe(() => api.info(), { version: '4.3.0' }) : { version: '4.3.0' };
   {
