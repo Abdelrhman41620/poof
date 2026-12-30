@@ -145,6 +145,8 @@ async function rollbackProof() {
     // A main process that starts, opens no window and never reports itself ready.
     fs.writeFileSync(path.join(badDir, 'electron', 'main.js'),
       "'use strict';\nconst { app } = require('electron');\napp.whenReady().then(() => { /* never ready */ });\n", 'utf8');
+    // The mark the updater writes, with no startedAt: this version has never been started. The
+    // launcher must therefore try it, wait for the window that never comes, and put it back.
     fs.writeFileSync(path.join(badDir, '.trial'), JSON.stringify({ at: new Date().toISOString(), from: good }), 'utf8');
     fs.writeFileSync(pointerFile, JSON.stringify({ version: bad, previous: good }, null, 2), 'utf8');
     try { fs.rmSync(failedFile, { force: true }); } catch (_) {}
@@ -168,7 +170,13 @@ async function rollbackProof() {
     out.pointer = pointerNow;
     out.waited = Date.now() - started;
     out.trialGone = !fs.existsSync(path.join(badDir, '.trial'));
-    try { out.reason = JSON.parse(fs.readFileSync(failedFile, 'utf8')).error || ''; } catch (_) { out.reason = ''; }
+    // The app takes update-failed.json away when it shows the line, so the durable record is the
+    // launcher's own log: what happened to an update is not something that disappears when read.
+    try {
+      const logFile = path.join(process.env.LOCALAPPDATA || '', 'POOF', 'Logs', 'updates.log');
+      const lines = fs.readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean);
+      out.reason = lines.filter((l) => l.indexOf(bad) !== -1).pop() || '';
+    } catch (_) { out.reason = ''; }
     // A window on the screen, not just a pointer that moved: the relaunched version has to open.
     let titles = '';
     try {
@@ -181,7 +189,9 @@ async function rollbackProof() {
 
     if (!pointerNow || pointerNow.version !== good) fail('rollback', 'the pointer still names ' + (pointerNow && pointerNow.version) + ' after a version that never reported ready');
     if (!out.trialGone) fail('rollback', 'the trial mark was left on a version that did not start');
-    if (!/9\.9\.8|did not/i.test(out.reason)) fail('rollback', 'nothing was written down about the version that did not start: ' + JSON.stringify(out.reason));
+    if (!out.reason) fail('rollback', 'nothing was written down about the version that did not start');
+    else if (!/9\.9\.8/.test(out.reason)) fail('rollback', 'the record of the failed update does not name the version: ' + JSON.stringify(out.reason));
+    else report.notes.push('rollback: ' + out.reason.slice(0, 200));
     if (!out.windows.length) fail('rollback', 'no POOF window came back after the rollback');
     out.ok = report.failures.every((f) => f.where !== 'rollback');
   } catch (e) {

@@ -43,6 +43,14 @@ function note(text) {
     fs.writeFileSync(path.join(dir, 'update-failed.json'),
       JSON.stringify({ at: new Date().toISOString(), error: String(text || '') }), 'utf8');
   } catch (_) {}
+  // The app takes that file away when it shows the line, so the record of what happened to an
+  // update would be gone the moment it was read. This one is never consumed.
+  try {
+    const logs = path.join(baseDir(), 'Logs');
+    fs.mkdirSync(logs, { recursive: true });
+    fs.appendFileSync(path.join(logs, 'updates.log'),
+      new Date().toISOString() + '  ' + String(text || '') + '\n', 'utf8');
+  } catch (_) {}
 }
 
 function dirOf(v) {
@@ -119,7 +127,13 @@ const pointer = readPointer();
 
 // A trial mark on the version the pointer names means the last start of it never finished. That
 // is answered before it is started again: go back to the version it replaced.
-if (!process.argv.some((a) => a.indexOf('--poof-version=') === 0) && pointer.version && fs.existsSync(trialFile(pointer.version))) {
+// The mark the updater writes says "this version has not started yet"; the launcher adds a
+// startedAt to it before it starts one. Only a mark with a startedAt means a start that died.
+function trialStarted(v) {
+  try { return !!JSON.parse(fs.readFileSync(trialFile(v), 'utf8')).startedAt; } catch (_) { return false; }
+}
+
+if (!process.argv.some((a) => a.indexOf('--poof-version=') === 0) && pointer.version && trialStarted(pointer.version)) {
   rollback(String(pointer.version), 'the previous start of it did not finish');
 }
 const order = [];
@@ -158,6 +172,13 @@ if (!forced) {
       // The renderer says so from the real UI, after the first paint. Ten seconds is longer than
       // any start this app has taken on a slow machine and short enough not to look hung.
       global.__poofTrial = true;
+      // From here on, a mark that is still there means this start died: nothing else can be
+      // assumed about a version whose process is gone.
+      try {
+        const m = JSON.parse(fs.readFileSync(trialFile(v), 'utf8'));
+        m.startedAt = new Date().toISOString();
+        fs.writeFileSync(trialFile(v), JSON.stringify(m), 'utf8');
+      } catch (_) {}
       global.__poofReady = () => {
         if (timer) { clearTimeout(timer); timer = null; }
         global.__poofTrial = false;
