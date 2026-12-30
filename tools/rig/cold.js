@@ -152,12 +152,29 @@ async function rollbackProof() {
     try { fs.rmSync(failedFile, { force: true }); } catch (_) {}
     say('rollback: pointed at ' + bad + ' with a trial mark, previous ' + good);
 
+    // Nothing of POOF's may be running first: the app takes a single-instance lock, so a launch
+    // while another copy is alive hands over to it and exits - which looks exactly like "the
+    // launcher did nothing" and was how this step failed twice for the wrong reason.
+    try {
+      require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-Command',
+        "Get-Process -Name POOF -ErrorAction SilentlyContinue | Stop-Process -Force"],
+        { encoding: 'utf8', timeout: 30000, windowsHide: true });
+    } catch (_) {}
+    await new Promise((r) => setTimeout(r, 2000));
+
     // The real exe, no rig flag, the way he starts it.
     const env = Object.assign({}, process.env);
     delete env.POOF_RIG; delete env.POOF_RIG_EXE; delete env.POOF_RIG_OUT;
     const { spawn } = require('child_process');
     const child = spawn(EXE, [], { env, detached: true, stdio: 'ignore' });
     child.unref();
+    let exitCode = null;
+    child.on('exit', (code) => { exitCode = code; });
+    child.on('error', (e) => { exitCode = 'spawn failed: ' + ((e && e.message) || e); });
+    await new Promise((r) => setTimeout(r, 3000));
+    out.aliveAfter3s = exitCode === null;
+    out.exitCode = exitCode;
+    if (exitCode !== null) fail('rollback', 'the installed app did not stay running after the launch: ' + JSON.stringify(exitCode));
 
     // Twelve seconds to give up, then the relaunch: twenty-five is enough to see both.
     const started = Date.now();
