@@ -23,7 +23,7 @@ const REPO = 'Abdelrhman41620/poof';
 // before the download, the staged install, the launcher's handshake and the rig's failure steps
 // are all in place. A size on screen that is not what gets downloaded is the one thing the app
 // is not allowed to do.
-const SMALL_UPDATE_READY = false;
+const SMALL_UPDATE_READY = true;
 const API = 'https://api.github.com/repos/' + REPO + '/releases/latest';
 const UA = 'POOF-updater';
 const WEEK = 7 * 86400000;
