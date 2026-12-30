@@ -118,6 +118,89 @@ async function oneLaunch(n, extraArgs) {
   return launch;
 }
 
+/**
+ * A version that never says it is ready is put back.
+ *
+ * The launcher only keeps a new version once its window has drawn and the renderer has said so.
+ * This plants a version whose main process starts and does nothing - no window, no ready signal -
+ * marks it as a trial, points the install at it, and starts the installed exe exactly as he would.
+ * What has to be true afterwards: the pointer is back on the version it replaced, the trial mark
+ * is gone, the reason is written down, and a POOF window is on the screen.
+ */
+async function rollbackProof() {
+  const appDir = path.join(path.dirname(EXE), 'resources', 'app');
+  const versionsDir = path.join(appDir, 'versions');
+  const pointerFile = path.join(appDir, 'current.json');
+  const failedFile = path.join(process.env.LOCALAPPDATA || '', 'POOF', 'update-failed.json');
+  const bad = '9.9.8';
+  const badDir = path.join(versionsDir, bad);
+  let pointerBefore = null;
+  const out = { where: 'rollback', ok: false };
+  try {
+    pointerBefore = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+    const good = String(pointerBefore.version || '');
+    if (!good) throw new Error('the pointer names no version');
+    fs.rmSync(badDir, { recursive: true, force: true });
+    fs.cpSync(path.join(versionsDir, good), badDir, { recursive: true });
+    // A main process that starts, opens no window and never reports itself ready.
+    fs.writeFileSync(path.join(badDir, 'electron', 'main.js'),
+      "'use strict';\nconst { app } = require('electron');\napp.whenReady().then(() => { /* never ready */ });\n", 'utf8');
+    fs.writeFileSync(path.join(badDir, '.trial'), JSON.stringify({ at: new Date().toISOString(), from: good }), 'utf8');
+    fs.writeFileSync(pointerFile, JSON.stringify({ version: bad, previous: good }, null, 2), 'utf8');
+    try { fs.rmSync(failedFile, { force: true }); } catch (_) {}
+    say('rollback: pointed at ' + bad + ' with a trial mark, previous ' + good);
+
+    // The real exe, no rig flag, the way he starts it.
+    const env = Object.assign({}, process.env);
+    delete env.POOF_RIG; delete env.POOF_RIG_EXE; delete env.POOF_RIG_OUT;
+    const { spawn } = require('child_process');
+    const child = spawn(EXE, [], { env, detached: true, stdio: 'ignore' });
+    child.unref();
+
+    // Twelve seconds to give up, then the relaunch: twenty-five is enough to see both.
+    const started = Date.now();
+    let pointerNow = null;
+    while (Date.now() - started < 30000) {
+      await new Promise((r) => setTimeout(r, 1000));
+      try { pointerNow = JSON.parse(fs.readFileSync(pointerFile, 'utf8')); } catch (_) { pointerNow = null; }
+      if (pointerNow && pointerNow.version === good) break;
+    }
+    out.pointer = pointerNow;
+    out.waited = Date.now() - started;
+    out.trialGone = !fs.existsSync(path.join(badDir, '.trial'));
+    try { out.reason = JSON.parse(fs.readFileSync(failedFile, 'utf8')).error || ''; } catch (_) { out.reason = ''; }
+    // A window on the screen, not just a pointer that moved: the relaunched version has to open.
+    let titles = '';
+    try {
+      titles = require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-Command',
+        "Get-Process -Name POOF -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.MainWindowTitle }"],
+        { encoding: 'utf8', timeout: 30000, windowsHide: true }) || '';
+    } catch (_) { titles = ''; }
+    out.windows = titles.trim().split(/\r?\n/).filter(Boolean);
+    say('rollback: pointer ' + JSON.stringify(out.pointer) + ', trial mark gone ' + out.trialGone + ', reason "' + out.reason + '", windows ' + JSON.stringify(out.windows));
+
+    if (!pointerNow || pointerNow.version !== good) fail('rollback', 'the pointer still names ' + (pointerNow && pointerNow.version) + ' after a version that never reported ready');
+    if (!out.trialGone) fail('rollback', 'the trial mark was left on a version that did not start');
+    if (!/9\.9\.8|did not/i.test(out.reason)) fail('rollback', 'nothing was written down about the version that did not start: ' + JSON.stringify(out.reason));
+    if (!out.windows.length) fail('rollback', 'no POOF window came back after the rollback');
+    out.ok = report.failures.every((f) => f.where !== 'rollback');
+  } catch (e) {
+    fail('rollback', (e && e.message) || e);
+  } finally {
+    // Whatever happened, the machine is left exactly as it was found.
+    try { fs.rmSync(badDir, { recursive: true, force: true }); } catch (_) {}
+    if (pointerBefore) { try { fs.writeFileSync(pointerFile, JSON.stringify(pointerBefore, null, 2), 'utf8'); } catch (_) {} }
+    try { fs.rmSync(failedFile, { force: true }); } catch (_) {}
+    try {
+      require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-Command',
+        "Get-Process -Name POOF -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | Stop-Process -Force"],
+        { encoding: 'utf8', timeout: 30000, windowsHide: true });
+    } catch (_) {}
+  }
+  report.rollback = out;
+  return out;
+}
+
 async function main() {
   if (!EXE || !fs.existsSync(EXE)) {
     fail('cold', 'no installed exe to launch: POOF_COLD_EXE=' + JSON.stringify(EXE));
@@ -136,6 +219,8 @@ async function main() {
     // Windows may be saying: the screens he asked to move must still move, and the report says
     // what the window itself decided.
     const c = await oneLaunch(3, ['--force-prefers-reduced-motion']);
+    // A bad update must cost a restart, not the install: the last thing this script proves.
+    await rollbackProof();
     for (const l of [a, b, c]) {
       if (l.error) continue;
       if (!l.state || l.state.error) { fail('cold-' + l.n, 'the window could not be read: ' + JSON.stringify(l.state)); continue; }

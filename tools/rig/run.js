@@ -3606,9 +3606,14 @@ async function main() {
       }
       fs.writeFileSync(path.join(fake, 'ui/app.js'), '/* the rig changed this line */\n' + fs.readFileSync(path.join(versionDir, 'ui', 'app.js'), 'utf8'));
       const targetVersion = '9.9.9';
+      // Two manifests, and they are not the same one: the local side describes what is installed
+      // now, the remote side what is on offer. Passing the same object twice made the first run
+      // of this step refuse a good payload for the wrong reason - the "installed" version was
+      // already 9.9.9, so nothing was newer.
       const manifest = await appupdate.manifestOf(fake, targetVersion);
-      const manifestFile = path.join(work, 'manifest-' + targetVersion + '.json');
-      fs.writeFileSync(manifestFile, JSON.stringify(manifest), 'utf8');
+      const installed = await appupdate.manifestOf(versionDir, runningVersion);
+      const manifestFile = path.join(work, 'manifest-' + runningVersion + '.json');
+      fs.writeFileSync(manifestFile, JSON.stringify(installed), 'utf8');
       const zipFile = path.join(work, 'app-' + targetVersion + '.zip');
       zipLib.create(fake, zipFile);
       say('update: payload ' + fs.statSync(zipFile).size + ' bytes for ' + manifest.files.length + ' files');
@@ -3643,6 +3648,10 @@ async function main() {
       const badFolder = fs.existsSync(path.join(layout.versionsDir, targetVersion));
       say('update: a tampered payload said ' + JSON.stringify(bad).slice(0, 200) + ', pointer now ' + pointerAfterBad.version + ', folder made ' + badFolder);
       if (bad && bad.ok) report.failures.push({ step: '50-small-update', error: 'a payload whose file does not match the manifest was installed' });
+      // Refused for the right reason: the file in the archive is not the one the manifest names.
+      if (bad && !bad.ok && !/does not match the manifest|does not carry/.test(String(bad.error || ''))) {
+        report.failures.push({ step: '50-small-update', error: 'the tampered payload was refused, but not for the tampering: ' + bad.error });
+      }
       if (badFolder) report.failures.push({ step: '50-small-update', error: 'a refused payload left a version folder behind' });
       if (pointerAfterBad.version !== pointerBefore.version) report.failures.push({ step: '50-small-update', error: 'a refused payload moved the pointer to ' + pointerAfterBad.version });
       if (!report.failures.some((f) => f.step === '50-small-update')) report.notes.push('update: a tampered payload was refused (' + ((bad && bad.error) || '') + ') and the pointer stayed on ' + pointerAfterBad.version);
