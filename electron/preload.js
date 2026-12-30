@@ -31,6 +31,9 @@ contextBridge.exposeInMainWorld('poof', {
   // True only when the app was started by the screenshot rig. The rig drives a real removal
   // through the app's own dialog; nothing in a person's copy can reach the hook that uses this.
   rig: process.env.POOF_RIG === '1',
+  // Rig only, and only when the app was started by the rig: the staged install, driven with a
+  // payload the rig builds itself so the failure paths can be proved without a release.
+  rigInstallApp: (o) => (process.env.POOF_RIG === '1' ? ipcRenderer.invoke('rig:install-app', o) : Promise.resolve({ ok: false, error: 'not a rig run' })),
   admin: {
     check: (force) => ipcRenderer.invoke('admin:check', force),
     relaunch: () => ipcRenderer.invoke('admin:relaunch')

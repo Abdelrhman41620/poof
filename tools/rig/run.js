@@ -3548,6 +3548,113 @@ async function main() {
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
     } catch (e) { report.failures.push({ step: '42-ladder', error: String((e && e.message) || e) }); }
 
+    // ---- the small update: a payload is refused unless every file matches, and a good one is
+    // put beside the running version without copying what did not change ----
+    // He asked for an update that is 20-30 MB and not the whole app. The download is the payload
+    // and the install is a staged folder; both are driven here through the app's own install
+    // path, with a payload this rig builds, so a failure cannot hide behind a green check.
+    try {
+      const appupdate = require(path.join(process.env.POOF_REPO || path.resolve(__dirname, '..', '..'), 'core', 'appupdate'));
+      const zipLib = require(path.join(process.env.POOF_REPO || path.resolve(__dirname, '..', '..'), 'core', 'zip'));
+      const repoRoot = path.resolve(__dirname, '..', '..');
+      const runningVersion = String(JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version || '');
+      // The tree the app is running from: resources\app when installed, the staged tree under the
+      // rig. POOF_APP_DIR is what the launcher sets for the version it started.
+      const appRoot = process.env.POOF_APP_DIR ? path.dirname(process.env.POOF_APP_DIR) : path.join(repoRoot, 'stage', 'approot');
+      const versionDir = process.env.POOF_APP_DIR || path.join(appRoot, 'versions', runningVersion);
+      const layout = {
+        currentDir: versionDir,
+        versionsDir: path.join(appRoot, 'versions'),
+        pointerFile: path.join(appRoot, 'current.json')
+      };
+      const pointerBefore = JSON.parse(fs.readFileSync(layout.pointerFile, 'utf8'));
+      say('update: running from ' + versionDir + ', pointer ' + JSON.stringify(pointerBefore));
+
+      // A payload for a version that does not exist: two files changed, the rest untouched.
+      const work = path.join(require('os').tmpdir(), 'poof-payload-' + Date.now());
+      const fake = path.join(work, 'src');
+      fs.mkdirSync(fake, { recursive: true });
+      for (const rel of ['package.json', 'ui/app.js', 'core/update.js']) {
+        const from = path.join(versionDir, rel);
+        fs.mkdirSync(path.dirname(path.join(fake, rel)), { recursive: true });
+        fs.copyFileSync(from, path.join(fake, rel));
+      }
+      fs.writeFileSync(path.join(fake, 'ui/app.js'), '/* the rig changed this line */\n' + fs.readFileSync(path.join(versionDir, 'ui', 'app.js'), 'utf8'));
+      const targetVersion = '9.9.9';
+      const manifest = await appupdate.manifestOf(fake, targetVersion);
+      const manifestFile = path.join(work, 'manifest-' + targetVersion + '.json');
+      fs.writeFileSync(manifestFile, JSON.stringify(manifest), 'utf8');
+      const zipFile = path.join(work, 'app-' + targetVersion + '.zip');
+      zipLib.create(fake, zipFile);
+      say('update: payload ' + fs.statSync(zipFile).size + ' bytes for ' + manifest.files.length + ' files');
+
+      // 1. The payload is tampered with: one file in the archive is not the one the manifest names.
+      const badDir = path.join(work, 'bad');
+      fs.mkdirSync(badDir, { recursive: true });
+      for (const f of manifest.files) {
+        const src = path.join(fake, f.path);
+        const dst = path.join(badDir, f.path);
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(src, dst);
+      }
+      fs.writeFileSync(path.join(badDir, 'ui/app.js'), 'not what was published\n');
+      const badZip = path.join(work, 'bad.zip');
+      zipLib.create(badDir, badZip);
+      // installApp reads the payload from the update state file; point it there for this run.
+      const statePath = path.join(process.env.LOCALAPPDATA || '', 'POOF', 'update-state.json');
+      let stateBefore = '';
+      try { stateBefore = fs.readFileSync(statePath, 'utf8'); } catch (_) { stateBefore = ''; }
+      const put = (zipPath) => {
+        let st = {};
+        try { st = JSON.parse(fs.readFileSync(statePath, 'utf8')); } catch (_) { st = {}; }
+        st.downloadedFile = zipPath;
+        st.downloadedKind = 'app';
+        fs.mkdirSync(path.dirname(statePath), { recursive: true });
+        fs.writeFileSync(statePath, JSON.stringify(st), 'utf8');
+      };
+      put(badZip);
+      const bad = await page.evaluate((o) => window.poof.rigInstallApp(o), Object.assign({ manifestFile, currentVersion: pointerBefore.version, remote: manifest }, layout));
+      const pointerAfterBad = JSON.parse(fs.readFileSync(layout.pointerFile, 'utf8'));
+      const badFolder = fs.existsSync(path.join(layout.versionsDir, targetVersion));
+      say('update: a tampered payload said ' + JSON.stringify(bad).slice(0, 200) + ', pointer now ' + pointerAfterBad.version + ', folder made ' + badFolder);
+      if (bad && bad.ok) report.failures.push({ step: '50-small-update', error: 'a payload whose file does not match the manifest was installed' });
+      if (badFolder) report.failures.push({ step: '50-small-update', error: 'a refused payload left a version folder behind' });
+      if (pointerAfterBad.version !== pointerBefore.version) report.failures.push({ step: '50-small-update', error: 'a refused payload moved the pointer to ' + pointerAfterBad.version });
+      if (!report.failures.some((f) => f.step === '50-small-update')) report.notes.push('update: a tampered payload was refused (' + ((bad && bad.error) || '') + ') and the pointer stayed on ' + pointerAfterBad.version);
+
+      // 2. The same payload, intact: it installs beside the running version, hardlinks what did
+      // not change, and moves the pointer.
+      put(zipFile);
+      const good = await page.evaluate((o) => window.poof.rigInstallApp(o), Object.assign({ manifestFile, currentVersion: pointerBefore.version, remote: manifest }, layout));
+      say('update: the intact payload said ' + JSON.stringify(good).slice(0, 240));
+      const newDir = path.join(layout.versionsDir, targetVersion);
+      const pointerAfterGood = JSON.parse(fs.readFileSync(layout.pointerFile, 'utf8'));
+      if (!good || !good.ok) report.failures.push({ step: '51-small-update', error: 'an intact payload was refused: ' + ((good && good.error) || 'no answer') });
+      else {
+        if (!fs.existsSync(newDir)) report.failures.push({ step: '51-small-update', error: 'the new version folder was not made' });
+        if (pointerAfterGood.version !== targetVersion) report.failures.push({ step: '51-small-update', error: 'the pointer still says ' + pointerAfterGood.version });
+        if (pointerAfterGood.previous !== pointerBefore.version) report.failures.push({ step: '51-small-update', error: 'the pointer does not remember the version it replaced' });
+        const changed = fs.readFileSync(path.join(newDir, 'ui/app.js'), 'utf8');
+        if (changed.indexOf('the rig changed this line') === -1) report.failures.push({ step: '51-small-update', error: 'the changed file did not arrive' });
+        // The file that did not change is the same bytes on the disk: one copy, two names.
+        const sameA = fs.statSync(path.join(versionDir, 'package.json'));
+        const sameB = fs.statSync(path.join(newDir, 'package.json'));
+        const linked = sameA.ino && sameB.ino && sameA.ino === sameB.ino;
+        say('update: unchanged file link counts ' + sameA.nlink + '/' + sameB.nlink + ', same inode ' + !!linked);
+        if (!linked && sameB.nlink < 2) report.notes.push('update: the unchanged file was copied, not linked (this file system would not link)');
+        if (!report.failures.some((f) => f.step === '51-small-update')) {
+          report.notes.push('update: the payload installed beside the running version, linked ' + good.linked + ', wrote ' + good.written + ', pointer ' + pointerAfterGood.version + ' with ' + pointerAfterGood.previous + ' kept');
+        }
+      }
+      await shot('51-small-update', 'the small update installed beside the running version');
+
+      // Put the install back exactly as it was: the rig does not leave a fake version behind.
+      try { fs.rmSync(newDir, { recursive: true, force: true }); } catch (_) {}
+      try { fs.writeFileSync(layout.pointerFile, JSON.stringify(pointerBefore, null, 2), 'utf8'); } catch (_) {}
+      try { if (stateBefore) fs.writeFileSync(statePath, stateBefore, 'utf8'); else fs.rmSync(statePath, { force: true }); } catch (_) {}
+      try { fs.rmSync(work, { recursive: true, force: true }); } catch (_) {}
+    } catch (e) { report.failures.push({ step: '50-small-update', error: String((e && e.message) || e) }); }
+
     // ---- quarantine: the two buttons that undo a removal, pressed for real on this machine ----
     // Everything here is read from the row that is on screen: the label on the row is the identity
     // that ties the press to the entry in the store, and to the same row afterwards. Pressing a

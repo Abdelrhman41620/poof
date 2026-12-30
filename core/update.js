@@ -927,11 +927,16 @@ async function installApp(o) {
   }
   if (!manifest || !manifest.files || !manifest.files.length) return { ok: false, error: 'what is installed could not be read' };
 
-  let remote = null;
-  try {
-    const res = await get(st.manifestUrl, { headers: { Accept: 'application/json' } });
-    remote = JSON.parse(res.body.toString('utf8'));
-  } catch (e) { return { ok: false, error: 'the manifest could not be read: ' + ((e && e.message) || e) }; }
+  // The manifest of the version being installed. It comes from the release, or - for the rig,
+  // which proves the failure paths with a payload it builds itself - from the caller.
+  let remote = o.remote || null;
+  if (!remote) {
+    try {
+      const res = await get(st.manifestUrl, { headers: { Accept: 'application/json' } });
+      remote = JSON.parse(res.body.toString('utf8'));
+    } catch (e) { return { ok: false, error: 'the manifest could not be read: ' + ((e && e.message) || e) }; }
+  }
+  if (!remote || !Array.isArray(remote.files) || !remote.files.length) return { ok: false, error: 'the manifest names no files' };
   if (!isNewer(remote.version, manifest.version)) return { ok: false, error: 'the version on offer is not newer than the one installed' };
 
   const newDir = path.join(versionsDir, String(remote.version));

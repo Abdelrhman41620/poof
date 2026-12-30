@@ -1051,6 +1051,23 @@ ipcMain.handle('update:install', async () => {
   return { ok: true, kind: 'installer', ui: true, file: st.downloadedFile };
 });
 
+/* Rig only: the staged install, given a payload the rig made itself, so the failure paths can be
+ * proved on a real machine without a release and without the network. It runs the same
+ * update.installApp the button runs - a door, not a second implementation. */
+if (process.env.POOF_RIG === '1') {
+  ipcMain.handle('rig:install-app', async (_e, o) => {
+    const opts = o || {};
+    return update.installApp({
+      currentDir: String(opts.currentDir || ''),
+      versionsDir: String(opts.versionsDir || ''),
+      pointerFile: String(opts.pointerFile || ''),
+      manifestFile: String(opts.manifestFile || ''),
+      currentVersion: String(opts.currentVersion || app.getVersion()),
+      remote: opts.remote || null
+    });
+  });
+}
+
 ipcMain.handle('apps:icon', async (_e, p) => iconFor(p, { legacy: !!(p && p.legacy) }));
 
 /* Why a row has no icon: every candidate that was tried, whether it was on disk, and what the
