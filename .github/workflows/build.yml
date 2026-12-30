@@ -137,7 +137,10 @@ jobs:
           if ($png.Count -lt 15) { throw "only $($png.Count) screenshots - the rig did not walk the app" }
           $j = Get-Content $report -Raw | ConvertFrom-Json
           $bad = @($j.failures)
-          Write-Host "screenshots: $($png.Count); failed steps: $($bad.Count)"
+          $notes = @($j.notes)
+          Write-Host "screenshots: $($png.Count); failed steps: $($bad.Count); notes: $($notes.Count)"
+          # What the rig could not measure is printed beside what it did: a note is not a pass.
+          if ($notes.Count) { $notes | ForEach-Object { Write-Host "  note: $_" } }
           if ($bad.Count) { $bad | ForEach-Object { Write-Host "  failed: $($_.step) $($_.error)" }; throw "$($bad.Count) rig steps failed" }
 
       - name: Prove the packaged app carries its PowerShell scripts

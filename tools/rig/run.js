@@ -775,12 +775,21 @@ async function main() {
         return { row, kind, text: m[0], bytes: Math.round(n * mult) };
       }).catch(() => null);
       say('update check: the screen says ' + JSON.stringify(shownSize));
-      if (upd.error) {
+      // GitHub answers an unauthenticated API call with 403 once the runner's shared IP has spent
+      // its hourly allowance. That is this machine being refused, not POOF failing, so it is
+      // written down as not measured - with the reason - instead of failing a release on a third
+      // party's rate limit, or passing a check that measured nothing.
+      const refusedByGithub = /HTTP 403/.test(String(upd.error || ''));
+      if (refusedByGithub) {
+        report.notes.push('13-update-check: GitHub refused this machine (403 - the shared runner IP is over its hourly allowance), so the live check was NOT measured on this run: ' + upd.error);
+      } else if (upd.error) {
         report.failures.push({ step: '13-update-check', error: 'the update check could not run: ' + upd.error });
       } else if (!upd.ok) {
         report.failures.push({ step: '13-update-check', error: 'the update check failed against the release feed: ' + (upd.error || 'no reason given') });
       } else if (!upd.newer) {
         report.notes.push('13-update-check: this build is the latest release, so there was no download size to check');
+      } else if (refusedByGithub) {
+        // Nothing was measured, so nothing is asserted about what the card would say.
       } else {
         if (upd.kind !== 'installer') report.failures.push({ step: '13-update-check', error: 'the update is not the installer any more: ' + JSON.stringify(upd) });
         else if (!(upd.size > 1024 * 1024)) report.failures.push({ step: '13-update-check', error: 'the installer it would download is only ' + upd.size + ' bytes' });
