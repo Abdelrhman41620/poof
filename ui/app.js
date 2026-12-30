@@ -2496,6 +2496,9 @@ if ((api && api.rig) || (typeof location !== 'undefined' && String(location.sear
   };
   // The delete dialog, opened on real paths, so a run can prove the awkward files go.
   window.__rigDeleteForever = (paths) => deleteForever(paths);
+  // What the app itself thinks of a path: the same measure the dialog uses, so a rig step can
+  // show what the app saw instead of inferring it from the words on the screen.
+  window.__rigMeasure = (paths) => api.files.measure(Array.isArray(paths) ? paths : [paths]);
   window.__rigPending = (n) => {
     S.restartCount = Math.max(1, Number(n) || 1);
     renderBanner();
@@ -3486,7 +3489,12 @@ async function deleteForever(paths) {
     nm.appendChild(el('b', '', it.name || it.path));
     nm.appendChild(el('small', '', it.path));
     r.appendChild(nm);
-    r.appendChild(el('div', 'sz', it.exists ? fmtBytes(it.bytes) + (it.truncated ? '+' : '') : t('It is not there any more')));
+    // A size that could not be read is not a size of zero, and a look that was refused is not a
+    // file that has gone: both are said plainly instead of being guessed at.
+    const sizeLine = !it.exists
+      ? t('It is not there any more')
+      : (it.lookedRefused ? t('Its size could not be read') : fmtBytes(it.bytes) + (it.truncated ? '+' : ''));
+    r.appendChild(el('div', 'sz', sizeLine));
     body.appendChild(r);
   });
   if (items.length > 1) body.appendChild(el('div', 'hint', t('{n} items · {size} in total', { n: items.length, size: fmtBytes(total) })));

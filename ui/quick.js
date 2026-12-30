@@ -26,6 +26,7 @@
       'شغال بدون صلاحيات المسؤول: ممكن ملف محمي في ويندوز ميروحش.',
     'POOF will not remove this: {reason}': 'POOF مش هيمسح ده: {reason}',
     'It is not there any more': 'مش موجود خلاص',
+    'Its size could not be read': 'حجمه مش مقروء',
     'Close': 'اقفل',
     '{n} items': '{n} عناصر',
     'It is already gone.': 'مش موجود خلاص.',
@@ -105,7 +106,9 @@
       txt.appendChild(small);
       const size = document.createElement('div');
       size.className = 'size';
-      size.textContent = it.exists ? fmt(it.bytes) + (it.truncated ? '+' : '') : t('It is not there any more');
+      size.textContent = !it.exists
+        ? t('It is not there any more')
+        : (it.lookedRefused ? t('Its size could not be read') : fmt(it.bytes) + (it.truncated ? '+' : ''));
       row.appendChild(ico);
       row.appendChild(txt);
       row.appendChild(size);

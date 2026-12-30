@@ -3420,6 +3420,13 @@ async function main() {
         denySet = true;
       } catch (e) { say('ladder: could not set the deny entry: ' + String((e && e.message) || e).slice(0, 200)); }
       say('ladder: deny entry set ' + denySet);
+      // What the app itself makes of the three paths before any of them is pressed: the same
+      // measure the dialog uses. Without this the only evidence is the words on the screen, and
+      // a refused look once reached the page as "not there any more".
+      try {
+        const seen = await page.evaluate((ps) => window.__rigMeasure(ps), [plain, locked, noperm]);
+        say('ladder: the app measured ' + JSON.stringify(seen).slice(0, 600));
+      } catch (e) { say('ladder: the app measure could not be read: ' + String((e && e.message) || e).slice(0, 200)); }
       // The locked one: another process holds a handle on it for the length of the test.
       const holder = require('child_process').spawn('powershell.exe', ['-NoProfile', '-Command',
         "$f=[System.IO.File]::Open('" + locked.replace(/'/g, "''") + "','Open','ReadWrite','None'); Start-Sleep -Seconds 90; $f.Close()"],
@@ -3458,8 +3465,8 @@ async function main() {
           const row = rows.find((r) => (r.textContent || '').indexOf(target) !== -1);
           return row ? (row.textContent || '').replace(/\s+/g, ' ').trim() : '';
         }, p0);
-        say('ladder ' + label + ': existed ' + existedBefore + ', pressed ' + pressed + ', gone ' + gone + ', app said "' + (said && said.title) + '" / "' + ((said && said.body) || '').slice(0, 160) + '"');
-        return { label, existedBefore, pressed, gone, said, claim };
+        say('ladder ' + label + ': existed ' + existedBefore + ', pressed ' + pressed + ', gone ' + gone + ', app said "' + (said && said.title) + '" / "' + ((said && said.body) || '').slice(0, 160) + '"' + (claim ? ', row "' + claim.slice(0, 140) + '"' : ''));
+        return { label, existedBefore, pressed, gone, said, claim, path: p0 };
       };
 
       const r1 = await runOne(plain, 'plain file');
@@ -3490,10 +3497,17 @@ async function main() {
         text: ((document.querySelector('#main') || {}).innerText || '').replace(/\s+/g, ' ').slice(0, 400)
       }));
       say('ladder: pending screen ' + JSON.stringify(pendingNow).slice(0, 500));
+      // A file that survived is only acceptable in one of two honest states: Windows took it for
+      // the next restart, or the app said plainly that it could not remove it and why. Anything
+      // else is the class he found - a state claimed that the disk does not agree with.
       for (const r of [r2, r3]) {
         if (r.gone) continue;
-        const listed = pendingNow.rows.some((row) => row.indexOf(path.basename(r.label === 'file held open by another process' ? locked : noperm)) !== -1);
-        if (!listed) report.failures.push({ step: '42-ladder', error: 'the ' + r.label + ' is still on the disk but is not in the pending list: ' + JSON.stringify(pendingNow).slice(0, 300) });
+        const listed = pendingNow.rows.some((row) => row.indexOf(path.basename(r.path)) !== -1);
+        const why = ((r.said && r.said.title) || '') + ' ' + ((r.said && r.said.body) || '');
+        const explained = /wait|restart|مستني|إعادة التشغيل|failed|could not|معرفناش|مقدرناش|access denied|permission|locked/i.test(why);
+        if (listed) { report.notes.push('ladder: the ' + r.label + ' is on the disk and Windows has it for the next restart'); continue; }
+        if (explained) { report.notes.push('ladder: the ' + r.label + ' is on the disk and the app said it could not remove it: ' + why.replace(/\s+/g, ' ').slice(0, 200)); continue; }
+        report.failures.push({ step: '42-ladder', error: 'the ' + r.label + ' is still on the disk, Windows does not have it for a restart, and the app did not say why: ' + JSON.stringify({ said: r.said, rows: pendingNow.rows }).slice(0, 400) });
       }
       try { holder.kill(); } catch (_) {}
       try { require('child_process').execFileSync('icacls', [noperm, '/remove:d', who], { encoding: 'utf8', timeout: 60000, windowsHide: true }); } catch (_) {}

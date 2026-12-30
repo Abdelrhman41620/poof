@@ -600,14 +600,24 @@ ipcMain.handle('sweep:clean', async (_e, payload = {}) => {
 function measureTargets(list) {
   return (list || []).filter(Boolean).map((p) => {
     let st = null;
-    try { st = fs.lstatSync(p); } catch (_) { st = null; }
+    let refused = '';
+    try { st = fs.lstatSync(p); } catch (e) {
+      // A look that was refused is not a file that has gone. EPERM, EACCES and EBUSY mean the
+      // question could not be answered, and the Files page once answered it anyway: a file with
+      // a deny entry on it was listed as "not there any more" while it sat on the disk. The
+      // ladder is the thing that decides what happens to a path it is not allowed to touch.
+      const code = String((e && e.code) || '');
+      if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') refused = code;
+    }
     let m = { bytes: 0, files: 0, truncated: false };
     if (st) { try { m = files.measure(p, { files: 0, limit: 20000 }); } catch (_) {} }
     return {
       path: p,
       name: path.basename(p) || p,
-      exists: !!st,
+      exists: !!(st || refused),
       dir: !!(st && st.isDirectory()),
+      lookedRefused: !!refused,
+      lookError: refused,
       bytes: m.bytes || 0,
       files: m.files || 0,
       truncated: !!m.truncated

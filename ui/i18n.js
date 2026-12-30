@@ -718,6 +718,7 @@ window.POOF_AR = {
   'Delete forever?': 'تمسح نهائي؟',
   'This removes it from the disk. There is no Recycle Bin and nothing is left behind.': 'ده بيمسحه من الهارد نهائي. مفيش سلة محذوفات ومش بيسيب أي حاجة وراه.',
   'It is not there any more': 'مش موجود خلاص',
+  'Its size could not be read': 'حجمه مش مقروء',
   '{n} items · {size} in total': '{n} عناصر · {size} بالإجمالي',
   'Delete forever': 'امسح نهائي',
   'Deleting…': 'بيتمسح…',
