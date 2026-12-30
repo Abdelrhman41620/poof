@@ -2520,6 +2520,31 @@ async function main() {
         document.body.classList.remove('no-anim');
         return name;
       });
+      // What "breathing" means, measured: over a second and a bit the light changes and the glow
+      // changes with it, and the dot itself does not move or resize. A dot that grows and shrinks
+      // is a different thing from a light that breathes, and that is the difference he asked for.
+      const sample = async () => page.evaluate(() => {
+        const i = document.querySelector('#adminPill i');
+        if (!i) return null;
+        const cs = getComputedStyle(i);
+        const r = i.getBoundingClientRect();
+        return { opacity: cs.opacity, shadow: cs.boxShadow, w: Math.round(r.width), h: Math.round(r.height), duration: cs.animationDuration };
+      });
+      await view('home');
+      await page.waitForTimeout(300);
+      const b1 = await sample();
+      await page.waitForTimeout(1100);
+      const b2 = await sample();
+      say('dot breathing: ' + JSON.stringify({ first: b1, second: b2 }));
+      if (b1 && b2) {
+        if (b1.duration && Math.abs(parseFloat(b1.duration) - 3.5) > 0.2) report.failures.push({ step: '36c-titlebar-dot', error: 'the breath is ' + b1.duration + ' long, and it should be about 3.5s' });
+        if (b1.opacity === b2.opacity) report.failures.push({ step: '36c-titlebar-dot', error: 'the light does not change over a second: ' + b1.opacity });
+        if (b1.shadow === b2.shadow) report.failures.push({ step: '36c-titlebar-dot', error: 'the glow does not move with the light: ' + b1.shadow });
+        if (b1.w !== b2.w || b1.h !== b2.h) report.failures.push({ step: '36c-titlebar-dot', error: 'the dot changes size while it breathes: ' + b1.w + 'x' + b1.h + ' -> ' + b2.w + 'x' + b2.h });
+        if (!report.failures.some((f) => f.step === '36c-titlebar-dot')) report.notes.push('dot breathing: opacity ' + b1.opacity + ' -> ' + b2.opacity + ', glow moving with it, size fixed at ' + b1.w + 'px, ' + b1.duration + ' a breath');
+      } else {
+        report.failures.push({ step: '36c-titlebar-dot', error: 'the dot could not be sampled while it breathes' });
+      }
       say('title bar dot with animations off: ' + JSON.stringify(off));
       if (off && off !== 'none') report.failures.push({ step: '36c-titlebar-dot', error: 'the dot keeps moving when the Animations switch is off: ' + off });
       await shot('36c-titlebar-dot', 'the dot alone in the middle of the title bar: no capsule, no border, no fill behind it');

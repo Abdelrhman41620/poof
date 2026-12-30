@@ -145,15 +145,15 @@ body.no-anim *, body.no-anim *::before, body.no-anim *::after {
 .admin.limited { color: var(--warn); }
 .admin i {
   width: 10px; height: 10px; border-radius: 50%; background: currentColor;
-  /* The dot is alive the way the opening's dot is: it breathes. A long period and a small
-     change - a slow swell of light, never a blink - so it reads as the app being awake and not
-     as an alarm in the corner of his eye. It stops completely when Windows asks for fewer
-     animations or the Animations switch is off, through body.no-anim below. */
-  animation: alive 4.4s ease-in-out infinite;
+  /* The dot breathes: opacity and a soft glow moving together, over three and a half seconds,
+     with the size of the dot itself left alone so nothing shifts in the corner of his eye. It is
+     a light that is on and awake, not a blink and not an alarm. It stops dead when Windows asks
+     for fewer animations or when the Animations switch is off, through body.no-anim below. */
+  animation: alive 3.5s ease-in-out infinite;
 }
 @keyframes alive {
-  0%, 100% { opacity: 0.72; transform: scale(0.94); box-shadow: 0 0 8px currentColor; }
-  50% { opacity: 1; transform: scale(1.12); box-shadow: 0 0 15px currentColor; }
+  0%, 100% { opacity: 0.62; box-shadow: 0 0 5px currentColor; }
+  50% { opacity: 1; box-shadow: 0 0 14px currentColor, 0 0 26px rgba(99, 217, 156, 0.35); }
 }
 /* Windows' own "show fewer animations", before the app's switch is even read. */
 @media (prefers-reduced-motion: reduce) {
