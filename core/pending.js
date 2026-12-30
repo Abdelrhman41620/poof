@@ -92,14 +92,21 @@ function forget(paths0) {
 }
 
 async function list() {
+  const verify = require('./verify');
   const r = await runJson('pending-list.ps1', [], { timeout: 45000 });
   if (!r || r.__error) {
     return { count: 0, ownCount: 0, items: [], own: [], others: [], error: (r && r.__error) || 'could not read the pending queue' };
   }
-  const items = (r.items || []).map((it) => {
+  // A queue entry is not a removal. Each one is checked against the disk as it is now, so a
+  // path that is already gone is not listed as waiting, and a path that is still there says so.
+  const all = (r.items || []).map((it) => {
     const id = ownerOf(it.path);
-    return Object.assign({}, it, { own: !!id, operation: id });
+    const onDisk = verify.exists(it.path);
+    return Object.assign({}, it, { own: !!id, operation: id, onDisk });
   });
+  const gone = all.filter((i) => i.own && !i.onDisk).map((i) => i.path);
+  if (gone.length) forget(gone);
+  const items = all.filter((i) => !i.own || i.onDisk);
   return {
     count: items.length,
     ownCount: items.filter((i) => i.own).length,
@@ -107,6 +114,7 @@ async function list() {
     // The screen shows these apart: what POOF queued, and what Windows or another program did.
     own: items.filter((i) => i.own),
     others: items.filter((i) => !i.own),
+    alreadyGone: gone,
     error: r.error || ''
   };
 }

@@ -29,6 +29,7 @@ const elevate = require('../core/elevate');
 const quarantine = require('../core/quarantine');
 const files = require('../core/files');
 const paths = require('../core/paths');
+const verify = require('../core/verify');
 const report = require('../core/report');
 const { writeReport } = report;
 const restore = require('../core/restore');
@@ -1181,11 +1182,31 @@ ipcMain.handle('tools:report', async (_e, p) => {
 async function runPendingCleanup(manifestFile) {
   try {
     const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    const still = [];
+    const log = [];
     for (const p of manifest.files || []) {
-      await files.removePath(p, { deferToReboot: false });
+      let res = null;
+      try { res = await files.removePath(p, { deferToReboot: false }); } catch (e) { res = { status: 'failed', reason: String((e && e.message) || e) }; }
+      // The queue said Windows would remove it. Whether it did is checked, not assumed: a
+      // record that says "removed" for a path that is still there is the whole defect again,
+      // one restart later.
+      const gone = !verify.exists(p);
+      log.push({ at: new Date().toISOString(), path: p, gone, status: (res && res.status) || '', reason: (res && res.reason) || '' });
+      if (!gone) still.push(p);
     }
-    try { pending.forget(manifest.files || []); } catch (_) {}
-    fs.rmSync(manifestFile, { force: true });
+    try {
+      paths.ensure();
+      const file = path.join(paths.base, 'pending.log');
+      for (const l of log) require('fs').appendFileSync(file, JSON.stringify(l) + '\n');
+    } catch (_) {}
+    if (still.length) {
+      // Still there after the restart it was queued for: it stays in the record so the next
+      // start tries again, and the manifest is not thrown away.
+      try { fs.writeFileSync(manifestFile, JSON.stringify(Object.assign({}, manifest, { files: still, retriedAt: new Date().toISOString() }), null, 2)); } catch (_) {}
+    } else {
+      try { pending.forget(manifest.files || []); } catch (_) {}
+      fs.rmSync(manifestFile, { force: true });
+    }
   } catch (_) {}
   try {
     execFile('reg', ['delete', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce', '/v', 'POOF-PendingCleanup', '/f']);

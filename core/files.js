@@ -220,7 +220,12 @@ async function removePath(target, opts = {}) {
           pendingRefused: refused.slice(0, 50)
         });
       }
-      return done('pending-reboot', { pendingFiles: allowed.slice(0, 5000) });
+      return done('pending-reboot', {
+        pendingFiles: allowed.slice(0, 5000),
+        // Who is holding it: a queued removal that cannot say why is a label, not an answer.
+        holders: holders.map((h) => ({ name: h.name || '', pid: h.pid || 0 })).slice(0, 10),
+        reason: holders.length ? 'held open by ' + holders.map((h) => h.name || ('pid ' + h.pid)).join(', ') : 'locked, so Windows will remove it at the next restart'
+      });
     }
 
     if (step.id === 'verify') {

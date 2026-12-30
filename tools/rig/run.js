@@ -3393,6 +3393,101 @@ async function main() {
       say('walk: views ' + walk.views.length + ', buttons ' + walk.dialogs.length + ', switches ' + walk.toggles.length + ', size/lang passes ' + walk.sizes.length + ', not operated ' + walk.notOperated.length);
     } catch (e) { report.failures.push({ step: '39-walk', error: String((e && e.message) || e) }); }
 
+    // ---- the removal ladder: three files in three states, through the real removal path ----
+    // He found POOF saying a file was deleted while it sat on his desktop. The rule this proves:
+    // nothing is called deleted unless it is gone from the disk, and anything that is not gone
+    // says why, with the process named when one is holding it.
+    try {
+      const ps = (cmd) => require('child_process').execFileSync('powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd],
+        { encoding: 'utf8', timeout: 120000, windowsHide: true });
+      const dir = path.join(require('os').tmpdir(), 'poof-ladder-' + Date.now());
+      fs.mkdirSync(dir, { recursive: true });
+      const plain = path.join(dir, 'plain file.txt');
+      const locked = path.join(dir, 'locked file.txt');
+      const noperm = path.join(dir, 'no permission file.txt');
+      fs.writeFileSync(plain, 'plain\r\n');
+      fs.writeFileSync(locked, 'locked\r\n');
+      fs.writeFileSync(noperm, 'no permission\r\n');
+      // The no-permission one: a deny entry on delete for the current user, which the ladder has
+      // to take ownership of and reset before it can go.
+      const who = String(ps('$env:USERNAME')).trim();
+      try { ps('icacls "' + noperm + '" /deny "' + who + '":(D)'); } catch (e) { say('ladder: could not set the deny entry: ' + String((e && e.message) || e).slice(0, 120)); }
+      // The locked one: another process holds a handle on it for the length of the test.
+      const holder = require('child_process').spawn('powershell.exe', ['-NoProfile', '-Command',
+        "$f=[System.IO.File]::Open('" + locked.replace(/'/g, "''") + "','Open','ReadWrite','None'); Start-Sleep -Seconds 90; $f.Close()"],
+        { stdio: 'ignore' });
+      await page.waitForTimeout(1500);
+
+      const runOne = async (p0, label) => {
+        const existedBefore = fs.existsSync(p0);
+        await page.evaluate(async (target) => { await window.__rigDeleteForever([target]); }, p0).catch(() => {});
+        await page.waitForTimeout(1500);
+        const pressed = await page.evaluate(() => {
+          const b = Array.from(document.querySelectorAll('#mFoot .btn')).find((x) => /delete forever|امسح نهائي/i.test(x.textContent || ''));
+          if (!b) return false;
+          b.click();
+          return true;
+        });
+        let said = null;
+        for (let i = 0; i < 60; i++) {
+          await page.waitForTimeout(500);
+          said = await page.evaluate(() => ({
+            title: ((document.querySelector('#mTitle') || {}).textContent || '').trim(),
+            body: (((document.querySelector('#mBody') || {}).textContent || '')).replace(/\s+/g, ' ').trim().slice(0, 400)
+          }));
+          if (/delete forever|امسح نهائي|cleaned|اتمسح|تمسح/i.test(said.title)) break;
+        }
+        await page.waitForTimeout(2500);
+        const gone = !fs.existsSync(p0);
+        // What the app claims, read from its own Last time list: the row it wrote for this path.
+        const claim = await page.evaluate((target) => {
+          const rows = Array.from(document.querySelectorAll('.del-row'));
+          const row = rows.find((r) => (r.textContent || '').indexOf(target) !== -1);
+          return row ? (row.textContent || '').replace(/\s+/g, ' ').trim() : '';
+        }, p0);
+        say('ladder ' + label + ': existed ' + existedBefore + ', pressed ' + pressed + ', gone ' + gone + ', app said "' + (said && said.title) + '" / "' + ((said && said.body) || '').slice(0, 160) + '"');
+        return { label, existedBefore, pressed, gone, said, claim };
+      };
+
+      const r1 = await runOne(plain, 'plain file');
+      const r2 = await runOne(locked, 'file held open by another process');
+      const r3 = await runOne(noperm, 'file with a deny entry on delete');
+      // Whatever else happened, the class he found is the one thing that must never happen:
+      // a file the app treats as removed while it is still there.
+      for (const r of [r1, r2, r3]) {
+        if (!r.gone && /deleted|اتمسح/i.test((r.said && r.said.title) || '') && !/wait|restart|مستني|إعادة التشغيل/i.test((r.said && r.said.body) || '')) {
+          report.failures.push({ step: '42-ladder', error: 'the app reported a removal for a path that is still on the disk: ' + JSON.stringify(r).slice(0, 400) });
+        }
+        if (!r.pressed) report.failures.push({ step: '42-ladder', error: 'the ' + r.label + ' never reached a removal dialog' });
+      }
+      if (!r1.gone) report.failures.push({ step: '42-ladder', error: 'a plain file was not deleted: ' + JSON.stringify(r1).slice(0, 300) });
+      const survived = [r2, r3].filter((r) => !r.gone);
+      for (const r of survived) {
+        const honest = /wait|restart|مستني|إعادة التشغيل|failed|could not|معرفناش|مقدرناش/i.test(((r.said && r.said.body) || '') + ' ' + (r.said && r.said.title || ''));
+        if (!honest) report.failures.push({ step: '42-ladder', error: 'the ' + r.label + ' survived and the app did not say why: ' + JSON.stringify(r).slice(0, 400) });
+        else report.notes.push('ladder: the ' + r.label + ' survived and the app said so: ' + ((r.said && r.said.body) || '').slice(0, 200));
+      }
+      if (!survived.length) say('ladder: all three were removed, the locked one and the denied one included');
+      await shot('42-ladder', 'three files in three states, each through the real removal path');
+      // The truth of the queue: anything still on disk that POOF queued has to be in that list.
+      await view('tool:pending');
+      await page.waitForTimeout(1500);
+      const pendingNow = await page.evaluate(() => ({
+        rows: Array.from(document.querySelectorAll('.tool-rows .trow')).map((r) => (r.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160)),
+        text: ((document.querySelector('#main') || {}).innerText || '').replace(/\s+/g, ' ').slice(0, 400)
+      }));
+      say('ladder: pending screen ' + JSON.stringify(pendingNow).slice(0, 500));
+      for (const r of [r2, r3]) {
+        if (r.gone) continue;
+        const listed = pendingNow.rows.some((row) => row.indexOf(path.basename(r.label === 'file held open by another process' ? locked : noperm)) !== -1);
+        if (!listed) report.failures.push({ step: '42-ladder', error: 'the ' + r.label + ' is still on the disk but is not in the pending list: ' + JSON.stringify(pendingNow).slice(0, 300) });
+      }
+      try { holder.kill(); } catch (_) {}
+      try { ps('icacls "' + noperm + '" /remove:d "' + who + '"'); } catch (_) {}
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    } catch (e) { report.failures.push({ step: '42-ladder', error: String((e && e.message) || e) }); }
+
     // ---- quarantine: the two buttons that undo a removal, pressed for real on this machine ----
     // Everything here is read from the row that is on screen: the label on the row is the identity
     // that ties the press to the entry in the store, and to the same row afterwards. Pressing a

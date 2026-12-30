@@ -916,6 +916,8 @@ function renderPending(main) {
   actions.push(refresh);
 
   const own = items.filter((i) => i.own);
+  const stillOnDisk = items.filter((i) => i.onDisk !== false).length;
+  const goneAlready = (S.tools.pendingGone || []).length;
 
   main.appendChild(head(
     t('Pending reboot'),
@@ -952,9 +954,10 @@ function renderPending(main) {
       const r = el('div', 'trow');
       const txt = el('div', 'txt');
       txt.appendChild(el('b', '', it.path));
-      txt.appendChild(el('small', '', it.source === 'run-once'
+      txt.appendChild(el('small', '', (it.source === 'run-once'
         ? t('POOF runs this once, at the next sign-in')
-        : canClear ? t('queued by POOF') : t('queued by another program, not by POOF')));
+        : canClear ? t('queued by POOF') : t('queued by another program, not by POOF'))
+        + (it.onDisk === false ? ' · ' + t('no longer on the disk') : ' · ' + t('still on the disk now'))));
       r.appendChild(txt);
       r.appendChild(el('div', 'state ' + (canClear ? 'warn' : 'off'), canClear ? t('queued by POOF') : t('not POOF\'s')));
       withCopyPath(r, it.path || '');
@@ -1044,6 +1047,7 @@ async function loadTool(id) {
   if (kind === 'pending') {
     const r = await api.tools.pending();
     S.tools.pending = (r && r.items) || [];
+    S.tools.pendingGone = (r && r.alreadyGone) || [];
     S.tools.pendingError = (r && r.error) || '';
     renderMain();
     renderRail();
@@ -2305,9 +2309,21 @@ async function cleanSweep(opts = {}) {
 
     // Only what the executor says it removed leaves the list.
     const gone = new Set();
+    const waiting = [];
     for (const step of ((r && r.steps) || [])) {
       if (!step) continue;
-      if (['deleted', 'quarantined', 'pending-reboot'].indexOf(step.status) === -1) continue;
+      // Waiting for a restart is not gone: the path is still on the disk, so the row stays and
+      // says what it is waiting for. Dropping it from the list is how POOF once told him a file
+      // was removed while it sat on his desktop.
+      if (step.status === 'pending-reboot') {
+        waiting.push(step);
+        if (step.path) {
+          const it = st.items.find((i) => i.path && String(i.path).toLowerCase() === String(step.path).toLowerCase());
+          if (it) { it.waitsForRestart = true; it.reason = step.reason || t('Windows will remove it at the next restart'); }
+        }
+        continue;
+      }
+      if (['deleted', 'quarantined'].indexOf(step.status) === -1) continue;
       if (step.path) gone.add('p:' + String(step.path).toLowerCase());
       if (step.key) gone.add('k:' + String(step.key).toLowerCase());
     }
@@ -2324,7 +2340,7 @@ async function cleanSweep(opts = {}) {
     if (st.result) st.result.totals.bytes = sumBytes(st.items);
 
     const counts = (r && r.counts) || {};
-    const removed = (counts.deleted || 0) + (counts.quarantined || 0) + (counts.pending || 0);
+    const removed = (counts.deleted || 0) + (counts.quarantined || 0);
     const stopped = !!(r && r.aborted);
     endClean();
     // A stopped run reads as a sentence a person would say: what was removed, what was left,
@@ -2338,6 +2354,14 @@ async function cleanSweep(opts = {}) {
           : t('Nothing deleted'));
     const b = $('#mBody');
     b.appendChild(el('div', 'plog', (r && r.bytesFreed ? fmtBytes(r.bytesFreed) + ' ' + t('Reclaimed') : t('Nothing could be measured'))));
+    // Nothing is called removed that is still on the disk, and what waits is named with the
+    // reason it waits.
+    if (waiting.length) {
+      const box = el('div', 'plog r');
+      box.appendChild(el('b', '', count(waiting.length, 'items') + ' ' + t('wait for the next restart, and are still on the disk until then')));
+      waiting.slice(0, 8).forEach((w) => box.appendChild(el('div', '', (w.path || '') + (w.reason ? ' · ' + w.reason : ''))));
+      b.appendChild(box);
+    }
     // A sweep run says where what it took went, on the screen, without him having to know the
     // settings page: the net is only a net if he can find it.
     // Which net was in force is not announced any more: it belongs in the report of the run.

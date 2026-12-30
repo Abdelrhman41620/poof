@@ -363,6 +363,35 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}, result = newResu
     }
   }
 
+  // Before anything is counted, every path this run says it removed is checked against the
+  // filesystem itself. The delete call's return value is not evidence: a path that is still
+  // there after a "deleted" is the defect he found on his own desktop, and the only honest
+  // answer for one is to take the claim back.
+  for (const entry of result.steps) {
+    if (entry.kind !== 'path' || !entry.path) continue;
+    if (entry.status !== 'deleted' && entry.status !== 'quarantined') continue;
+    if (verify.exists(entry.path)) {
+      const queued = pending.ownPaths().some((p) => String(p).toLowerCase() === String(entry.path).toLowerCase());
+      entry.wasStatus = entry.status;
+      entry.status = queued ? 'pending-reboot' : 'failed';
+      entry.reason = queued
+        ? 'still on disk: Windows will remove it at the next restart'
+        : 'still on disk after the removal';
+      if (entry.wasStatus === 'deleted') result.counts.deleted = Math.max(0, result.counts.deleted - 1);
+      if (entry.wasStatus === 'quarantined') result.counts.quarantined = Math.max(0, result.counts.quarantined - 1);
+      result.bytesFreed = Math.max(0, result.bytesFreed - (entry.bytes || 0));
+      if (entry.status === 'pending-reboot') {
+        result.counts.pending++;
+        result.rebootRequired = true;
+        if (!result.pendingReboot.includes(entry.path)) result.pendingReboot.push(entry.path);
+      } else {
+        result.counts.failed++;
+      }
+      result.unverified = (result.unverified || []).concat([{ path: entry.path, now: entry.status }]);
+      push({ kind: 'verify', path: entry.path, ok: false, message: entry.reason });
+    }
+  }
+
   // A vendor folder that held only this program is a leftover too, and it is invisible in
   // the review because it was not empty when the plan was built.
   if (selected(pathStep)) {
