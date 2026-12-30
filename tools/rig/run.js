@@ -3412,7 +3412,14 @@ async function main() {
       // The no-permission one: a deny entry on delete for the current user, which the ladder has
       // to take ownership of and reset before it can go.
       const who = String(ps('$env:USERNAME')).trim();
-      try { ps('icacls "' + noperm + '" /deny "' + who + '":(D)'); } catch (e) { say('ladder: could not set the deny entry: ' + String((e && e.message) || e).slice(0, 120)); }
+      // icacls is called with an argument list, not through a command string: the path has spaces
+      // in it and the deny form has parentheses, and the shell quoting broke both.
+      let denySet = false;
+      try {
+        require('child_process').execFileSync('icacls', [noperm, '/deny', who + ':(D)'], { encoding: 'utf8', timeout: 60000, windowsHide: true });
+        denySet = true;
+      } catch (e) { say('ladder: could not set the deny entry: ' + String((e && e.message) || e).slice(0, 200)); }
+      say('ladder: deny entry set ' + denySet);
       // The locked one: another process holds a handle on it for the length of the test.
       const holder = require('child_process').spawn('powershell.exe', ['-NoProfile', '-Command',
         "$f=[System.IO.File]::Open('" + locked.replace(/'/g, "''") + "','Open','ReadWrite','None'); Start-Sleep -Seconds 90; $f.Close()"],
@@ -3429,16 +3436,21 @@ async function main() {
           b.click();
           return true;
         });
+        // The confirm dialog is also called "Delete forever?", so the run is over only when that
+        // dialog has gone or been replaced by its result. Reading the confirm dialog as the
+        // result is how a file that was still being worked on looked like a silent failure.
         let said = null;
-        for (let i = 0; i < 60; i++) {
+        for (let i = 0; i < 180; i++) {
           await page.waitForTimeout(500);
-          said = await page.evaluate(() => ({
-            title: ((document.querySelector('#mTitle') || {}).textContent || '').trim(),
+          const st = await page.evaluate(() => ({
+            on: !!(document.getElementById('scrim') && document.getElementById('scrim').classList.contains('on')),
+            title: ((document.getElementById('mTitle') || {}).textContent || '').trim(),
             body: (((document.querySelector('#mBody') || {}).textContent || '')).replace(/\s+/g, ' ').trim().slice(0, 400)
           }));
-          if (/delete forever|امسح نهائي|cleaned|اتمسح|تمسح/i.test(said.title)) break;
+          const stillConfirm = st.on && /^(delete forever\?|تمسح نهائي\؟)$/i.test(st.title);
+          if (!stillConfirm) { said = st; break; }
         }
-        await page.waitForTimeout(2500);
+        await page.waitForTimeout(3000);
         const gone = !fs.existsSync(p0);
         // What the app claims, read from its own Last time list: the row it wrote for this path.
         const claim = await page.evaluate((target) => {
@@ -3484,7 +3496,7 @@ async function main() {
         if (!listed) report.failures.push({ step: '42-ladder', error: 'the ' + r.label + ' is still on the disk but is not in the pending list: ' + JSON.stringify(pendingNow).slice(0, 300) });
       }
       try { holder.kill(); } catch (_) {}
-      try { ps('icacls "' + noperm + '" /remove:d "' + who + '"'); } catch (_) {}
+      try { require('child_process').execFileSync('icacls', [noperm, '/remove:d', who], { encoding: 'utf8', timeout: 60000, windowsHide: true }); } catch (_) {}
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
     } catch (e) { report.failures.push({ step: '42-ladder', error: String((e && e.message) || e) }); }
 
