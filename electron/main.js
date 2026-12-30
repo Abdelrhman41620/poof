@@ -615,6 +615,27 @@ function measureTargets(list) {
   });
 }
 
+/* The queue for the next restart, written and read back. The Files page and the small window go
+ * through this: a file the ladder could not delete is only "waiting for a restart" if Windows
+ * actually took it, and the count comes from the registry, never from what was asked for. */
+async function queueForRestart(list) {
+  const pathsIn = (list || []).filter(Boolean).map(String);
+  if (!pathsIn.length) return { registered: [], error: '' };
+  const operation = 'op-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+  const manifestFile = path.join(paths.base, 'pending-' + operation + '.json');
+  const runOnce = '"' + process.execPath + '" --cleanup-pending "' + manifestFile + '"';
+  try {
+    paths.ensure();
+    fs.writeFileSync(manifestFile, JSON.stringify({ id: operation, at: new Date().toISOString(), files: pathsIn, runOnce }, null, 2), 'utf8');
+  } catch (e) { return { registered: [], error: 'could not write the queue record: ' + String((e && e.message) || e) }; }
+  let res = null;
+  try { res = await runJson('pending-delete.ps1', ['-ManifestPath', manifestFile], { timeout: 120000 }); } catch (e) { res = { registered: 0, error: String((e && e.message) || e) }; }
+  const registered = Math.max(0, Number((res && res.registered) || 0));
+  const took = pathsIn.slice(0, registered);
+  if (registered > 0) { try { pending.remember(took); } catch (_) {} }
+  return { registered: took, error: (res && res.error) || '' };
+}
+
 async function deleteTargets(list) {
   const targets = measureTargets(list);
   const elev = await elevate.detect();
@@ -645,7 +666,29 @@ async function deleteTargets(list) {
     });
     if (r.status === 'deleted') { deleted++; bytesFreed += t.bytes; }
     else if (r.status === 'needs-confirmation' || r.status === 'invalid') refused++;
-    else failed++;
+    else if (r.status !== 'pending-reboot') failed++;
+    if (r.status === 'pending-reboot') {
+      // It is only waiting for a restart if the queue took it. This is the step that was missing
+      // on the Files page: the ladder said "Windows will remove it at the next restart" and
+      // nothing was ever queued, so the file sat there while the app called it handled.
+      const q = await queueForRestart(r.pendingFiles || []);
+      if (!q.registered.length) {
+        failed++;
+        items.push(Object.assign({}, t, {
+          status: 'failed',
+          reason: 'locked, and Windows would not queue it for a restart' + (q.error ? ': ' + q.error : ''),
+          holders: r.holders || []
+        }));
+        continue;
+      }
+      items.push(Object.assign({}, t, {
+        status: 'pending-reboot',
+        reason: r.reason || 'queued for the next restart',
+        pendingFiles: q.registered,
+        holders: r.holders || []
+      }));
+      continue;
+    }
     items.push(Object.assign({}, t, { status: r.status, reason: r.reason || '', method: r.method || '', escalations: r.escalations || [] }));
   }
   let log = null;

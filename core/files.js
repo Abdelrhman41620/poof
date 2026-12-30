@@ -97,7 +97,15 @@ async function removePath(target, opts = {}) {
   if (guard.level === 'danger' && !opts.confirmed) {
     return { path: target, status: 'needs-confirmation', reason: guard.reason, risk: guard, deleted: 0 };
   }
-  if (!exists(target)) return { path: target, status: 'missing', deleted: 0 };
+  if (!exists(target)) {
+    // Before calling it missing, look once more and listen to why: a path whose attributes cannot
+    // be read is a permission problem for the ladder to take on, not a path that has gone.
+    try { fs.lstatSync(fsPath(target)); } catch (e) {
+      const code = String((e && e.code) || '');
+      if (!(code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) return { path: target, status: 'missing', deleted: 0 };
+    }
+    if (!exists(target)) return { path: target, status: 'missing', deleted: 0 };
+  }
 
   // Sizes arrive from the plan, which measured them in the worker. Measuring here would
   // block the process that owns the window for as long as the walk takes.

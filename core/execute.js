@@ -522,6 +522,18 @@ async function executeInner(plan, ctx = {}, onEvent = () => {}, result = newResu
     // The count comes from the queue the script actually wrote, never from what we asked it
     // to write. Anything it could not queue is reported as failed, not as "after restart".
     result.counts.pending = registered;
+    // Whatever was not queued did not wait for a restart: it failed. The step said "Windows will
+    // remove it at the next restart" before the queue had answered, and a label that promises a
+    // restart while nothing is queued is the same lie in a different place.
+    if (registered < asked) {
+      const queued = new Set(result.pendingReboot.slice(0, registered).map((p) => String(p).toLowerCase()));
+      for (const entry of result.steps) {
+        if (entry.kind !== 'path' || entry.status !== 'pending-reboot' || !entry.path) continue;
+        if (queued.has(String(entry.path).toLowerCase())) continue;
+        entry.status = 'failed';
+        entry.reason = 'Windows would not queue it for a restart' + ((res && res.error) ? ': ' + res.error : '');
+      }
+    }
     if (registered < asked) {
       result.counts.failed += (asked - registered);
       result.pendingNote = 'Only ' + registered + ' of ' + asked + ' files could be queued for the next restart'

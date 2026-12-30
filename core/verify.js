@@ -14,7 +14,14 @@ function fsPath(p) {
 }
 
 function exists(p) {
-  try { fs.lstatSync(fsPath(p)); return true; } catch (_) { return false; }
+  try { fs.lstatSync(fsPath(p)); return true; } catch (e) {
+    // A file it is not allowed to look at is not a file that is gone. EPERM and EACCES mean the
+    // question could not be answered, and answering "gone" to a question that was refused is how
+    // POOF once told him a file was removed while it sat on his desktop.
+    const code = String((e && e.code) || '');
+    if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') return true;
+    return false;
+  }
 }
 
 /** @returns {{target:string, kind:string, state:string, checkedAt:string}} */
