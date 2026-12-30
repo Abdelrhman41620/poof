@@ -166,7 +166,9 @@ async function rollbackProof() {
     const env = Object.assign({}, process.env);
     delete env.POOF_RIG; delete env.POOF_RIG_EXE; delete env.POOF_RIG_OUT;
     const { spawn } = require('child_process');
-    const child = spawn(EXE, [], { env, detached: true, stdio: 'ignore' });
+    // The same two flags the cold launches pass: on a runner without them the Electron process
+    // starts and dies with 0x80000003, which is the machine, not the app.
+    const child = spawn(EXE, ['--no-sandbox', '--disable-gpu'], { env, detached: true, stdio: 'ignore' });
     child.unref();
     let exitCode = null;
     child.on('exit', (code) => { exitCode = code; });
