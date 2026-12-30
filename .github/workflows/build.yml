@@ -359,7 +359,7 @@ jobs:
           if (-not (Test-Path $mf)) { throw "resources\app carries no manifest for $ver, so an update cannot know what is installed" }
           $listed = (Get-Content $mf -Raw | ConvertFrom-Json).files.Count
           if ($listed -lt 20) { throw "the manifest names only $listed files" }
-          Write-Host "manifest for $ver: $listed files"
+          Write-Host "manifest for ${ver}: $listed files"
           $installed = Get-ChildItem (Join-Path $app "versions") -Directory
           Write-Host ("packaged versions: " + (($installed | ForEach-Object { $_.Name }) -join ", "))
 
