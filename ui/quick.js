@@ -17,6 +17,7 @@
     'Deleting…': 'بيتمسح…',
     'Deleted': 'اتمسح',
     'Gone. {size} back on the disk.': 'خلص. اتحرر {size} على الهارد.',
+    'Gone.': 'خلص.',
     'Deleted, but {n} could not go': 'اتمسح، بس {n} مش قادرين يروحوا',
     'Nothing was deleted': 'مفيش حاجة اتمسحت',
     'Windows kept {n} back. Restart as administrator and try again.':
@@ -148,7 +149,10 @@
     const kept = (res.items || []).filter((i) => i.status !== 'deleted' && i.status !== 'missing');
     if (!kept.length) {
       h1.textContent = t('Deleted');
-      p.textContent = t('Gone. {size} back on the disk.', { size: fmt(res.bytesFreed) });
+      // A size that could not be read is not a dash: the file is gone, and that is what it says.
+      p.textContent = res.bytesFreed > 0
+        ? t('Gone. {size} back on the disk.', { size: fmt(res.bytesFreed) })
+        : t('Gone.');
     } else {
       h1.textContent = t('Deleted, but {n} could not go', { n: kept.length });
       kept.forEach((k) => {

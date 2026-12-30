@@ -714,6 +714,7 @@ window.POOF_AR = {
   'In the right-click menu of any file or folder. It runs as you, so Windows asks for nothing.': 'في قائمة الكليك يمين لأي ملف أو فولدر. بيشتغل بحسابك، فويندوز مش بيطلب حاجة.',
   'Last time': 'آخر مرة',
   '{n} removed · {size} freed': '{n} اتمسح · {size} اتحرر',
+  '{n} removed': '{n} اتمسح',
   'Deleted': 'اتمسح',
   'Delete forever?': 'تمسح نهائي؟',
   'This removes it from the disk. There is no Recycle Bin and nothing is left behind.': 'ده بيمسحه من الهارد نهائي. مفيش سلة محذوفات ومش بيسيب أي حاجة وراه.',

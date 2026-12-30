@@ -3523,6 +3523,13 @@ async function deleteForever(paths) {
   foot.appendChild(go);
 }
 
+/* How a removal is summed up. A file whose size could not be read is still removed, and the line
+ * says that much instead of printing a dash where a size should be: "1 removed · — freed" reads
+ * like a glitch, not like an answer. */
+function removedLine(n, freed) {
+  return freed > 0 ? t('{n} removed · {size} freed', { n, size: fmtBytes(freed) }) : t('{n} removed', { n });
+}
+
 /* What happened, item by item, in the same dialog: nothing is claimed that did not happen. */
 function deleteResult(res) {
   const body = $('#mBody');
@@ -3536,12 +3543,12 @@ function deleteResult(res) {
   const title = kept.length ? t('{n} could not be removed', { n: kept.length }) : t('Deleted');
   $('#mTitle').textContent = title;
   $('#mSub').textContent = gone.length
-    ? t('{n} removed · {size} freed', { n: gone.length, size: fmtBytes(freed) })
+    ? removedLine(gone.length, freed)
     : ((res && res.error) || '');
   // The title already says what happened, so the box under it carries the numbers and not the
   // same sentence a second time.
   const box = el('div', 'del-result');
-  box.appendChild(el('b', '', gone.length ? t('{n} removed · {size} freed', { n: gone.length, size: fmtBytes(freed) }) : (res && res.error) || ''));
+  box.appendChild(el('b', '', gone.length ? removedLine(gone.length, freed) : (res && res.error) || ''));
 
   body.appendChild(box);
   rows.forEach((it) => {
@@ -3562,7 +3569,8 @@ function deleteResult(res) {
   done.onclick = closeModal;
   foot.appendChild(done);
   if (kept.length) toast('{n} could not be removed', { n: kept.length });
-  else toast('{size} freed', { size: fmtBytes(freed) });
+  else if (freed > 0) toast('{size} freed', { size: fmtBytes(freed) });
+  else toast('{n} removed', { n: gone.length });
   if (S.view === 'files') renderMain();
 }
 
