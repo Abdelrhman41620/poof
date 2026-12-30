@@ -15,12 +15,13 @@ function fsPath(p) {
 
 function exists(p) {
   try { fs.lstatSync(fsPath(p)); return true; } catch (e) {
-    // A file it is not allowed to look at is not a file that is gone. EPERM and EACCES mean the
-    // question could not be answered, and answering "gone" to a question that was refused is how
-    // POOF once told him a file was removed while it sat on his desktop.
+    // Gone means Windows said there is nothing there. Every other answer - refused, in use, or a
+    // failure with no code at all - means the question could not be answered, and answering
+    // "gone" to a question that was refused is how POOF once told him a file was removed while
+    // it sat on his desktop. Only "not found" counts.
     const code = String((e && e.code) || '');
-    if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') return true;
-    return false;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    return true;
   }
 }
 

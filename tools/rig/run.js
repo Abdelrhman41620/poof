@@ -3425,7 +3425,7 @@ async function main() {
       // a refused look once reached the page as "not there any more".
       try {
         const seen = await page.evaluate((ps) => window.__rigMeasure(ps), [plain, locked, noperm]);
-        say('ladder: the app measured ' + JSON.stringify(seen).slice(0, 600));
+        say('ladder: the app measured ' + JSON.stringify((seen || []).map((x) => ({ name: x.name, exists: x.exists, refused: x.lookedRefused, err: x.lookError, bytes: x.bytes }))));
       } catch (e) { say('ladder: the app measure could not be read: ' + String((e && e.message) || e).slice(0, 200)); }
       // The locked one: another process holds a handle on it for the length of the test.
       const holder = require('child_process').spawn('powershell.exe', ['-NoProfile', '-Command',
@@ -3489,6 +3489,28 @@ async function main() {
       }
       if (!survived.length) say('ladder: all three were removed, the locked one and the denied one included');
       await shot('42-ladder', 'three files in three states, each through the real removal path');
+      // What the app wrote down itself, from its own run log. The dialog text carries the path,
+      // so a file called "no permission file.txt" can satisfy a search for the word "permission"
+      // without the app having explained anything - this reads the state and the reason instead.
+      let appLog = [];
+      try {
+        const logDir = path.join(process.env.LOCALAPPDATA || '', 'POOF', 'Logs');
+        const logs = fs.readdirSync(logDir).filter((f) => /-delete-files\.log$/.test(f)).sort();
+        const newest = logs[logs.length - 1];
+        if (newest) {
+          appLog = fs.readFileSync(path.join(logDir, newest), 'utf8').split(/\r?\n/)
+            .map((l) => {
+              const m = /^\s*\[([a-z-]+)\]\s+(.*)$/.exec(l);
+              if (!m) return null;
+              const rest = m[2];
+              const cut = rest.indexOf('  --  ');
+              return { state: m[1], what: cut === -1 ? rest : rest.slice(0, cut), reason: cut === -1 ? '' : rest.slice(cut + 6) };
+            })
+            .filter(Boolean);
+        }
+        say('ladder: the app wrote ' + JSON.stringify(appLog.filter((l) => /plain file|locked file|no permission file/.test(l.what))).slice(0, 700));
+      } catch (e) { say('ladder: the app log could not be read: ' + String((e && e.message) || e).slice(0, 200)); }
+      const wrote = (r) => appLog.find((l) => l.what.indexOf(path.basename(r.path)) !== -1 && /plain file|locked file|no permission file/.test(l.what)) || null;
       // The truth of the queue: anything still on disk that POOF queued has to be in that list.
       await view('tool:pending');
       await page.waitForTimeout(1500);
@@ -3503,11 +3525,14 @@ async function main() {
       for (const r of [r2, r3]) {
         if (r.gone) continue;
         const listed = pendingNow.rows.some((row) => row.indexOf(path.basename(r.path)) !== -1);
-        const why = ((r.said && r.said.title) || '') + ' ' + ((r.said && r.said.body) || '');
-        const explained = /wait|restart|مستني|إعادة التشغيل|failed|could not|معرفناش|مقدرناش|access denied|permission|locked/i.test(why);
-        if (listed) { report.notes.push('ladder: the ' + r.label + ' is on the disk and Windows has it for the next restart'); continue; }
-        if (explained) { report.notes.push('ladder: the ' + r.label + ' is on the disk and the app said it could not remove it: ' + why.replace(/\s+/g, ' ').slice(0, 200)); continue; }
-        report.failures.push({ step: '42-ladder', error: 'the ' + r.label + ' is still on the disk, Windows does not have it for a restart, and the app did not say why: ' + JSON.stringify({ said: r.said, rows: pendingNow.rows }).slice(0, 400) });
+        const row = wrote(r);
+        if (listed) { report.notes.push('ladder: the ' + r.label + ' is on the disk and Windows has it for the next restart (app wrote "' + (row ? row.state : 'nothing') + '")'); continue; }
+        // On the disk and not queued: the app's own record has to say it failed and why.
+        if (row && (row.state === 'failed' || row.state === 'refused') && row.reason) {
+          report.notes.push('ladder: the ' + r.label + ' is on the disk and the app wrote "' + row.state + ' -- ' + row.reason.slice(0, 200) + '"');
+          continue;
+        }
+        report.failures.push({ step: '42-ladder', error: 'the ' + r.label + ' is on the disk, Windows does not have it for a restart, and the app wrote ' + JSON.stringify(row || 'nothing for it') + ' - rows ' + JSON.stringify(pendingNow.rows).slice(0, 200) });
       }
       try { holder.kill(); } catch (_) {}
       try { require('child_process').execFileSync('icacls', [noperm, '/remove:d', who], { encoding: 'utf8', timeout: 60000, windowsHide: true }); } catch (_) {}

@@ -672,7 +672,10 @@ async function deleteTargets(list) {
       quarantineDir: paths.quarantine,
       isAdmin,
       confirmed: true,
-      deferToReboot: true
+      deferToReboot: true,
+      // This run already saw the path; a refused look inside the ladder is not a reason to
+      // declare it gone.
+      wasPresent: true
     });
     if (r.status === 'deleted') { deleted++; bytesFreed += t.bytes; }
     else if (r.status === 'needs-confirmation' || r.status === 'invalid') refused++;
@@ -699,11 +702,27 @@ async function deleteTargets(list) {
       }));
       continue;
     }
-    items.push(Object.assign({}, t, { status: r.status, reason: r.reason || '', method: r.method || '', escalations: r.escalations || [] }));
+    const lookError = r.lookError ? ' (Windows answered ' + r.lookError + ' when asked about it)' : '';
+    items.push(Object.assign({}, t, { status: r.status, reason: (r.reason || '') + (r.status === 'missing' ? lookError : ''), method: r.method || '', escalations: r.escalations || [] }));
   }
   let log = null;
   try {
-    log = runlog.writeRun('delete-files', { app: { id: 'files', name: 'Files' }, steps: [{ id: 'paths', kind: 'delete-path', label: 'Files', items: items.map((i) => ({ path: i.path, bytes: i.bytes })) }] }, { items, bytesFreed });
+    // The run log says what happened to each path, in the app's own words: a report that lists
+    // only the paths he chose is not a record of what POOF did with them.
+    log = runlog.writeRun('delete-files',
+      { app: { id: 'files', name: 'Files' }, steps: [{ id: 'paths', kind: 'delete-path', label: 'Files', items: items.map((i) => ({ path: i.path, bytes: i.bytes })) }] },
+      {
+        items,
+        bytesFreed,
+        counts: {
+          deleted,
+          quarantined: 0,
+          pending: items.filter((i) => i.status === 'pending-reboot').length,
+          failed,
+          refused
+        },
+        steps: items.map((i) => ({ path: i.path, status: i.status, reason: i.reason || '' }))
+      });
   } catch (_) {}
   return { ok: failed === 0, items, bytesFreed, deleted, refused, failed, isAdmin, log };
 }
