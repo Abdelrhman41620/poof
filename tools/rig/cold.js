@@ -24,7 +24,7 @@ const { _electron } = require('playwright-core');
 
 const OUT = process.env.POOF_SHOTS || path.join(__dirname, '..', '..', 'shots');
 const EXE = process.env.POOF_COLD_EXE || '';
-const report = { startedAt: new Date().toISOString(), exe: EXE, launches: [], failures: [] };
+const report = { startedAt: new Date().toISOString(), exe: EXE, launches: [], failures: [], notes: [] };
 const log = [];
 
 const say = (m) => { log.push(String(m)); console.log(String(m)); };
@@ -210,7 +210,7 @@ async function rollbackProof() {
     if (!out.trialGone) fail('rollback', 'the trial mark was left on a version that did not start');
     if (!out.reason) fail('rollback', 'nothing was written down about the version that did not start');
     else if (!/9\.9\.8/.test(out.reason)) fail('rollback', 'the record of the failed update does not name the version: ' + JSON.stringify(out.reason));
-    else report.notes.push('rollback: ' + out.reason.slice(0, 200));
+    else say('rollback: ' + out.reason.slice(0, 200));
     if (!out.windows.length) fail('rollback', 'no POOF window came back after the rollback');
     out.ok = report.failures.every((f) => f.where !== 'rollback');
   } catch (e) {
