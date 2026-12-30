@@ -354,6 +354,12 @@ jobs:
           foreach ($f in @("electron\main.js", "core\update.js", "ps\admin.ps1", "ui\index.html")) {
             if (-not (Test-Path (Join-Path $inside $f))) { throw "the packaged version folder is missing $f" }
           }
+          $ver = (Get-Content (Join-Path $app "current.json") -Raw | ConvertFrom-Json).version
+          $mf = Join-Path $app ("manifest-" + $ver + ".json")
+          if (-not (Test-Path $mf)) { throw "resources\app carries no manifest for $ver, so an update cannot know what is installed" }
+          $listed = (Get-Content $mf -Raw | ConvertFrom-Json).files.Count
+          if ($listed -lt 20) { throw "the manifest names only $listed files" }
+          Write-Host "manifest for $ver: $listed files"
           $installed = Get-ChildItem (Join-Path $app "versions") -Directory
           Write-Host ("packaged versions: " + (($installed | ForEach-Object { $_.Name }) -join ", "))
 
@@ -364,8 +370,11 @@ jobs:
           # uninstalls, and a sums file that names a file the release does not carry is a trap for
           # anyone checking hashes, so the guard below proves every line has a file beside it.
           $exe = Get-ChildItem build\POOF-Setup-*.exe | Select-Object -First 1
+          # The update payload is hashed beside the installer: the app checks every file it
+          # unpacks against the manifest, and this is what lets anyone check the payload itself.
+          $extra = @(Get-ChildItem build\app-*.zip, build\manifest-*.json -ErrorAction SilentlyContinue)
           $lines = @()
-          foreach ($f in @($exe)) {
+          foreach ($f in @($exe) + $extra) {
             if (-not $f) { continue }
             $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
             $lines += "$hash  $($f.Name)"
@@ -379,6 +388,8 @@ jobs:
           name: poof-windows
           path: |
             build/POOF-Setup-*.exe
+            build/app-*.zip
+            build/manifest-*.json
             build/SHA256SUMS.txt
 
       # A release missing one of its files failed silently once already: the app fell back to the
@@ -388,8 +399,12 @@ jobs:
         run: |
           $exe = Get-ChildItem build\POOF-Setup-*.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           $sums = Get-Item build\SHA256SUMS.txt -ErrorAction SilentlyContinue
+          $appzip = Get-ChildItem build\app-*.zip -ErrorAction SilentlyContinue | Select-Object -First 1
+          $manifest = Get-ChildItem build\manifest-*.json -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $exe) { throw "no installer in build: a release needs one" }
           if (-not $sums) { throw "no SHA256SUMS.txt in build: a release needs one" }
+          if (-not $appzip) { throw "no app-*.zip in build: the small update has nothing to download" }
+          if (-not $manifest) { throw "no manifest-*.json in build: the update cannot say what a version is made of" }
           foreach ($line in Get-Content build\SHA256SUMS.txt) {
             if (-not $line.Trim()) { continue }
             $parts = $line.Trim() -split '\s+'
@@ -410,6 +425,8 @@ jobs:
           # rather than publishing a release the app has to work around.
           files: |
             build/POOF-Setup-*.exe
+            build/app-*.zip
+            build/manifest-*.json
             build/SHA256SUMS.txt
           generate_release_notes: true
           fail_on_unmatched_files: true
@@ -424,7 +441,10 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $assets = (gh release view $tag --json assets | ConvertFrom-Json).assets
-          $need = @((Get-ChildItem build\POOF-Setup-*.exe).Name, 'SHA256SUMS.txt')
+          $need = @((Get-ChildItem build\POOF-Setup-*.exe).Name,
+            (Get-ChildItem build\app-*.zip).Name,
+            (Get-ChildItem build\manifest-*.json).Name,
+            'SHA256SUMS.txt')
           foreach ($n in $need) {
             if (-not ($assets | Where-Object { $_.name -eq $n })) { throw "the published release has no $n" }
           }

@@ -15,6 +15,7 @@ const { spawn } = require('child_process');
 const paths = require('./paths');
 const downloads = require('./downloads');
 const netcount = require('./netcount');
+const appupdate = require('./appupdate');
 
 const REPO = 'Abdelrhman41620/poof';
 const API = 'https://api.github.com/repos/' + REPO + '/releases/latest';
@@ -315,11 +316,13 @@ async function check(currentVersion) {
     assetName: setup ? setup.name : '',
     assetUrl: setup ? setup.browser_download_url : '',
     assetSize: setup ? setup.size : 0,
-    // Kept as empty strings so a state file written by an older build cannot send this one
-    // looking for an app zip that the updater no longer uses.
-    appAssetName: '',
-    appAssetUrl: '',
-    appAssetSize: 0,
+    // The small update's two files. Empty when a release carries only the installer, which is
+    // what the check below reads to decide what it is offering.
+    appAssetName: picked.appZip ? picked.appZip.name : '',
+    appAssetUrl: picked.appZip ? picked.appZip.browser_download_url : '',
+    appAssetSize: picked.appZip ? Number(picked.appZip.size) || 0 : 0,
+    manifestName: picked.manifest ? picked.manifest.name : '',
+    manifestUrl: picked.manifest ? picked.manifest.browser_download_url : '',
     sumsUrl: sums ? sums.browser_download_url : ''
   };
   // firstSeenAt is when he first saw this version offered, and it is what turns the dot red.
@@ -339,15 +342,16 @@ async function check(currentVersion) {
     newer,
     firstSeenAt: st.firstSeenAt || '',
     asset: setup ? { name: setup.name, url: setup.browser_download_url, size: setup.size } : null,
-    app: null,
-    // What will actually be downloaded: the installer.
+    app: picked.appZip ? { name: picked.appZip.name, url: picked.appZip.browser_download_url, size: Number(picked.appZip.size) || 0 } : null,
+    manifest: picked.manifest ? { name: picked.manifest.name, url: picked.manifest.browser_download_url } : null,
+    // What will actually be downloaded: the payload when the release has one, else the installer.
     kind: picked.kind,
     size: picked.size,
     sums: sums ? { name: sums.name, url: sums.browser_download_url } : null,
     notes: patch.releaseNotes,
     releaseUrl: patch.releaseUrl,
     downloaded,
-    error: newer && !setup ? 'the release has no files attached' : ''
+    error: newer && !setup && !picked.appZip ? 'the release has no files attached' : ''
   };
 }
 
@@ -363,16 +367,27 @@ function pickAssets(assets) {
   const list = Array.isArray(assets) ? assets : [];
   const setup = list.find((a) => /^POOF-Setup-.*\.exe$/i.test(String((a && a.name) || ''))) || null;
   const sums = list.find((a) => /^SHA256SUMS\.txt$/i.test(String((a && a.name) || ''))) || null;
-  // The update is the installer: the same file a first install runs. It is the only thing that
-  // puts a version on disk the way Windows, the shortcuts and the uninstaller expect, and it
-  // installs over the copy that is there with its own window - Next, Update, Finish, Run.
-  // An app zip swapped in place of the running files is what left 4.8.3 unable to start.
+  // The small update: every file the version is made of, with a manifest that says what each one
+  // should hash to. It carries no Electron runtime and no installer, which is why it is hundreds
+  // of kilobytes instead of eighty megabytes.
+  const appZip = list.find((a) => /^app-.*\.zip$/i.test(String((a && a.name) || ''))) || null;
+  const manifest = list.find((a) => /^manifest-.*\.json$/i.test(String((a && a.name) || ''))) || null;
+  // The payload is built and published already; what still has to land before the app offers it
+  // is the download and the staged install in the window, the launcher's handshake, and the rig
+  // steps that prove a failed update leaves the old version running. Until then the app keeps
+  // offering the installer, so nothing on his screen can point at a path that is not finished.
+  const SMALL_UPDATE_READY = false;
+  const small = SMALL_UPDATE_READY && !!(appZip && manifest);
+  // The installer is what a first install runs and what replaces the runtime; an update uses the
+  // payload when the release carries one, and falls back to the installer when it does not.
   return {
     setup,
     sums,
-    kind: 'installer',
-    size: setup ? Number(setup.size) || 0 : 0,
-    name: setup ? setup.name : ''
+    appZip,
+    manifest,
+    kind: small ? 'app' : 'installer',
+    size: small ? (Number(appZip.size) || 0) : (setup ? Number(setup.size) || 0 : 0),
+    name: small ? appZip.name : (setup ? setup.name : '')
   };
 }
 
@@ -794,4 +809,126 @@ function cancel() {
   cancel.flag = true;
 }
 
-module.exports = { check, dot, download, install, installVersion, proveVersion, pruneVersions, readPointer, writePointer, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS, pickAssets, head, latestTag, liveCheck, tagFromUrl, LATEST_PAGE, requestFile, writeRequest, readRequest, clearRequest, waitForExit };
+/* ---------------- the small update ---------------- */
+
+/**
+ * Fetch the manifest and the payload for the version on offer.
+ *
+ * The payload is one archive of every file the version is made of, so a person who skipped two
+ * versions is not stranded on a diff against the release before this one: the manifest says what
+ * the version should look like, and the app takes from the archive only what it does not already
+ * have. Both files are checked against the release's own SHA256SUMS.txt when it lists them.
+ */
+async function downloadApp(onProgress = () => {}, shouldAbort = () => false) {
+  const st = readState();
+  if (!st.appAssetUrl || !st.manifestUrl) return { ok: false, error: 'this release carries no small update, only the installer' };
+  const dir = path.join(paths.base, 'Updates');
+  paths.ensure();
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (_) {}
+
+  let sums = new Map();
+  if (st.sumsUrl) {
+    try {
+      const res = await get(st.sumsUrl, { headers: { Accept: 'text/plain' } });
+      sums = parseSums(res.body.toString('utf8'));
+    } catch (e) { return { ok: false, error: 'the hash file could not be read: ' + ((e && e.message) || e) }; }
+  }
+
+  let manifest = null;
+  try {
+    const res = await get(st.manifestUrl, { headers: { Accept: 'application/json' } });
+    const raw = res.body;
+    const wantManifest = sums.get(String(st.manifestName || '').toLowerCase());
+    if (!wantManifest) return { ok: false, error: 'the release has no SHA256SUMS.txt entry for ' + st.manifestName };
+    if (appupdate.sha256Of(raw) !== wantManifest) return { ok: false, error: 'the manifest does not match its published hash' };
+    manifest = JSON.parse(raw.toString('utf8'));
+    if (!manifest || !Array.isArray(manifest.files) || !manifest.files.length) throw new Error('the manifest names no files');
+  } catch (e) {
+    return { ok: false, error: 'the manifest could not be read: ' + ((e && e.message) || e) };
+  }
+  if (shouldAbort()) return { ok: false, error: 'cancelled' };
+
+  const zipFile = path.join(dir, String(st.appAssetName || ('app-' + manifest.version + '.zip')));
+  const tmp = zipFile + '.part';
+  let received = 0;
+  try {
+    const res = await get(st.appAssetUrl, { headers: { Accept: 'application/octet-stream' } });
+    const body = res.body;
+    if (shouldAbort()) return { ok: false, error: 'cancelled' };
+    received = body.length;
+    const got = appupdate.sha256Of(body);
+    const expected = sums.get(String(st.appAssetName || '').toLowerCase());
+    if (expected && expected !== got) return { ok: false, error: 'the downloaded payload does not match its published hash' };
+    if (!expected) return { ok: false, error: 'the release has no SHA256SUMS.txt entry for ' + st.appAssetName };
+    fs.writeFileSync(tmp, body);
+    try { fs.renameSync(tmp, zipFile); } catch (_) { fs.copyFileSync(tmp, zipFile); fs.rmSync(tmp, { force: true }); }
+    onProgress({ received, total: Number(st.appAssetSize) || received });
+    try { netcount.bytes(hostOf(st.appAssetUrl), received); } catch (_) {}
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+
+  writeState({ downloadedAt: new Date().toISOString(), downloadedFile: zipFile, downloadedKind: 'app', downloadedVersion: String(manifest.version || '') });
+  try {
+    downloads.record({
+      version: String(manifest.version || st.latestVersion || ''),
+      name: path.basename(zipFile),
+      size: received,
+      sha256: appupdate.sha256Of(fs.readFileSync(zipFile)),
+      at: new Date().toISOString(),
+      path: zipFile
+    });
+  } catch (_) {}
+  return { ok: true, kind: 'app', file: zipFile, bytes: received, version: String(manifest.version || ''), manifest };
+}
+
+/**
+ * Put the version on disk beside the one that is running, verify it, then point at it.
+ *
+ * Nothing here touches the running version: the files are hardlinked where they are unchanged
+ * and written where they are not, the whole tree is hashed against the manifest, and only then
+ * is the pointer replaced. A folder that does not verify is removed and the caller is told why.
+ */
+async function installApp(o) {
+  const st = readState();
+  const versionsDir = o.versionsDir;
+  const pointerFile = o.pointerFile;
+  const currentDir = o.currentDir;
+  if (!versionsDir || !pointerFile || !currentDir) return { ok: false, error: 'the install layout is not known' };
+  if (!st.downloadedFile || !fs.existsSync(st.downloadedFile)) return { ok: false, error: 'the update is not on disk' };
+
+  let manifest = null;
+  try {
+    manifest = JSON.parse(fs.readFileSync(o.manifestFile, 'utf8'));
+  } catch (_) {
+    // No manifest beside the installed version: measure it. Slower, and the same answer.
+    try { manifest = await appupdate.manifestOf(currentDir, o.currentVersion); } catch (e) { return { ok: false, error: 'what is installed could not be read: ' + ((e && e.message) || e) }; }
+  }
+  if (!manifest || !manifest.files || !manifest.files.length) return { ok: false, error: 'what is installed could not be read' };
+
+  let remote = null;
+  try {
+    const res = await get(st.manifestUrl, { headers: { Accept: 'application/json' } });
+    remote = JSON.parse(res.body.toString('utf8'));
+  } catch (e) { return { ok: false, error: 'the manifest could not be read: ' + ((e && e.message) || e) }; }
+  if (!isNewer(remote.version, manifest.version)) return { ok: false, error: 'the version on offer is not newer than the one installed' };
+
+  const newDir = path.join(versionsDir, String(remote.version));
+  const plan = appupdate.plan(manifest, remote);
+  const staged = await appupdate.stage({ currentDir, newDir, manifest: remote, zipFile: st.downloadedFile });
+  if (!staged.ok) return { ok: false, error: staged.error, plan };
+
+  // The trial mark goes in before the pointer moves. If the new version never reports itself
+  // ready, the mark is still there on the next start and the launcher knows what happened.
+  try { fs.writeFileSync(path.join(newDir, '.trial'), JSON.stringify({ at: new Date().toISOString(), from: manifest.version }), 'utf8'); } catch (_) {}
+  try {
+    await appupdate.swapPointer(pointerFile, { version: String(remote.version), previous: String(manifest.version) });
+  } catch (e) {
+    try { fs.rmSync(newDir, { recursive: true, force: true }); } catch (_) {}
+    return { ok: false, error: 'the version could not be switched over: ' + ((e && e.message) || e) };
+  }
+  return { ok: true, version: String(remote.version), previous: String(manifest.version), plan, linked: staged.linked, written: staged.written, dir: newDir };
+}
+
+module.exports = { check, dot, download, install, downloadApp, installApp, installVersion, proveVersion, pruneVersions, readPointer, writePointer, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS, pickAssets, head, latestTag, liveCheck, tagFromUrl, LATEST_PAGE, requestFile, writeRequest, readRequest, clearRequest, waitForExit };

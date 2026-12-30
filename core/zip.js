@@ -86,6 +86,24 @@ function dataFor(buf, e) {
   throw new Error('unsupported compression in ' + e.name);
 }
 
+/**
+ * Every entry with its bytes, without writing anything. The app update installs file by file -
+ * a file it already has is linked, not written - so it needs the archive's contents, not a tree.
+ */
+function read(zipFile) {
+  const buf = fs.readFileSync(zipFile);
+  const list = entries(buf);
+  const out = [];
+  let total = 0;
+  for (const e of list) {
+    if (/\/$/.test(e.name)) continue;
+    total += e.size || 0;
+    if (total > MAX_TOTAL) throw new Error('the archive is larger than an app update should be');
+    out.push({ name: e.name, size: e.size, data: dataFor(buf, e) });
+  }
+  return out;
+}
+
 /** Safe destination: never outside root, never an absolute or drive-qualified name. */
 function target(root, name) {
   const clean = String(name).replace(/\\/g, '/');
@@ -153,30 +171,36 @@ function create(dir, zipFile) {
   for (const f of files) {
     const name = Buffer.from(f.name, 'utf8');
     const crc = crc32(f.data);
+    // Deflated when that is actually smaller: the update payload is text, and the download is
+    // the thing this exists to keep small. A file that does not shrink is stored as it is.
+    const deflated = zlib.deflateRawSync(f.data, { level: 9 });
+    const useDeflate = deflated.length < f.data.length;
+    const body = useDeflate ? deflated : f.data;
+    const method = useDeflate ? 8 : 0;
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(0x0800, 6);
-    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(method, 8);
     local.writeUInt16LE(0, 10);
     local.writeUInt16LE(0, 12);
     local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(f.data.length, 18);
+    local.writeUInt32LE(body.length, 18);
     local.writeUInt32LE(f.data.length, 22);
     local.writeUInt16LE(name.length, 26);
     local.writeUInt16LE(0, 28);
-    locals.push(local, name, f.data);
+    locals.push(local, name, body);
 
     const cen = Buffer.alloc(46);
     cen.writeUInt32LE(0x02014b50, 0);
     cen.writeUInt16LE(20, 4);
     cen.writeUInt16LE(20, 6);
     cen.writeUInt16LE(0x0800, 8);
-    cen.writeUInt16LE(0, 10);
+    cen.writeUInt16LE(method, 10);
     cen.writeUInt16LE(0, 12);
     cen.writeUInt16LE(0, 14);
     cen.writeUInt32LE(crc, 16);
-    cen.writeUInt32LE(f.data.length, 20);
+    cen.writeUInt32LE(body.length, 20);
     cen.writeUInt32LE(f.data.length, 24);
     cen.writeUInt16LE(name.length, 28);
     cen.writeUInt16LE(0, 30);
@@ -187,7 +211,7 @@ function create(dir, zipFile) {
     cen.writeUInt32LE(offset, 42);
     central.push(cen, name);
 
-    offset += 30 + name.length + f.data.length;
+    offset += 30 + name.length + body.length;
   }
   const cenBuf = Buffer.concat(central);
   const end = Buffer.alloc(22);
@@ -203,4 +227,4 @@ function create(dir, zipFile) {
   return { files: files.length, bytes: offset + cenBuf.length + 22 };
 }
 
-module.exports = { entries, extract, target, create };
+module.exports = { entries, extract, target, create, read };

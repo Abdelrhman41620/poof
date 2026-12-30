@@ -14,6 +14,8 @@
  */
 const fs = require('fs');
 const path = require('path');
+const zip = require('../core/zip');
+const appupdate = require('../core/appupdate');
 
 const root = path.resolve(__dirname, '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -83,4 +85,31 @@ for (const need of [path.join(versionDir, 'electron', 'main.js'), path.join(vers
   if (!fs.existsSync(need)) throw new Error('the staged app is missing ' + path.relative(root, need));
 }
 
-console.log('staged version ' + version + ': appstage ' + count(appstage) + ' files, approot ' + count(approot) + ' files');
+// The small update: one manifest of every file this version is made of, and one archive of
+// those files. Both are built from the same tree the installer carries, so the update and a
+// fresh install cannot be two different apps. The manifest sits beside the version folder, not
+// inside it, because a manifest cannot list itself.
+(async () => {
+  const manifest = await appupdate.manifestOf(versionDir, version);
+  const manifestFile = path.join(approot, 'manifest-' + version + '.json');
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 1) + '\n', 'utf8');
+
+  const buildDir = path.join(root, 'build');
+  fs.mkdirSync(buildDir, { recursive: true });
+  const zipFile = path.join(buildDir, 'app-' + version + '.zip');
+  const made = zip.create(versionDir, zipFile);
+  const manifestOut = path.join(buildDir, 'manifest-' + version + '.json');
+  fs.copyFileSync(manifestFile, manifestOut);
+
+  // The archive has to be readable by the thing that will read it on his machine.
+  const back = zip.read(zipFile);
+  if (back.length !== manifest.files.length) {
+    throw new Error('the update archive carries ' + back.length + ' files and the manifest names ' + manifest.files.length);
+  }
+  const names = new Set(back.map((e) => e.name));
+  for (const f of manifest.files) if (!names.has(f.path)) throw new Error('the update archive is missing ' + f.path);
+
+  console.log('update payload: ' + path.basename(zipFile) + ' ' + made.bytes + ' bytes, '
+    + path.basename(manifestOut) + ' ' + manifest.files.length + ' files');
+  console.log('staged version ' + version + ': appstage ' + count(appstage) + ' files, approot ' + count(approot) + ' files');
+})().catch((e) => { console.error('staging failed: ' + ((e && e.message) || e)); process.exit(1); });
