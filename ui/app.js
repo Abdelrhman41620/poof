@@ -2694,7 +2694,7 @@ function renderSettings(main) {
     // the app is called an update and shows its own size - a few hundred kilobytes - instead of
     // being called the installer and making him expect 82 MB.
     const size = stored ? stored.size : (upd.assetSize || upd.size || 0);
-    const what = upd.kind === 'app' ? t('update') : t('installer');
+    const what = upd.kind === 'app' ? t('small update') : t('installer');
     updCard.appendChild(row(t('POOF ') + (upd.latestVersion || '') + ' ' + t('is available'),
       t('you have ') + (S.version || '') + ' · ' + what + (size ? ' · ' + (stored ? t('already downloaded') : t('downloads ') + fmtDownload(size)) : ''), install));
   } else {

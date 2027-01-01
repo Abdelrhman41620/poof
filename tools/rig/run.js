@@ -791,11 +791,16 @@ async function main() {
       } else if (refusedByGithub) {
         // Nothing was measured, so nothing is asserted about what the card would say.
       } else {
-        if (upd.kind !== 'installer') report.failures.push({ step: '13-update-check', error: 'the update is not the installer any more: ' + JSON.stringify(upd) });
-        else if (!(upd.size > 1024 * 1024)) report.failures.push({ step: '13-update-check', error: 'the installer it would download is only ' + upd.size + ' bytes' });
+        // Since 4.8.8 a release that carries the payload updates from it - a few hundred kilobytes
+        // - and one that carries only the installer updates from the installer. The screen has to
+        // name and measure the file the check says it will fetch, whichever that is.
+        const wantWord = upd.kind === 'app' ? 'small update' : 'installer';
+        if (upd.kind === 'app' ? !(upd.size > 0 && upd.size < 25 * 1024 * 1024) : !(upd.size > 1024 * 1024)) {
+          report.failures.push({ step: '13-update-check', error: 'the ' + wantWord + ' it would download is ' + upd.size + ' bytes: ' + JSON.stringify(upd) });
+        }
         if (!shownSize || !shownSize.text) report.failures.push({ step: '13-update-check', error: 'the screen does not say what it would download' });
-        else if (Math.abs(shownSize.bytes - upd.size) > Math.max(2048, upd.size * 0.02)) report.failures.push({ step: '13-update-check', error: 'the screen says ' + shownSize.text + ' but the installer is ' + upd.size + ' bytes' });
-        if (shownSize && shownSize.kind !== 'installer') report.failures.push({ step: '13-update-check', error: 'the card does not call the update what it is (the installer): ' + JSON.stringify(shownSize.row) });
+        else if (Math.abs(shownSize.bytes - upd.size) > Math.max(2048, upd.size * 0.02)) report.failures.push({ step: '13-update-check', error: 'the screen says ' + shownSize.text + ' but the ' + wantWord + ' is ' + upd.size + ' bytes' });
+        if (shownSize && shownSize.kind !== wantWord) report.failures.push({ step: '13-update-check', error: 'the card does not call the update what it is (the ' + wantWord + '): ' + JSON.stringify(shownSize.row) });
       }
       await shot('13-update-check', 'the update check against the real release feed, with the size it would download',
         () => /latest version|is available|downloads/.test(document.body.textContent || ''));
@@ -838,12 +843,16 @@ async function main() {
         // The update is the installer now - the same file a first install runs - so the card has
         // to name it, measure it, and offer a button that says Install: pressing it opens the
         // installer's own window, and the app does not restart itself any more.
-        if (card.kind !== 'installer') report.failures.push({ step: '13b-update-card', error: 'the card does not call the update what it is (the installer): ' + JSON.stringify(card) });
-        else if (Number(base.assetSize || 0) && !near(card.bytes, Number(base.assetSize))) report.failures.push({ step: '13b-update-card', error: 'the card says ' + card.bytes + ' bytes for a ' + base.assetSize + '-byte installer: ' + JSON.stringify(card) });
+        // The state says which file the update will fetch: the payload when the release carries
+        // one, the installer when it does not. The card has to say the same thing and measure it.
+        const wantWord = base.kind === 'app' ? 'small update' : 'installer';
+        const wantSize = Number((base.kind === 'app' ? base.appAssetSize : base.assetSize) || 0);
+        if (card.kind !== wantWord) report.failures.push({ step: '13b-update-card', error: 'the card does not call the update what it is (the ' + wantWord + '): ' + JSON.stringify(card) });
+        else if (wantSize && !near(card.bytes, wantSize)) report.failures.push({ step: '13b-update-card', error: 'the card says ' + card.bytes + ' bytes for a ' + wantSize + '-byte ' + wantWord + ': ' + JSON.stringify(card) });
         if (!card.button) report.failures.push({ step: '13b-update-card', error: 'the card has no Install button: ' + JSON.stringify(card) });
         else if (/restart|إعادة التشغيل/i.test(card.button)) report.failures.push({ step: '13b-update-card', error: 'the button promises a restart the app does not do: ' + JSON.stringify(card.button) });
-        await shot('13b-card-installer', 'the update card naming the installer, its size, and a button that says Install',
-          () => /installer/i.test((document.querySelector('.set-card.upd-row') || {}).textContent || ''));
+        await shot('13b-card-installer', 'the update card naming what it will download - the small update or the installer - its size, and a button that says Install',
+          () => /installer|small update/i.test((document.querySelector('.set-card.upd-row') || {}).textContent || ''));
       } catch (e) {
         report.failures.push({ step: '13b-update-card', error: String((e && e.message) || e) });
       } finally {
