@@ -946,7 +946,9 @@ function pushUpdate(payload) {
 
 ipcMain.handle('update:state', async () => {
   const d = update.dot(app.getVersion());
-  return { version: app.getVersion(), dot: d.dot, state: d.state };
+  // kind is what this update will actually download: the window names it before the first byte
+  // arrives, so it comes from the same function the download uses.
+  return { version: app.getVersion(), dot: d.dot, state: d.state, kind: update.plannedKind(d.state) };
 });
 
 ipcMain.handle('update:check', async () => {

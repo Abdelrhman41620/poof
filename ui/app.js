@@ -1217,6 +1217,7 @@ async function initUpdate() {
         S.update.checking = false;
         S.update.dot = e.dot || 'none';
         S.update.state = e.state || S.update.state;
+        S.update.kind = (e.result && e.result.kind) || (e.state && e.state.kind) || S.update.kind || '';
         renderRail();
         if (S.view === 'settings') renderMain();
       }
@@ -1251,6 +1252,7 @@ async function initUpdate() {
     const st = await api.update.state();
     S.update.dot = st.dot || 'none';
     S.update.state = st.state || null;
+    S.update.kind = st.kind || (st.state && st.state.kind) || '';
     S.version = st.version || S.version;
     renderRail();
   } catch (_) {}
@@ -1277,7 +1279,12 @@ async function checkUpdates() {
   }
 }
 
-function downloadWindow() {
+/* The window that opens when an update comes down. It says which download is actually running:
+ * the small one - the files that changed, checked against the published list - or the installer,
+ * which opens its own window afterwards. Saying the installer while the payload is what runs was
+ * the one place left in the app that described a download that was not happening. */
+function downloadWindow(kind) {
+  const small = kind === 'app';
   const w = el('div', 'dl-win');
   w.id = 'dlWin';
   const h = el('header');
@@ -1290,7 +1297,9 @@ function downloadWindow() {
   h.appendChild(box);
   w.appendChild(h);
   const bd = el('div', 'bd');
-  const line = el('div', 'line', t('Downloading the installer. Then its own window opens: Next, Update, Finish, and it starts the new version.'));
+  const line = el('div', 'line', small
+    ? t('Downloading only what changed, not the installer. Every file is checked against the published list before it is used.')
+    : t('Downloading the installer. Then its own window opens: Next, Update, Finish, and it starts the new version.'));
   bd.appendChild(line);
   const pb = el('div', 'pb');
   const fill = el('i');
@@ -1306,18 +1315,18 @@ function downloadWindow() {
   const ft = el('div', 'ft');
   const cancel = el('button', 'btn', t('Cancel'));
   cancel.onclick = async () => { if (api && api.update) await api.update.cancel(); closeDownload(); };
-  const go = el('button', 'btn primary', t('Install'));
+  const go = el('button', 'btn primary', t(small ? 'Install and restart' : 'Install'));
   go.disabled = true;
   go.onclick = async () => {
     go.disabled = true;
     const r = await api.update.install();
-    if (!r || !r.ok) { toast((r && r.error) || 'the installer did not start'); go.disabled = false; }
+    if (!r || !r.ok) { toast((r && r.error) || (small ? 'the update did not start' : 'the installer did not start')); go.disabled = false; }
   };
   ft.appendChild(cancel);
   ft.appendChild(go);
   w.appendChild(ft);
   document.body.appendChild(w);
-  S.update.refs = { fill, left, right, go, cancel, line, pb, meta, ft };
+  S.update.refs = { fill, left, right, go, cancel, line, pb, meta, ft, small };
   return w;
 }
 
@@ -1354,19 +1363,32 @@ async function installStored() {
       toast((r && r.error) || 'the installer did not start');
       return;
     }
-    toast('The installer window is opening. POOF closes so it can replace its files.');
+    // The small update puts the new version beside the running one and points the launcher at
+    // it; no installer window opens, so the toast must not promise one.
+    toast(r.kind === 'app'
+      ? 'Installing. POOF closes and comes back on the new version.'
+      : 'The installer window is opening. POOF closes so it can replace its files.');
   } catch (e) {
     toast('The update failed: {why}', { why: (e && e.message) || e });
   }
+}
+
+/* What this update will download, decided where the download decides it. */
+function updateKind() {
+  const state = S.update.state || {};
+  return S.update.kind || state.kind || (state.appAssetUrl && state.manifestUrl ? 'app' : 'installer');
 }
 
 async function updateInstall() {
   if (!api || !api.update) return;
   const known = S.update.state || {};
   if (known.downloaded && String(known.downloaded.version) === String(known.latestVersion)) return installStored();
+  const kind = updateKind();
   S.update.progress = { received: 0, total: 0 };
-  downloadWindow();
-  await runDownload(false, false);
+  downloadWindow(kind);
+  // wasPatch: a small update that fails offers the full installer in this same window, because
+  // the alternative is a person with an update that will not come down and no way to get it.
+  await runDownload(false, kind === 'app');
 }
 
 /* A download that fails says why in the window that is already open, and offers the installer
@@ -1376,16 +1398,18 @@ function offerInstaller(why) {
   if (!refs) return;
   const state = S.update.state || {};
   const size = Number(state.assetSize || (state.asset && state.asset.size) || 0);
-  refs.line.textContent = t('The installer did not download: {why}. It is {size}.', { why: why || '', size: size ? fmtDownload(size) : '' });
+  refs.line.textContent = refs.small
+    ? t('The small update did not download: {why}. The full installer is {size}: the complete download.', { why: why || '', size: size ? fmtDownload(size) : '' })
+    : t('The installer did not download: {why}. It is {size}.', { why: why || '', size: size ? fmtDownload(size) : '' });
   refs.pb.style.display = 'none';
   refs.meta.style.display = 'none';
-  refs.go.textContent = t('Try the download again');
+  refs.go.textContent = refs.small ? t('Download the full installer') : t('Try the download again');
   refs.go.disabled = false;
   refs.go.onclick = async () => {
     refs.go.disabled = true;
     closeDownload();
     S.update.progress = { received: 0, total: 0 };
-    downloadWindow();
+    downloadWindow('installer');
     await runDownload(true, false);
   };
 }
@@ -1410,7 +1434,14 @@ async function runDownload(forceInstaller, wasPatch) {
       if (S.view === 'settings') renderMain();
       return;
     }
-    if (S.update.refs) S.update.refs.go.disabled = false;
+    if (S.update.refs) {
+      S.update.refs.go.disabled = false;
+      // The download is on disk and its hash matched, so the window can say what pressing
+      // Install does: for the small update there is no installer window at all.
+      if (S.update.refs.small) {
+        S.update.refs.line.textContent = t('Downloaded and checked against the published list. Install starts the new version beside this one: POOF closes and comes back on it.');
+      }
+    }
     paintDownload();
   } catch (e) {
     if (wasPatch) { offerInstaller((e && e.message) || ''); return; }

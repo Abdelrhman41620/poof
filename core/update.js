@@ -329,6 +329,9 @@ async function check(currentVersion) {
     appAssetSize: picked.appZip ? Number(picked.appZip.size) || 0 : 0,
     manifestName: picked.manifest ? picked.manifest.name : '',
     manifestUrl: picked.manifest ? picked.manifest.browser_download_url : '',
+    // What this release will actually download. Kept in the state so the Settings card and the
+    // download window still name it correctly after the app has been closed and opened again.
+    kind: picked.kind,
     sumsUrl: sums ? sums.browser_download_url : ''
   };
   // firstSeenAt is when he first saw this version offered, and it is what turns the dot red.
@@ -392,6 +395,19 @@ function pickAssets(assets) {
   };
 }
 
+/**
+ * Which file an update would download right now.
+ *
+ * The download window, the download itself and the Settings card all read this one answer, so a
+ * person is never told the installer is coming down while the payload is what is being fetched.
+ * @param {object} [st] the state the last check wrote; read from disk when it is not given
+ * @returns {'app'|'installer'}
+ */
+function plannedKind(st) {
+  const s = st || readState();
+  return (SMALL_UPDATE_READY && s.appAssetUrl && s.manifestUrl) ? 'app' : 'installer';
+}
+
 /** green while it is fresh, red once a week has gone by, none when there is nothing to install. */
 function dot(currentVersion) {
   const st = readState();
@@ -408,7 +424,7 @@ async function download(currentVersion, onProgress = () => {}, shouldAbort = () 
   const st = readState();
   // What was offered is what gets downloaded: when the check named the payload, this fetches the
   // payload. opts.installer is the screen saying "take the full installer instead".
-  if (SMALL_UPDATE_READY && st.appAssetUrl && st.manifestUrl && !(opts && opts.installer)) {
+  if (plannedKind(st) === 'app' && !(opts && opts.installer)) {
     return downloadApp(onProgress, shouldAbort);
   }
   // One file, the installer. opts.installer is still accepted so an older caller does not break,
@@ -956,4 +972,4 @@ async function installApp(o) {
   return { ok: true, version: String(remote.version), previous: String(manifest.version), plan, linked: staged.linked, written: staged.written, dir: newDir };
 }
 
-module.exports = { check, dot, download, install, downloadApp, installApp, SMALL_UPDATE_READY, countStart, installVersion, proveVersion, pruneVersions, readPointer, writePointer, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS, pickAssets, head, latestTag, liveCheck, tagFromUrl, LATEST_PAGE, requestFile, writeRequest, readRequest, clearRequest, waitForExit };
+module.exports = { check, dot, download, install, downloadApp, installApp, SMALL_UPDATE_READY, plannedKind, countStart, installVersion, proveVersion, pruneVersions, readPointer, writePointer, noteFailure, takeFailure, canWrite, spawnElevated, hashFile, fetchText, readState, writeState, isNewer, parseSums, storedUpdate, stateFile, REPO, cancel, assertSafe, HOSTS, pickAssets, head, latestTag, liveCheck, tagFromUrl, LATEST_PAGE, requestFile, writeRequest, readRequest, clearRequest, waitForExit };
