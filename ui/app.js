@@ -2693,7 +2693,12 @@ function renderSettings(main) {
     // What the button will actually download, named and measured. An update that carries only
     // the app is called an update and shows its own size - a few hundred kilobytes - instead of
     // being called the installer and making him expect 82 MB.
-    const size = stored ? stored.size : (upd.assetSize || upd.size || 0);
+    // The size has to be the size of the file that will actually come down: the payload's few
+    // hundred kilobytes for a small update, the installer's 82 MB when that is what it fetches.
+    // It was reading the installer's size whichever one the card named.
+    const size = stored ? stored.size : (upd.kind === 'app'
+      ? (upd.appAssetSize || upd.size || 0)
+      : (upd.assetSize || upd.size || 0));
     const what = upd.kind === 'app' ? t('small update') : t('installer');
     updCard.appendChild(row(t('POOF ') + (upd.latestVersion || '') + ' ' + t('is available'),
       t('you have ') + (S.version || '') + ' · ' + what + (size ? ' · ' + (stored ? t('already downloaded') : t('downloads ') + fmtDownload(size)) : ''), install));
