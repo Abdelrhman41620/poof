@@ -771,7 +771,10 @@ async function main() {
         const unit = m[2].toUpperCase();
         // The card measures the download the way the site does, in decimal MB: 82.00 MB for the
         // 81,995,499-byte installer. The check reads it the same way.
-        const mult = unit === 'GB' ? 1e9 : unit === 'MB' ? 1e6 : unit === 'KB' ? 1e3 : 1;
+        // The card formats the way the app does: whole binary KB below a megabyte (fmtBytes),
+        // decimal MB above it (fmtDownload). Reading KB as 1000 bytes turned a correct "316 KB"
+        // into 316,000 and failed the card that had it right.
+        const mult = unit === 'GB' ? 1e9 : unit === 'MB' ? 1e6 : unit === 'KB' ? 1024 : 1;
         return { row, kind, text: m[0], bytes: Math.round(n * mult) };
       }).catch(() => null);
       say('update check: the screen says ' + JSON.stringify(shownSize));
@@ -824,7 +827,7 @@ async function main() {
           if (m) {
             const n = parseFloat(m[1].replace(/,/g, ''));
             const u = m[2].toUpperCase();
-            bytes = Math.round(n * (u === 'GB' ? 1e9 : u === 'MB' ? 1e6 : u === 'KB' ? 1e3 : 1));
+            bytes = Math.round(n * (u === 'GB' ? 1e9 : u === 'MB' ? 1e6 : u === 'KB' ? 1024 : 1));
           }
           const btn = card ? Array.from(card.querySelectorAll('button')).find((b) => /install|ثبّت/i.test(b.textContent || '')) : null;
           return { text, kind, bytes, button: btn ? (btn.textContent || '').trim() : '' };
